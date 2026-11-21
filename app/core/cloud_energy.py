@@ -21,6 +21,15 @@ CLOUD_ENERGY_FIELDS = {
     "home_usage": "load.energy_imported",
 }
 
+# A section is only overlaid when all of its lifetime counters are present.
+# This keeps local and Cloud counters from being mixed within one section.
+CLOUD_ENERGY_SECTIONS = {
+    "site": ("grid_import", "grid_export"),
+    "battery": ("battery_charge", "battery_discharge"),
+    "solar": ("solar_generation",),
+    "load": ("home_usage",),
+}
+
 
 class CloudEnergyError(RuntimeError):
     """Raised when Tesla Cloud lifetime energy cannot be read."""
@@ -147,17 +156,40 @@ def fetch_cloud_energy(cloud: Any) -> Dict[str, float]:
     )
 
 
-def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> None:
-    """Overlay present cloud lifetime values onto existing meter aggregates.
+def _finite_total(totals: Dict[str, float], key: str) -> float | None:
+    """Return one finite numeric total, or None when absent or invalid."""
+    value = totals.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
 
-    Missing totals and non-finite values are ignored. Existing power and other
-    non-energy fields are never modified.
+
+def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> None:
+    """Overlay complete cloud lifetime sections onto meter aggregates.
+
+    A section is overlaid only when every lifetime counter known for it is
+    present and finite. Partial sections keep their local values and get no
+    ``cloud_energy_active`` flag, so consumers never mix local and Cloud
+    counters within one section. Existing power and other non-energy fields
+    are never modified.
     """
-    for total_key, target in CLOUD_ENERGY_FIELDS.items():
-        value = totals.get(total_key)
-        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            continue
-        section_name, field_name = target.split(".", 1)
+    # Remove the pre-section-marker shape if a cached payload still has it.
+    aggregates.pop("cloud_energy", None)
+
+    for section_name, total_keys in CLOUD_ENERGY_SECTIONS.items():
         section = aggregates.get(section_name)
-        if isinstance(section, dict):
-            section[field_name] = float(value)
+        if not isinstance(section, dict):
+            continue
+
+        # Drop a stale flag before deciding whether this section is complete.
+        section.pop("cloud_energy_active", None)
+        values = {key: _finite_total(totals, key) for key in total_keys}
+        if any(value is None for value in values.values()):
+            continue
+
+        for total_key, value in values.items():
+            target_section, field_name = CLOUD_ENERGY_FIELDS[total_key].split(".", 1)
+            if target_section == section_name:
+                section[field_name] = float(value)
+        section["cloud_energy_active"] = True

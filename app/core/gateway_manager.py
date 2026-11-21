@@ -1169,24 +1169,19 @@ class GatewayManager:
         return True
 
     def _apply_cloud_energy(self, gateway_id: str, data: PowerwallData) -> None:
-        """Overlay cached cloud totals and publish the active marker.
+        """Overlay cached cloud totals and mark complete sections.
 
-        The `cloud_energy.active` marker is added only after values were
-        applied, so API consumers never see an active marker with stale local
-        energy values.
+        Each fully overlaid meter section gets ``cloud_energy_active=true``.
+        Partial sections stay local and unmarked, so API consumers never mix
+        local and Cloud counters within one section. Freshness and failures
+        remain in the ``/health`` and ``/stats`` state.
         """
         from app.config import settings
 
         if not settings.cloud_energy or not data.aggregates:
             return
-        totals = self._cloud_energy_totals.get(gateway_id)
-        if totals:
-            apply_cloud_energy(data.aggregates, totals)
-            marker = {"active": True}
-            updated = self._cloud_energy_updated.get(gateway_id)
-            if updated:
-                marker["updated"] = updated
-            data.aggregates["cloud_energy"] = marker
+        totals = self._cloud_energy_totals.get(gateway_id) or {}
+        apply_cloud_energy(data.aggregates, totals)
 
     async def _fetch_gateway_data(
         self, gateway_id: str, pw, *, cloud_fallback: bool = False

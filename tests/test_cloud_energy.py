@@ -147,7 +147,7 @@ def test_fetch_cloud_energy_uses_fleetapi_history():
     assert calls == [{"kind": "energy", "duration": "lifetime"}]
 
 
-def test_apply_cloud_energy_overlays_only_present_sections():
+def test_apply_cloud_energy_overlays_complete_sections():
     aggregates = {
         "site": {"energy_imported": 1, "energy_exported": 2, "instant_power": 3},
         "solar": {"energy_exported": 4, "instant_power": 5},
@@ -165,13 +165,93 @@ def test_apply_cloud_energy_overlays_only_present_sections():
 
     apply_cloud_energy(aggregates, totals)
 
-    assert aggregates["site"]["energy_imported"] == 100.0
-    assert aggregates["site"]["energy_exported"] == 200.0
-    assert aggregates["site"]["instant_power"] == 3
+    assert aggregates["site"] == {
+        "energy_imported": 100.0,
+        "energy_exported": 200.0,
+        "instant_power": 3,
+        "cloud_energy_active": True,
+    }
     assert aggregates["solar"]["energy_exported"] == 300.0
+    assert aggregates["solar"]["cloud_energy_active"] is True
     assert aggregates["battery"]["energy_imported"] == 400.0
     assert aggregates["battery"]["energy_exported"] == 500.0
+    assert aggregates["battery"]["cloud_energy_active"] is True
     assert aggregates["load"]["energy_imported"] == 600.0
+    assert aggregates["load"]["cloud_energy_active"] is True
+    assert "cloud_energy" not in aggregates
+
+
+def test_apply_cloud_energy_leaves_partial_sections_local():
+    aggregates = {
+        "site": {"energy_imported": 1, "energy_exported": 2},
+        "battery": {"energy_imported": 6, "energy_exported": 7},
+        "solar": {"energy_exported": 4},
+        "load": {"energy_imported": 8},
+    }
+    totals = {
+        "grid_import": 100.0,  # grid_export missing
+        "battery_charge": 400.0,  # battery_discharge missing
+        "solar_generation": 300.0,
+        "home_usage": 600.0,
+    }
+
+    apply_cloud_energy(aggregates, totals)
+
+    assert aggregates["site"] == {"energy_imported": 1, "energy_exported": 2}
+    assert aggregates["battery"] == {"energy_imported": 6, "energy_exported": 7}
+    assert "cloud_energy_active" not in aggregates["site"]
+    assert "cloud_energy_active" not in aggregates["battery"]
+    assert aggregates["solar"] == {
+        "energy_exported": 300.0,
+        "cloud_energy_active": True,
+    }
+    assert aggregates["load"] == {
+        "energy_imported": 600.0,
+        "cloud_energy_active": True,
+    }
+    assert "cloud_energy" not in aggregates
+
+
+def test_apply_cloud_energy_rejects_non_finite_section_values():
+    aggregates = {
+        "site": {"energy_imported": 1, "energy_exported": 2},
+        "battery": {"energy_imported": 6, "energy_exported": 7},
+    }
+    totals = {
+        "grid_import": float("nan"),
+        "grid_export": 200.0,
+        "battery_charge": True,
+        "battery_discharge": 500.0,
+    }
+
+    apply_cloud_energy(aggregates, totals)
+
+    assert aggregates["site"] == {"energy_imported": 1, "energy_exported": 2}
+    assert aggregates["battery"] == {"energy_imported": 6, "energy_exported": 7}
+    assert "cloud_energy_active" not in aggregates["site"]
+    assert "cloud_energy_active" not in aggregates["battery"]
+
+
+def test_apply_cloud_energy_clears_stale_section_flags():
+    aggregates = {
+        "cloud_energy": {"active": True},
+        "site": {
+            "energy_imported": 1,
+            "energy_exported": 2,
+            "cloud_energy_active": True,
+        },
+        "battery": {
+            "energy_imported": 6,
+            "energy_exported": 7,
+            "cloud_energy_active": True,
+        },
+    }
+
+    apply_cloud_energy(aggregates, {})
+
+    assert aggregates["site"] == {"energy_imported": 1, "energy_exported": 2}
+    assert aggregates["battery"] == {"energy_imported": 6, "energy_exported": 7}
+    assert "cloud_energy" not in aggregates
 
 
 @pytest.mark.asyncio
@@ -227,10 +307,19 @@ async def test_poll_gateway_applies_cloud_energy(monkeypatch):
     gm.gateways["home"] = gateway
     gm.cache["home"] = Mock()
     gm.connections["home"] = Mock()
-    gm._cloud_energy_totals["home"] = {"grid_import": 123.0}
+    gm._cloud_energy_totals["home"] = {
+        "grid_import": 123.0,
+        "grid_export": 45.0,
+    }
     gm._cloud_energy_updated["home"] = 123.0
     data = PowerwallData(
-        aggregates={"site": {"energy_imported": 1, "instant_power": 500}},
+        aggregates={
+            "site": {
+                "energy_imported": 1,
+                "energy_exported": 2,
+                "instant_power": 500,
+            }
+        },
         timestamp=1.0,
     )
 
@@ -245,10 +334,12 @@ async def test_poll_gateway_applies_cloud_energy(monkeypatch):
 
     await gm._poll_gateway("home")
 
-    assert gm.cache["home"].data.aggregates["site"]["energy_imported"] == 123.0
-    assert gm.cache["home"].data.aggregates["site"]["instant_power"] == 500
-    assert gm.cache["home"].data.aggregates["cloud_energy"]["active"] is True
-    assert gm.cache["home"].data.aggregates["cloud_energy"]["updated"] == 123.0
+    site = gm.cache["home"].data.aggregates["site"]
+    assert site["energy_imported"] == 123.0
+    assert site["energy_exported"] == 45.0
+    assert site["instant_power"] == 500
+    assert site["cloud_energy_active"] is True
+    assert "cloud_energy" not in gm.cache["home"].data.aggregates
 
 
 @pytest.mark.asyncio
@@ -316,18 +407,27 @@ async def test_health_reports_cloud_energy_disabled(monkeypatch):
 
 def test_apply_cloud_energy_respects_flag(monkeypatch):
     gm = GatewayManager()
-    gm._cloud_energy_totals["gw"] = {"grid_import": 99.0}
-    data = PowerwallData(aggregates={"site": {"energy_imported": 1}})
+    gm._cloud_energy_totals["gw"] = {
+        "grid_import": 99.0,
+        "grid_export": 88.0,
+    }
+    data = PowerwallData(
+        aggregates={"site": {"energy_imported": 1, "energy_exported": 2}}
+    )
     monkeypatch.setattr(settings, "cloud_energy", False)
 
     gm._apply_cloud_energy("gw", data)
-    assert data.aggregates["site"]["energy_imported"] == 1
-    assert "cloud_energy" not in data.aggregates
+    assert data.aggregates["site"] == {"energy_imported": 1, "energy_exported": 2}
+    assert "cloud_energy_active" not in data.aggregates["site"]
 
     monkeypatch.setattr(settings, "cloud_energy", True)
     gm._apply_cloud_energy("gw", data)
-    assert data.aggregates["site"]["energy_imported"] == 99.0
-    assert data.aggregates["cloud_energy"]["active"] is True
+    assert data.aggregates["site"] == {
+        "energy_imported": 99.0,
+        "energy_exported": 88.0,
+        "cloud_energy_active": True,
+    }
+    assert "cloud_energy" not in data.aggregates
 
 
 @pytest.mark.asyncio

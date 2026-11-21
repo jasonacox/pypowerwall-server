@@ -16,10 +16,11 @@
   (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). The lifetime
   series is refreshed every
   `PW_CLOUD_ENERGY_REFRESH` seconds (default `21600`, minimum `900`) rather
-  than on every poll. `/api/meters/aggregates` marks active cloud values with
-  `cloud_energy.active=true`; `/health` exposes the state and `/stats` adds the last totals.
-  The Cloud path was validated on a Powerwall 2 with Tesla Cloud; local+Cloud
-  overlay and marker behavior are covered by unit tests.
+  than on every poll. Fully overlaid meter sections are marked with
+  `cloud_energy_active=true`; partial sections stay local. `/health` exposes
+  the state and `/stats` adds the last totals. The Cloud path was validated on
+  a Powerwall 2 with Tesla Cloud; local+Cloud overlay and section-marker
+  behavior are covered by unit tests.
 
 ### [0.16.1] - 2026-11-12
 
