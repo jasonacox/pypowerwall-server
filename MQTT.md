@@ -328,7 +328,7 @@ firmware lacks the endpoint report `0`, mirroring the HTTP API.
 | `pypowerwall/{gw}/battery_energy_imported` | `4803385` | `Wh` (lifetime battery charged) |
 | `pypowerwall/{gw}/battery_energy_exported` | `4712126` | `Wh` (lifetime battery discharged) |
 
-*These are lifetime totals (same semantics as PW2's counters) - daily-energy
+*These are lifetime totals (same semantics as PW2's counters) — daily-energy
 dashboards should delta them, or use the HA Energy dashboard which does this
 automatically via `state_class: total_increasing`. With `PW_CLOUD_ENERGY=yes`,
 these topics use the persisted, monotonic Cloud snapshot; a later lower or
