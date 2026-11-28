@@ -363,6 +363,24 @@ def test_apply_cloud_energy_updates_section_disclaimers():
     assert aggregates["load"]["cloud_energy_active"] is True
 
 
+def test_apply_cloud_energy_keeps_an_existing_cloud_disclaimer():
+    aggregates = {
+        "site": {
+            "energy_imported": 1,
+            "energy_exported": 2,
+            "disclaimer": "site: energy from Tesla Cloud",
+        }
+    }
+
+    apply_cloud_energy(
+        aggregates,
+        {"grid_import": 100.0, "grid_export": 200.0},
+    )
+
+    assert aggregates["site"]["disclaimer"] == "site: energy from Tesla Cloud"
+    assert aggregates["site"]["cloud_energy_active"] is True
+
+
 def test_apply_cloud_energy_keeps_unmapped_directions_local():
     aggregates = {
         "site": {"energy_imported": 1, "energy_exported": 2},

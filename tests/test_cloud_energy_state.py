@@ -58,6 +58,13 @@ def test_corrupt_state_file_is_ignored(tmp_path):
     assert load_cloud_energy_state(str(path)) == {}
 
 
+def test_missing_gateway_map_is_ignored(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    path.write_text(json.dumps({"version": 1}), encoding="utf-8")
+
+    assert load_cloud_energy_state(str(path)) == {}
+
+
 def test_unknown_versions_and_bad_gateways_are_ignored(tmp_path):
     path = tmp_path / "cloud_energy.json"
     path.write_text(
@@ -158,6 +165,68 @@ def test_save_failure_keeps_previous_snapshot(tmp_path, monkeypatch):
         )
 
     assert path.read_text(encoding="utf-8") == before
+
+
+def test_save_ignores_invalid_gateway_entries(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    states = {
+        "": {"totals_wh": {"grid_import": 1.0}, "updated": 1.0},
+        "not-a-dict": "nope",
+        "missing-totals": {"totals_wh": {}, "updated": 1.0},
+        "missing-updated": {"totals_wh": {"grid_import": 2.0}},
+        "valid": {"totals_wh": {"grid_import": 3.0}, "updated": 3.0},
+    }
+
+    save_cloud_energy_state(states, path=str(path))
+
+    assert load_cloud_energy_state(str(path)) == {
+        "valid": {"totals_wh": {"grid_import": 3.0}, "updated": 3.0}
+    }
+
+
+def test_save_survives_chmod_error(tmp_path, monkeypatch):
+    path = tmp_path / "cloud_energy.json"
+
+    def fail_chmod(_path, _mode):
+        raise OSError("chmod failed")
+
+    monkeypatch.setattr(
+        "app.core.cloud_energy_state.os.chmod",
+        fail_chmod,
+    )
+
+    save_cloud_energy_state(_states(), path=str(path))
+
+    assert load_cloud_energy_state(str(path)) == _states()
+
+
+def test_save_contains_cleanup_error(tmp_path, monkeypatch):
+    path = tmp_path / "cloud_energy.json"
+    real_unlink = os.unlink
+
+    def fail_replace(_source, _target):
+        raise OSError("replace failed")
+
+    def fail_unlink(_path):
+        raise OSError("unlink failed")
+
+    monkeypatch.setattr(
+        "app.core.cloud_energy_state.os.replace",
+        fail_replace,
+    )
+    monkeypatch.setattr(
+        "app.core.cloud_energy_state.os.unlink",
+        fail_unlink,
+    )
+
+    with pytest.raises(OSError, match="replace failed"):
+        save_cloud_energy_state(
+            {"home": {"totals_wh": {"grid_import": 1.0}, "updated": 1.0}},
+            path=str(path),
+        )
+
+    for temporary in tmp_path.glob(".cloud-energy-*.tmp"):
+        real_unlink(temporary)
 
 
 def test_empty_state_is_not_written(tmp_path):
