@@ -76,6 +76,11 @@ import pypowerwall
 from pypowerwall.tedapi import GW_IP as TEDAPI_GW_IP
 from app.models.gateway import Gateway, GatewayStatus, PowerwallData, AggregateData
 from app.core.cloud_energy import apply_cloud_energy, fetch_cloud_energy
+from app.core.cloud_energy_state import (
+    load_cloud_energy_state,
+    merge_cloud_energy_totals,
+    save_cloud_energy_state,
+)
 from app.core.scaling import raw_to_tesla_battery_percent
 from app.config import GatewayConfig
 from app.utils.control import is_v1r_gateway
@@ -379,12 +384,18 @@ class GatewayManager:
         self._cloud_for_fallback_only = False
         self._cloud_for_energy_only = False
         self._cloud_energy_tasks: Dict[str, asyncio.Task] = {}
+        self._cloud_energy_gateway_ids: Set[str] = set()
+        # Dedicated read-only Cloud/FleetAPI connections for the lifetime
+        # history. They use PW_CLOUD_ENERGY_TIMEOUT so the normal Cloud/FleetAPI
+        # connections keep pypowerwall's 5s default and PW_TIMEOUT stays local.
+        self._cloud_energy_history_clients: Dict[str, Any] = {}
+        # Serializes snapshot+write across per-gateway refresh tasks. This is
+        # not the removed fetch lock: it only protects the state file.
+        self._cloud_energy_state_lock: asyncio.Lock = asyncio.Lock()
         self._cloud_energy_totals: Dict[str, Dict[str, float]] = {}
         self._cloud_energy_updated: Dict[str, float] = {}
         self._cloud_energy_failures: Dict[str, int] = {}
         self._cloud_energy_last_error: Dict[str, str] = {}
-        self._cloud_energy_inflight: Set[str] = set()
-        self._cloud_energy_lock: asyncio.Lock = asyncio.Lock()
         # Gateways with a cloud read in flight: a second caller skips instead
         # of queuing behind it, so reads never start closer than the interval.
         self._cloud_read_inflight: Set[str] = set()
@@ -756,6 +767,20 @@ class GatewayManager:
                 self._init_cloud_control(hybrid_configs), name="cloud-control-init"
             )
 
+        # Load the persisted overlay before the first poll, so a restart never
+        # serves the higher local counters until the Cloud login/fetch finishes.
+        if settings.cloud_energy:
+            self._cloud_energy_gateway_ids = {
+                config.id
+                for config in local_with_email
+                if config.id in self.gateways
+            } | {
+                gateway_id
+                for gateway_id, gateway in self.gateways.items()
+                if gateway.cloud_mode or gateway.fleetapi
+            }
+            self._load_cloud_energy_state()
+
         # Start one independent polling task per gateway.  A degraded gateway
         # (each optional fetch timing out) can take a long time per cycle;
         # with a shared cycle barrier that used to stall data for the healthy
@@ -772,17 +797,11 @@ class GatewayManager:
                         name=f"cloud-read-{gateway_id}",
                     )
         if settings.cloud_energy:
-            local_energy_ids = {config.id for config in local_with_email}
-            for gateway_id, gw in self.gateways.items():
-                if (
-                    gw.cloud_mode
-                    or gw.fleetapi
-                    or gateway_id in local_energy_ids
-                ):
-                    self._cloud_energy_tasks[gateway_id] = asyncio.create_task(
-                        self._cloud_energy_loop(gateway_id),
-                        name=f"cloud-energy-{gateway_id}",
-                    )
+            for gateway_id in self._cloud_energy_gateway_ids:
+                self._cloud_energy_tasks[gateway_id] = asyncio.create_task(
+                    self._cloud_energy_loop(gateway_id),
+                    name=f"cloud-energy-{gateway_id}",
+                )
 
         # Start TEDAPI probe/recovery tasks for TEDAPI gateways.
         # Probes pw.version() on an interval; after N consecutive failed
@@ -1084,20 +1103,33 @@ class GatewayManager:
         while True:
             delay = 5.0
             try:
-                cloud = self._cloud_energy_client(gateway_id)
+                cloud = await self._cloud_energy_history_client(gateway_id)
                 if cloud is not None:
                     if await self._refresh_cloud_energy(gateway_id, cloud):
                         failures = 0
                         delay = float(settings.cloud_energy_refresh)
                     else:
                         failures += 1
+                        if failures >= 3:
+                            # A dead dedicated connection is rebuilt on the
+                            # next attempt; the shared connection is untouched.
+                            self._cloud_energy_history_clients.pop(
+                                gateway_id, None
+                            )
                         delay = min(
                             float(settings.cloud_energy_refresh),
                             60.0 * (2 ** max(0, failures - 1)),
                         )
+                else:
+                    self._cloud_energy_last_error[gateway_id] = (
+                        self._cloud_energy_unbound_error(gateway_id)
+                    )
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                self._cloud_energy_last_error[gateway_id] = (
+                    str(e) or type(e).__name__
+                )
                 logger.error(
                     "Cloud energy refresh task for %s failed: %s", gateway_id, e
                 )
@@ -1120,27 +1152,193 @@ class GatewayManager:
             return self.connections.get(gateway_id)
         return None
 
+    async def _cloud_energy_history_client(self, gateway_id: str):
+        """Return the dedicated long-timeout client for lifetime history.
+
+        The shared Cloud/FleetAPI connection must stay at pypowerwall's 5s
+        default: normal reads are bounded by the server's poll timeouts, and
+        PW_TIMEOUT remains local-only. The lifetime response is much larger, so
+        it gets its own read-only connection with PW_CLOUD_ENERGY_TIMEOUT.
+        """
+        cached = self._cloud_energy_history_clients.get(gateway_id)
+        if cached is not None:
+            return cached
+
+        shared = self._cloud_energy_client(gateway_id)
+        if shared is None:
+            return None
+        is_cloud = bool(
+            getattr(shared, "cloudmode", False)
+            or getattr(shared, "fleetapi", False)
+        )
+        if not is_cloud:
+            return None
+
+        from app.config import settings
+
+        config = self._gateway_configs.get(gateway_id)
+        gateway = self.gateways.get(gateway_id)
+        shared_client = getattr(shared, "client", None)
+        # Follow the mode the shared connection is actually using, not the
+        # configured one: a FleetAPI setup that failed over to Cloud must not
+        # create a new FleetAPI connection.
+        fleetapi = getattr(shared_client, "fleet", None) is not None
+        email = (
+            getattr(config, "email", None)
+            or getattr(gateway, "email", None)
+            or getattr(shared, "email", None)
+            or settings.pw_email
+        )
+        if not email and not fleetapi:
+            raise ConnectionError(
+                "no Tesla account email for cloud energy history"
+            )
+        authpath = (
+            getattr(config, "authpath", None)
+            or getattr(shared, "authpath", None)
+            or settings.pw_authpath
+            or ""
+        )
+        timezone = (
+            getattr(config, "timezone", None)
+            or getattr(shared, "timezone", None)
+            or settings.pw_timezone
+        )
+        siteid = (
+            _siteid_kwarg(settings.siteid)
+            if settings.siteid
+            else getattr(shared_client, "siteid", None)
+        )
+
+        kwargs: Dict[str, Any] = {
+            "cloudmode": True,
+            "fleetapi": fleetapi,
+            "timezone": timezone,
+            "pwcacheexpire": 5,
+            "timeout": settings.cloud_energy_timeout,
+            "failover": settings.failover,
+        }
+        if email:
+            kwargs["email"] = email
+        if authpath:
+            kwargs["authpath"] = authpath
+        if siteid is not None:
+            kwargs["siteid"] = siteid
+
+        loop = asyncio.get_running_loop()
+        pw = await asyncio.wait_for(
+            loop.run_in_executor(
+                self._executor,
+                lambda kw=kwargs: pypowerwall.Powerwall(**kw),
+            ),
+            timeout=max(15.0, settings.cloud_energy_timeout + 5.0),
+        )
+        connected = await asyncio.wait_for(
+            loop.run_in_executor(self._executor, pw.is_connected),
+            timeout=10.0,
+        )
+        is_cloud = bool(
+            getattr(pw, "cloudmode", False)
+            or getattr(pw, "fleetapi", False)
+        )
+        if not connected or not is_cloud:
+            raise ConnectionError("dedicated cloud energy connection failed")
+
+        self._cloud_energy_history_clients[gateway_id] = pw
+        logger.info(
+            "Cloud energy history connection established for %s (timeout=%ss)",
+            gateway_id,
+            settings.cloud_energy_timeout,
+        )
+        return pw
+
+    def _cloud_energy_unbound_error(self, gateway_id: str) -> str:
+        """Explain why a gateway has no Cloud energy client yet."""
+        gateway = self.gateways.get(gateway_id)
+        if gateway is not None and (gateway.cloud_mode or gateway.fleetapi):
+            return "waiting for cloud connection"
+        if self._cloud_control is None:
+            return "waiting for cloud connection"
+        if self._cloud_control_gateway_id != gateway_id:
+            return (
+                "cloud connection not bound to this gateway; set PW_SITEID"
+            )
+        return "waiting for cloud connection"
+
+    def _load_cloud_energy_state(self) -> None:
+        """Load persisted totals before the first poll."""
+        try:
+            stored = load_cloud_energy_state()
+        except Exception as e:  # state must never prevent startup
+            logger.warning("Cloud energy state could not be loaded: %s", e)
+            return
+
+        loaded = 0
+        for gateway_id, state in stored.items():
+            if gateway_id not in self._cloud_energy_gateway_ids:
+                continue
+            self._cloud_energy_totals[gateway_id] = state["totals_wh"]
+            self._cloud_energy_updated[gateway_id] = state["updated"]
+            loaded += 1
+
+        if loaded:
+            logger.info(
+                "Loaded persisted Cloud energy totals for %d gateway(s)",
+                loaded,
+            )
+
+    def _cloud_energy_state_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        """Current totals/updated values for configured gateways."""
+        states: Dict[str, Dict[str, Any]] = {}
+        for gateway_id in self._cloud_energy_gateway_ids:
+            totals = self._cloud_energy_totals.get(gateway_id)
+            updated = self._cloud_energy_updated.get(gateway_id)
+            if totals and updated:
+                states[gateway_id] = {
+                    "totals_wh": dict(totals),
+                    "updated": updated,
+                }
+        return states
+
+    async def _persist_cloud_energy_state(self) -> None:
+        """Persist the current snapshot without blocking the event loop."""
+        async with self._cloud_energy_state_lock:
+            states = self._cloud_energy_state_snapshot()
+            if not states:
+                return
+            loop = asyncio.get_running_loop()
+            try:
+                if self._executor is not None:
+                    await loop.run_in_executor(
+                        self._executor, save_cloud_energy_state, states
+                    )
+                else:
+                    save_cloud_energy_state(states)
+            except Exception as e:
+                logger.warning(
+                    "Cloud energy state could not be persisted: %s", e
+                )
+
     async def _refresh_cloud_energy(self, gateway_id: str, cloud) -> bool:
-        """Fetch and cache cloud lifetime energy, returning success.
+        """Fetch and merge cloud lifetime energy, returning success.
 
         The blocking Cloud call runs in the executor with a timeout. On
-        failure the previous totals stay available for the overlay; on success
-        the timestamp, totals and error bookkeeping are replaced atomically.
+        failure the previous totals stay available for the overlay. On success
+        the new values are merged per key: a lower or missing value keeps the
+        previous counter and is recorded in ``last_error``.
         """
-        if gateway_id in self._cloud_energy_inflight:
-            return False
         from app.config import settings
 
         loop = asyncio.get_running_loop()
-        self._cloud_energy_inflight.add(gateway_id)
         try:
-            async with self._cloud_energy_lock:
-                totals = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        self._executor, fetch_cloud_energy, cloud
-                    ),
-                    timeout=max(60.0, settings.timeout + 2.0),
-                )
+            totals = await asyncio.wait_for(
+                loop.run_in_executor(
+                    self._executor, fetch_cloud_energy, cloud
+                ),
+                # The dedicated history client may use a longer timeout than
+                # PW_TIMEOUT, so the executor wrapper must not undercut it.
+                timeout=max(60.0, settings.cloud_energy_timeout + 5.0),
+            )
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1152,19 +1350,35 @@ class GatewayManager:
                 "Cloud energy refresh for %s failed: %s", gateway_id, e
             )
             return False
-        finally:
-            self._cloud_energy_inflight.discard(gateway_id)
 
-        self._cloud_energy_totals[gateway_id] = totals
+        previous = self._cloud_energy_totals.get(gateway_id, {})
+        merged, rejected = merge_cloud_energy_totals(previous, totals)
+        self._cloud_energy_totals[gateway_id] = merged
         self._cloud_energy_updated[gateway_id] = time.time()
         self._cloud_energy_failures[gateway_id] = 0
-        self._cloud_energy_last_error.pop(gateway_id, None)
+
+        if rejected:
+            self._cloud_energy_last_error[gateway_id] = (
+                "Cloud energy totals were lower or missing; kept previous "
+                "values: " + ", ".join(sorted(rejected))
+            )
+            logger.warning(
+                "Cloud energy refresh for %s kept previous values for: %s",
+                gateway_id,
+                ", ".join(sorted(rejected)),
+            )
+        else:
+            self._cloud_energy_last_error.pop(gateway_id, None)
+
+        if settings.cloud_energy:
+            await self._persist_cloud_energy_state()
+
         logger.info(
-            "Cloud energy refreshed for %s: grid import %.1f kWh, "
-            "grid export %.1f kWh",
+            "Cloud energy refreshed for %s: lifetime grid import %.1f kWh, "
+            "lifetime grid export %.1f kWh",
             gateway_id,
-            totals.get("grid_import", 0.0) / 1000.0,
-            totals.get("grid_export", 0.0) / 1000.0,
+            merged.get("grid_import", 0.0) / 1000.0,
+            merged.get("grid_export", 0.0) / 1000.0,
         )
         return True
 

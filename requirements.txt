@@ -2,7 +2,7 @@ fastapi==0.115.12
 uvicorn[standard]==0.29.0
 pydantic==2.11.3
 pydantic-settings==2.9.1
-pypowerwall==0.25.0
+pypowerwall @ https://github.com/jasonacox/pypowerwall/archive/9c8182d4b231df5162d763a85a593acf0118eea8.tar.gz
 websockets==13.1
 psutil==6.1.1
 beautifulsoup4==4.12.3

@@ -103,7 +103,10 @@ Environment Variables (Proxy Compatible):
                                onto local reads "yes"/"no" (default: "no")
         PW_CLOUD_ENERGY_REFRESH
                              - Seconds between Cloud lifetime energy refreshes
-                               (default: 21600, minimum: 900)
+                               (default: 3600, minimum: 900)
+        PW_CLOUD_ENERGY_TIMEOUT
+                             - Timeout in seconds for the dedicated lifetime
+                               history connection (default: 15)
         PW_NEG_SOLAR         - Allow negative solar values "yes"/"no" (default: "yes")
         PW_RSA_KEY_PATH      - Path to RSA-4096 private key PEM for TEDAPI v1r LAN access (default: none)
         PW_WIFI_HOST         - WiFi host IP for TEDAPI v1r WiFi fallback (default: none)
@@ -437,8 +440,11 @@ class Settings(BaseSettings):
         default=False, alias="PW_CLOUD_ENERGY"
     )  # Overlay Tesla Cloud lifetime meter energy onto local reads
     cloud_energy_refresh: int = Field(
-        default=21600, ge=900, alias="PW_CLOUD_ENERGY_REFRESH"
+        default=3600, alias="PW_CLOUD_ENERGY_REFRESH"
     )  # Seconds between cloud lifetime energy refreshes
+    cloud_energy_timeout: int = Field(
+        default=15, alias="PW_CLOUD_ENERGY_TIMEOUT"
+    )  # Timeout for the dedicated lifetime history connection
     local_first: bool = Field(
         default=False, alias="PW_LOCAL_FIRST"
     )  # Try local v1r writes before cloud (default: no = cloud first)
@@ -624,6 +630,12 @@ class Settings(BaseSettings):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        if self.cloud_energy_refresh < 900:
+            logger.warning(
+                "PW_CLOUD_ENERGY_REFRESH=%s is below the 900s minimum; using 900",
+                self.cloud_energy_refresh,
+            )
+            self.cloud_energy_refresh = 900
         # Set default cache_file based on auth path if not explicitly provided
         if self.cache_file is None:
             if self.pw_authpath:

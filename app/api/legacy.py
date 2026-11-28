@@ -2976,6 +2976,7 @@ async def get_stats():
         "PW_CLOUD_READ_FALLBACK": settings.cloud_read_fallback,
         "PW_CLOUD_ENERGY": settings.cloud_energy,
         "PW_CLOUD_ENERGY_REFRESH": settings.cloud_energy_refresh,
+        "PW_CLOUD_ENERGY_TIMEOUT": settings.cloud_energy_timeout,
         "PW_WIFI_V1R_FALLBACK": settings.wifi_v1r_fallback,
     }
 

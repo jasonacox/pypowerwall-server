@@ -780,7 +780,9 @@ async def health_check():
     # SolarOnly fallback state per tracked gateway (upstream proxy t97 format)
     fallback_summary = gateway_manager.get_all_fallback_states()
     cloud_read_summary = gateway_manager.get_all_cloud_read_states()
-    cloud_energy_summary = gateway_manager.get_all_cloud_energy_states(include_totals=False)
+    cloud_energy_summary = gateway_manager.get_all_cloud_energy_states(
+        include_totals=False
+    )
 
     return {
         "status": health_status,

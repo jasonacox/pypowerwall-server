@@ -2,9 +2,9 @@
 
 The Tesla Cloud lifetime endpoint returns a time series of energy buckets, not
 a ready-made lifetime total. This module sums the buckets into the Wh values
-used by the existing meter aggregate sections, and overlays only the fields
-that are actually present in the response. Power, voltage and current values
-are deliberately left untouched.
+used by the existing meter aggregate sections, and overlays a section only
+when all of its known lifetime counters are present. Power, voltage and
+current values are deliberately left untouched.
 """
 
 from __future__ import annotations
@@ -30,30 +30,61 @@ CLOUD_ENERGY_SECTIONS = {
     "load": ("home_usage",),
 }
 
+CLOUD_ENERGY_DISCLAIMER = "energy from Tesla Cloud"
+
+
+def _update_disclaimer(section: Dict[str, Any]) -> None:
+    """Correct a section's provenance note when its energy is overlaid."""
+    disclaimer = section.get("disclaimer")
+    if not isinstance(disclaimer, str) or not disclaimer:
+        return
+    if CLOUD_ENERGY_DISCLAIMER in disclaimer:
+        return
+    if "energy from gateway local API" in disclaimer:
+        section["disclaimer"] = disclaimer.replace(
+            "energy from gateway local API", CLOUD_ENERGY_DISCLAIMER
+        )
+
 
 class CloudEnergyError(RuntimeError):
     """Raised when Tesla Cloud lifetime energy cannot be read."""
 
 
-def _first_number(row: Dict[str, Any], keys: tuple[str, ...]) -> float:
+def finite_number(value: Any) -> float | None:
+    """Return a finite numeric value, rejecting booleans and other types."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _component_sum(row: Dict[str, Any], keys: tuple[str, ...]) -> float | None:
+    """Sum the present component fields, or None if any present one is invalid.
+
+    A missing key is treated as an absent component. A present but non-finite
+    (or boolean) value invalidates the component sum, so the caller can use a
+    complete total alias instead of publishing a partial sum.
+    """
+    total = 0.0
+    seen = False
     for key in keys:
-        value = row.get(key)
-        if isinstance(value, (int, float)):
-            value = float(value)
-            if math.isfinite(value):
-                return value
-    return 0.0
+        if key not in row:
+            continue
+        value = finite_number(row[key])
+        if value is None:
+            return None
+        total += value
+        seen = True
+    return total if seen else None
 
 
 def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
     """Sum the lifetime time series into meter energy counters.
 
-    Returns only counters that were present in at least one bucket. An empty,
-    all-zero or non-finite response is rejected so a broken Cloud response can
-    never reset an already valid lifetime counter.
+    Returns only counters that had a finite value in at least one bucket. A
+    response with no usable counters, or with only zeros, is rejected so a
+    broken Cloud response can never reset an already valid lifetime counter.
     """
-    if isinstance(payload, dict):
-        payload = payload.get("response", payload)
     if not isinstance(payload, dict):
         raise CloudEnergyError("Tesla Cloud energy response is not an object")
     series = payload.get("time_series")
@@ -65,55 +96,71 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
     for row in series:
         if not isinstance(row, dict):
             continue
-        if isinstance(row.get("grid_energy_imported"), (int, float)):
+        # Lifetime buckets normally expose component fields; total_* are
+        # sparse Tesla aliases. Prefer components and never sum both.
+        grid_import = finite_number(row.get("grid_energy_imported"))
+        if grid_import is not None:
             present.add("grid_import")
-        totals["grid_import"] += _first_number(row, ("grid_energy_imported",))
-        export_sources = (
-            "grid_energy_exported_from_solar",
-            "grid_energy_exported_from_battery",
-            "grid_energy_exported_from_generator",
+            totals["grid_import"] += grid_import
+
+        export_sum = _component_sum(
+            row,
+            (
+                "grid_energy_exported_from_solar",
+                "grid_energy_exported_from_battery",
+                "grid_energy_exported_from_generator",
+            ),
         )
-        if any(isinstance(row.get(key), (int, float)) for key in export_sources):
+        if export_sum is not None:
             present.add("grid_export")
-            totals["grid_export"] += sum(
-                _first_number(row, (key,)) for key in export_sources
-            )
-        elif isinstance(row.get("total_grid_energy_exported"), (int, float)):
-            present.add("grid_export")
-            totals["grid_export"] += _first_number(row, ("total_grid_energy_exported",))
-        if any(
-            isinstance(row.get(key), (int, float))
-            for key in ("solar_energy_exported", "total_solar_generation")
-        ):
+            totals["grid_export"] += export_sum
+        else:
+            grid_export = finite_number(row.get("total_grid_energy_exported"))
+            if grid_export is not None:
+                present.add("grid_export")
+                totals["grid_export"] += grid_export
+
+        solar = finite_number(row.get("solar_energy_exported"))
+        if solar is None:
+            solar = finite_number(row.get("total_solar_generation"))
+        if solar is not None:
             present.add("solar_generation")
-        totals["solar_generation"] += _first_number(
-            row, ("solar_energy_exported", "total_solar_generation")
+            totals["solar_generation"] += solar
+
+        charge_sum = _component_sum(
+            row,
+            (
+                "battery_energy_imported_from_grid",
+                "battery_energy_imported_from_solar",
+                "battery_energy_imported_from_generator",
+            ),
         )
-        charge_sources = (
-            "battery_energy_imported_from_grid",
-            "battery_energy_imported_from_solar",
-            "battery_energy_imported_from_generator",
-        )
-        if any(isinstance(row.get(key), (int, float)) for key in charge_sources):
+        if charge_sum is not None:
             present.add("battery_charge")
-            totals["battery_charge"] += sum(
-                _first_number(row, (key,)) for key in charge_sources
-            )
-        elif isinstance(row.get("total_battery_charge"), (int, float)):
-            present.add("battery_charge")
-            totals["battery_charge"] += _first_number(row, ("total_battery_charge",))
-        if any(
-            isinstance(row.get(key), (int, float))
-            for key in ("battery_energy_exported", "total_battery_discharge")
-        ):
+            totals["battery_charge"] += charge_sum
+        else:
+            battery_charge = finite_number(row.get("total_battery_charge"))
+            if battery_charge is not None:
+                present.add("battery_charge")
+                totals["battery_charge"] += battery_charge
+
+        battery_discharge = finite_number(row.get("battery_energy_exported"))
+        if battery_discharge is None:
+            battery_discharge = finite_number(row.get("total_battery_discharge"))
+        if battery_discharge is not None:
             present.add("battery_discharge")
-        totals["battery_discharge"] += _first_number(
-            row, ("battery_energy_exported", "total_battery_discharge")
-        )
-        if isinstance(row.get("total_home_usage"), (int, float)):
+            totals["battery_discharge"] += battery_discharge
+
+        home_usage = finite_number(row.get("total_home_usage"))
+        if home_usage is not None:
             present.add("home_usage")
-        totals["home_usage"] += _first_number(row, ("total_home_usage",))
-    if not present or not any(totals[key] > 0 for key in present):
+            totals["home_usage"] += home_usage
+
+    if not present:
+        raise CloudEnergyError(
+            "Tesla Cloud energy response has no usable finite counters"
+        )
+    if not any(totals[key] > 0 for key in present):
         raise CloudEnergyError("Tesla Cloud energy response contains only zeros")
     return {key: totals[key] for key in present}
 
@@ -121,48 +168,34 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
 def fetch_cloud_energy(cloud: Any) -> Dict[str, float]:
     """Fetch and aggregate lifetime energy from a pypowerwall cloud client.
 
-    Supports the Cloud owner client through its site API and FleetAPI through
-    the FleetAPI history adapter. Callers must run this blocking helper in the
-    executor, never directly on the event loop.
+    Requires the public ``get_calendar_history`` method on the Cloud client
+    (pypowerwall#480) or the FleetAPI client. Callers must run this blocking
+    helper in the executor, never directly on the event loop.
     """
     client = getattr(cloud, "client", None)
-    site_api = getattr(client, "_site_api", None)
-    if site_api is not None:
-        try:
-            response, _cached = site_api(
-                "CALENDAR_HISTORY_DATA",
-                0,
-                True,
-                kind="energy",
-                period="lifetime",
-            )
-        except (AttributeError, TypeError) as exc:
-            raise CloudEnergyError(
-                "pypowerwall cloud site API is incompatible"
-            ) from exc
-        return summarize_cloud_energy(response)
-    fleet = getattr(client, "fleet", None)
-    get_history = getattr(fleet, "get_calendar_history", None)
-    if get_history is not None:
-        try:
-            response = get_history(kind="energy", duration="lifetime")
-        except (AttributeError, TypeError) as exc:
-            raise CloudEnergyError(
-                "pypowerwall FleetAPI history adapter is incompatible"
-            ) from exc
-        return summarize_cloud_energy(response)
-    raise CloudEnergyError(
-        "pypowerwall cloud client does not expose lifetime energy history"
-    )
 
+    history = getattr(client, "get_calendar_history", None)
+    if not callable(history):
+        fleet = getattr(client, "fleet", None)
+        history = getattr(fleet, "get_calendar_history", None)
 
-def _finite_total(totals: Dict[str, float], key: str) -> float | None:
-    """Return one finite numeric total, or None when absent or invalid."""
-    value = totals.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    value = float(value)
-    return value if math.isfinite(value) else None
+    if not callable(history):
+        raise CloudEnergyError(
+            "pypowerwall does not expose public get_calendar_history(); "
+            "install pypowerwall#480 or newer"
+        )
+
+    try:
+        response = history(kind="energy", duration="lifetime")
+    except Exception as exc:
+        raise CloudEnergyError(
+            "pypowerwall calendar history request failed"
+        ) from exc
+    if response is None:
+        raise CloudEnergyError(
+            "pypowerwall calendar history returned no lifetime energy"
+        )
+    return summarize_cloud_energy(response)
 
 
 def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> None:
@@ -174,9 +207,6 @@ def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> 
     counters within one section. Existing power and other non-energy fields
     are never modified.
     """
-    # Remove the pre-section-marker shape if a cached payload still has it.
-    aggregates.pop("cloud_energy", None)
-
     for section_name, total_keys in CLOUD_ENERGY_SECTIONS.items():
         section = aggregates.get(section_name)
         if not isinstance(section, dict):
@@ -184,7 +214,7 @@ def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> 
 
         # Drop a stale flag before deciding whether this section is complete.
         section.pop("cloud_energy_active", None)
-        values = {key: _finite_total(totals, key) for key in total_keys}
+        values = {key: finite_number(totals.get(key)) for key in total_keys}
         if any(value is None for value in values.values()):
             continue
 
@@ -193,3 +223,4 @@ def apply_cloud_energy(aggregates: Dict[str, Any], totals: Dict[str, float]) -> 
             if target_section == section_name:
                 section[field_name] = float(value)
         section["cloud_energy_active"] = True
+        _update_disclaimer(section)
