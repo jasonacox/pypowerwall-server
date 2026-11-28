@@ -31,8 +31,8 @@
   seconds); normal Cloud/FleetAPI reads keep their 5-second default and
   `PW_TIMEOUT` stays local-only. Cloud and FleetAPI gateways now get real
   lifetime counters instead of 0. The Cloud history path requires the public
-  `get_calendar_history()` from pypowerwall#480; the pinned pypowerwall commit
-  provides it until the next PyPI release. The Cloud path and local+Cloud
+  `get_calendar_history()` from pypowerwall#480, available in pypowerwall
+  0.26.0 and newer. The Cloud path and local+Cloud
   overlay were validated on the test site with Tesla Cloud through an ESP32
   bridge and direct wired LAN TEDAPI v1r; restart and lower-value behavior were
   live-tested on both, and section-marker behavior is covered by unit tests.

@@ -165,8 +165,8 @@ Normal Cloud/FleetAPI connections and `PW_TIMEOUT` are unchanged.
 A local gateway needs Cloud access (`PW_EMAIL` + auth) and an unambiguous site
 (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). Cloud and
 FleetAPI gateways use their own connection. The Cloud history path requires the
-public `get_calendar_history()` from pypowerwall#480; the pinned pypowerwall
-commit provides it until the next PyPI release. A response with no usable
+public `get_calendar_history()` from pypowerwall#480, available in
+pypowerwall 0.26.0 and newer. A response with no usable
 finite counters, or with only zeros, is rejected; a broken component value is
 ignored or replaced by its complete total alias. A failed refresh keeps the
 last successful totals, and no persisted or successful snapshot means the
