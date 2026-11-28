@@ -381,7 +381,7 @@ class GatewayManager:
         self._next_cloud_read_time: Dict[str, float] = {}
         # True when PW_CLOUD_READ_FALLBACK is the only reason the shared
         # cloud connection exists (no PW_CONTROL_SECRET, no PW_CLOUD_HYBRID,
-        # no PW_CLOUD_ENERGY / Cloud Energy).
+        # no PW_CLOUD_ENERGY).
         self._cloud_for_fallback_only = False
         self._cloud_for_energy_only = False
         self._cloud_energy_tasks: Dict[str, asyncio.Task] = {}
