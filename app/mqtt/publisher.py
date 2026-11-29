@@ -58,6 +58,11 @@ Topic layout
     {prefix}/{gateway_id}/dispatch_power  float  — prepared watts (bit 32; not active power)
     {prefix}/{gateway_id}/dispatch_duration int  — prepared seconds (bit 32; not time remaining)
 
+    {prefix}/availability                 str    — global server availability: "online"
+                                                  (retained, re-asserted every
+                                                  GLOBAL_AVAILABILITY_HEARTBEAT_S)
+                                                  vs the LWT's retained "offline"
+
     {prefix}/{gateway_id}/grid_energy_imported     int — Wh, lifetime grid import (whole Wh, no decimals)
     {prefix}/{gateway_id}/grid_energy_exported     int — Wh, lifetime grid export (whole Wh, no decimals)
     {prefix}/{gateway_id}/home_energy_imported     int — Wh, lifetime home consumption (whole Wh, no decimals)
@@ -114,6 +119,7 @@ import contextvars
 import json
 import logging
 import ssl
+import time
 from typing import Dict, List, Optional, Set, Tuple
 from app.utils.control import (
     dispatch_acknowledged,
@@ -143,6 +149,14 @@ CONTROL_MAX_BATCH = 100
 # consecutive complete publishes first: a single poll that misses a value
 # (e.g. a timed-out fetch) must not blank it for a cycle.
 STALE_TOPIC_CLEAR_POLLS = 3
+
+# Global availability heartbeat (#211): the retained "online" on
+# {prefix}/availability is re-asserted on this interval while the connection
+# is up, so a stale retained "offline" (e.g. the LWT of a duplicate
+# connection on the same topic prefix, or any stray retained payload) heals
+# within one interval instead of sticking until a manual publish. Publishing
+# "online" repeatedly is idempotent: it only refreshes the retained value.
+GLOBAL_AVAILABILITY_HEARTBEAT_S = 60
 
 # Topics sent during the current publish_gateway() call. A context variable,
 # not an attribute, so concurrent publishes for different gateways (separate
@@ -959,6 +973,10 @@ class MqttPublisher:
         * On CancelledError (shutdown): exits cleanly.
         * LWT (Last Will and Testament) ensures the broker publishes "offline"
           to the availability topics if the connection drops unexpectedly.
+        * The retained global "online" is re-asserted every
+          GLOBAL_AVAILABILITY_HEARTBEAT_S seconds while connected (#211), so a
+          stale retained "offline" left by another connection's LWT cannot
+          outlive a healthy connection.
         """
         try:
             import aiomqtt  # deferred — only loaded when MQTT is enabled
@@ -1032,6 +1050,8 @@ class MqttPublisher:
                     # HA discovery payloads reference this topic with
                     # availability_mode="all", so without this message every entity
                     # stays stuck at "unavailable" even when state data is flowing.
+                    # It is published once here and re-asserted periodically in the
+                    # inner loop below (#211).
                     global_avail_topic = f"{settings.mqtt_topic_prefix}/availability"
                     await self._safe_publish(
                         global_avail_topic, "online",
@@ -1120,7 +1140,19 @@ class MqttPublisher:
                     # detect disconnect promptly without busy-waiting. It also
                     # watches the control handler: if that task died silently,
                     # reconnect (which recreates it) instead of losing commands.
+                    # Every GLOBAL_AVAILABILITY_HEARTBEAT_S it re-asserts the
+                    # retained global "online" (#211): the per-gateway
+                    # availability topic is refreshed on every poll, but the
+                    # global one was only written once per connection, so any
+                    # retained "offline" that arrived after that (e.g. the LWT
+                    # of a duplicate connection on the same topic prefix) stuck
+                    # forever while telemetry kept flowing. A failure here sets
+                    # _connected=False via _safe_publish, and the reconnect path
+                    # publishes "online" again after CONNACK.
                     try:
+                        next_global_heartbeat = (
+                            time.monotonic() + GLOBAL_AVAILABILITY_HEARTBEAT_S
+                        )
                         while self._connected and not self._shutdown:
                             if control_task is not None and control_task.done():
                                 logger.warning(
@@ -1129,6 +1161,16 @@ class MqttPublisher:
                                 )
                                 self._connected = False
                                 break
+                            if time.monotonic() >= next_global_heartbeat:
+                                await self._safe_publish(
+                                    global_avail_topic,
+                                    "online",
+                                    retain=True,
+                                    qos=settings.mqtt_qos,
+                                )
+                                next_global_heartbeat = (
+                                    time.monotonic() + GLOBAL_AVAILABILITY_HEARTBEAT_S
+                                )
                             await asyncio.sleep(5)
                     finally:
                         if control_task and not control_task.done():
