@@ -54,14 +54,19 @@ Topic layout
     {prefix}/{gateway_id}/time_remaining  float  — hours of backup remaining
     {prefix}/{gateway_id}/aggregates      JSON   — full aggregates dict
     {prefix}/{gateway_id}/status          JSON   — summary dict
-    {prefix}/{gateway_id}/availability    str    — "online" | "offline" (LWT)
+    {prefix}/{gateway_id}/availability    str    — "online" | "offline" (gateway
+                                                  poll state, not an LWT; see
+                                                  the global topic below)
     {prefix}/{gateway_id}/dispatch_power  float  — prepared watts (bit 32; not active power)
     {prefix}/{gateway_id}/dispatch_duration int  — prepared seconds (bit 32; not time remaining)
 
     {prefix}/availability                 str    — global server availability: "online"
                                                   (retained, re-asserted every
-                                                  GLOBAL_AVAILABILITY_HEARTBEAT_S)
-                                                  vs the LWT's retained "offline"
+                                                  GLOBAL_AVAILABILITY_HEARTBEAT_S;
+                                                  this is the connection's only
+                                                  LWT topic, so its retained
+                                                  "offline" is the server-crash
+                                                  signal)
 
     {prefix}/{gateway_id}/grid_energy_imported     int — Wh, lifetime grid import (whole Wh, no decimals)
     {prefix}/{gateway_id}/grid_energy_exported     int — Wh, lifetime grid export (whole Wh, no decimals)

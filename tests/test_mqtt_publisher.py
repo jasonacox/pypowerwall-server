@@ -600,10 +600,13 @@ class TestMqttPublisherEnabled:
             await pub._connection_loop()
 
         heartbeats = published.get("pypowerwall/availability", [])
-        # One publish at connect plus at least two periodic re-asserts.
-        assert len(heartbeats) >= 3, (
-            "Global availability must be re-asserted while connected (issue #211); "
-            f"saw {len(heartbeats)} publishes"
+        # Exactly 3 publishes: one at connect, then one each at t=60s and
+        # t=120s. The fake clock stops at 135s, so an interval check that
+        # never fires (or fires on every loop pass) changes this count and
+        # fails the test.
+        assert len(heartbeats) == 3, (
+            "Global availability must be re-asserted exactly per heartbeat "
+            f"interval (issue #211); saw {len(heartbeats)} publishes"
         )
         assert all(p == "online" for p in heartbeats)
 

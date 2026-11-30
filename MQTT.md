@@ -378,7 +378,7 @@ string of a pair is present (e.g. A without B), no AB rollup is emitted.
 | `pypowerwall/{gw}/availability` | `online` or `offline` |
 | `pypowerwall/availability` | `online` or `offline` (global) |
 
-`pypowerwall/{gw}/availability` is published `online` on each successful poll; `offline` published as a **Last Will and Testament (LWT)** message so HA marks sensors unavailable if the server crashes.
+`pypowerwall/{gw}/availability` is published `online` on each successful poll and `offline` when the gateway becomes unreachable (polling) or at a clean server shutdown. It is **not** an LWT topic — the connection's only will is registered on the global topic below, so do not rely on a per-gateway `offline` alone to detect a server crash.
 
 The global `pypowerwall/availability` topic is the LWT topic for the server's
 broker connection: the broker publishes a retained `offline` when the
