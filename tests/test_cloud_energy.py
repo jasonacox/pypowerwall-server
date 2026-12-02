@@ -264,6 +264,40 @@ def test_fetch_cloud_energy_uses_fleetapi_history():
     assert calls == [{"kind": "energy", "duration": "lifetime"}]
 
 
+def test_fetch_cloud_energy_passes_timeout_to_cloud_history():
+    calls = []
+
+    class Client:
+        def get_calendar_history(self, **kwargs):
+            calls.append(kwargs)
+            return {"time_series": _series()}
+
+    totals = fetch_cloud_energy(SimpleNamespace(client=Client()), timeout=42)
+
+    assert totals["grid_import"] == 3000.0
+    assert calls == [
+        {"kind": "energy", "duration": "lifetime", "timeout": 42}
+    ]
+
+
+def test_fetch_cloud_energy_passes_timeout_to_fleetapi_history():
+    calls = []
+
+    class Fleet:
+        def get_calendar_history(self, **kwargs):
+            calls.append(kwargs)
+            return {"time_series": _series()}
+
+    cloud = SimpleNamespace(client=SimpleNamespace(fleet=Fleet()))
+
+    totals = fetch_cloud_energy(cloud, timeout=42)
+
+    assert totals["grid_import"] == 3000.0
+    assert calls == [
+        {"kind": "energy", "duration": "lifetime", "timeout": 42}
+    ]
+
+
 def test_apply_cloud_energy_overlays_complete_sections():
     aggregates = {
         "site": {"energy_imported": 1, "energy_exported": 2, "instant_power": 3},
@@ -491,7 +525,9 @@ async def test_refresh_cloud_energy_caches_totals(monkeypatch):
         "home_usage": 6.0,
     }
     gm_module = importlib.import_module("app.core.gateway_manager")
-    monkeypatch.setattr(gm_module, "fetch_cloud_energy", lambda cloud: totals)
+    monkeypatch.setattr(
+        gm_module, "fetch_cloud_energy", lambda cloud, timeout=None: totals
+    )
 
     try:
         assert await gm._refresh_cloud_energy("gw", Mock()) is True
@@ -504,7 +540,7 @@ async def test_refresh_cloud_energy_caches_totals(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_cloud_energy_wrapper_timeout_tracks_dedicated_timeout(
+async def test_refresh_cloud_energy_wrapper_timeout_tracks_history_timeout(
     monkeypatch,
 ):
     gm_module = importlib.import_module("app.core.gateway_manager")
@@ -521,9 +557,12 @@ async def test_refresh_cloud_energy_wrapper_timeout_tracks_dedicated_timeout(
     monkeypatch.setattr(gm_module.asyncio, "wait_for", capture_timeout)
     monkeypatch.setattr(settings, "cloud_energy_timeout", 120)
     monkeypatch.setattr(settings, "cloud_energy", False)
-    monkeypatch.setattr(
-        gm_module, "fetch_cloud_energy", lambda _cloud: {"grid_import": 1.0}
-    )
+
+    def fetch(_cloud, timeout=None):
+        captured["history_timeout"] = timeout
+        return {"grid_import": 1.0}
+
+    monkeypatch.setattr(gm_module, "fetch_cloud_energy", fetch)
 
     try:
         assert await gm._refresh_cloud_energy("gw", object()) is True
@@ -531,6 +570,7 @@ async def test_refresh_cloud_energy_wrapper_timeout_tracks_dedicated_timeout(
         gm._executor.shutdown(wait=True)
 
     assert captured["timeout"] == 125.0
+    assert captured["history_timeout"] == 120
 
 
 @pytest.mark.asyncio
@@ -538,7 +578,7 @@ async def test_refresh_cloud_energy_records_failure(monkeypatch):
     gm = GatewayManager()
     gm._executor = ThreadPoolExecutor(max_workers=1)
 
-    def fail(cloud):
+    def fail(cloud, timeout=None):
         raise RuntimeError("cloud unavailable")
 
     gm_module = importlib.import_module("app.core.gateway_manager")
@@ -568,9 +608,12 @@ async def test_persisted_state_survives_restart(monkeypatch, tmp_path):
         "grid_import": 100.0,
         "grid_export": 200.0,
     }
-    gm._cloud_energy_updated["home"] = 123.0
     try:
-        await gm._persist_cloud_energy_state()
+        await gm._commit_cloud_energy_totals(
+            "home",
+            {"grid_import": 100.0, "grid_export": 200.0},
+            123.0,
+        )
     finally:
         gm._executor.shutdown(wait=True)
 
@@ -611,13 +654,19 @@ async def test_refresh_merges_lower_and_missing_values(monkeypatch):
     monkeypatch.setattr(
         gm_module,
         "fetch_cloud_energy",
-        lambda cloud: {
+        lambda cloud, timeout=None: {
             "grid_import": 99.0,
             "battery_charge": 350.0,
         },
     )
-    persist = AsyncMock()
-    monkeypatch.setattr(gm, "_persist_cloud_energy_state", persist)
+    saved = {}
+
+    def save(states):
+        # Save-before-swap: the old value is still in memory while saving.
+        assert gm._cloud_energy_totals["gw"]["grid_import"] == 100.0
+        saved.update(states)
+
+    monkeypatch.setattr(gm_module, "save_cloud_energy_state", save)
     monkeypatch.setattr(settings, "cloud_energy", True)
 
     try:
@@ -636,7 +685,11 @@ async def test_refresh_merges_lower_and_missing_values(monkeypatch):
         "Cloud energy totals were lower or missing; kept previous values: "
         "grid_export, grid_import"
     )
-    persist.assert_awaited_once()
+    assert saved["gw"]["totals_wh"] == {
+        "grid_import": 100.0,
+        "grid_export": 200.0,
+        "battery_charge": 350.0,
+    }
 
     # MQTT/HA reads these aggregates; the lower refresh must not reach them.
     data = PowerwallData(
@@ -651,15 +704,47 @@ async def test_refresh_merges_lower_and_missing_values(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_refresh_records_state_save_failure_but_publishes(monkeypatch):
+    gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(
+        gm_module,
+        "fetch_cloud_energy",
+        lambda cloud, timeout=None: {"grid_import": 1.0},
+    )
+
+    def fail_save(_states):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gm_module, "save_cloud_energy_state", fail_save)
+    monkeypatch.setattr(settings, "cloud_energy", True)
+
+    try:
+        assert await gm._refresh_cloud_energy("gw", Mock()) is True
+    finally:
+        gm._executor.shutdown(wait=True)
+
+    assert gm._cloud_energy_totals["gw"] == {"grid_import": 1.0}
+    assert gm._cloud_energy_updated["gw"] > 0
+    assert gm._cloud_energy_failures["gw"] == 0
+    assert gm._cloud_energy_last_error["gw"] == (
+        "Cloud energy state could not be persisted: disk full"
+    )
+
+
+@pytest.mark.asyncio
 async def test_refresh_does_not_persist_when_feature_is_off(monkeypatch):
     gm = GatewayManager()
     gm._executor = ThreadPoolExecutor(max_workers=1)
     gm_module = importlib.import_module("app.core.gateway_manager")
     monkeypatch.setattr(
-        gm_module, "fetch_cloud_energy", lambda cloud: {"grid_import": 1.0}
+        gm_module,
+        "fetch_cloud_energy",
+        lambda cloud, timeout=None: {"grid_import": 1.0},
     )
-    persist = AsyncMock()
-    monkeypatch.setattr(gm, "_persist_cloud_energy_state", persist)
+    save = Mock()
+    monkeypatch.setattr(gm_module, "save_cloud_energy_state", save)
     monkeypatch.setattr(settings, "cloud_energy", False)
 
     try:
@@ -667,7 +752,7 @@ async def test_refresh_does_not_persist_when_feature_is_off(monkeypatch):
     finally:
         gm._executor.shutdown(wait=True)
 
-    persist.assert_not_awaited()
+    save.assert_not_called()
 
 
 def test_loaded_state_is_applied_on_first_poll(monkeypatch):
@@ -723,11 +808,17 @@ def test_unbound_gateway_reports_siteid_error():
     gm = GatewayManager()
     gm.gateways["home"] = Gateway(id="home", name="home", host="10.0.0.2")
     gm._cloud_control = Mock()
-    gm._cloud_control_gateway_id = "other"
+    gm._cloud_control_gateway_id = None
 
     assert (
         gm._cloud_energy_unbound_error("home")
         == "cloud connection not bound to this gateway; set PW_SITEID"
+    )
+
+    gm._cloud_control_gateway_id = "other"
+    assert gm._cloud_energy_unbound_error("home") == (
+        "cloud connection is bound to another gateway; only that gateway "
+        "can use cloud energy"
     )
 
     gm._cloud_control_gateway_id = "home"
@@ -997,165 +1088,11 @@ def test_cloud_energy_client_uses_cloud_gateway_connection():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fleetapi", [False, True], ids=["cloud", "fleetapi"])
-async def test_cloud_energy_history_client_uses_dedicated_timeout(
-    monkeypatch, fleetapi
-):
-    from app.config import GatewayConfig
-    import pypowerwall
-
-    gm = GatewayManager()
-    shared_client = SimpleNamespace(siteid=123)
-    if fleetapi:
-        shared_client.fleet = object()
-    shared = SimpleNamespace(
-        cloudmode=True,
-        fleetapi=fleetapi,
-        email="test@example.com",
-        authpath="/auth",
-        timezone="America/Los_Angeles",
-        client=shared_client,
-    )
-    gm._cloud_control = shared
-    gm._cloud_control_gateway_id = "home"
-    gm._gateway_configs["home"] = GatewayConfig(
-        id="home",
-        name="Home",
-        host="10.0.0.2",
-        email="test@example.com",
-        authpath="/auth",
-        timezone="America/Los_Angeles",
-        fleetapi=fleetapi,
-    )
-    monkeypatch.setattr(settings, "cloud_energy_timeout", 42)
-    monkeypatch.setattr(settings, "siteid", None)
-    monkeypatch.setattr(settings, "pw_email", None)
-    monkeypatch.setattr(settings, "pw_authpath", None)
-    monkeypatch.setattr(settings, "pw_timezone", "America/Los_Angeles")
-    pw = Mock()
-    pw.is_connected.return_value = True
-    factory = Mock(return_value=pw)
-    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
-
-    client = await gm._cloud_energy_history_client("home")
-
-    assert client is pw
-    kwargs = factory.call_args.kwargs
-    assert kwargs["cloudmode"] is True
-    assert kwargs["fleetapi"] is fleetapi
-    assert kwargs["timeout"] == 42
-    assert kwargs["email"] == "test@example.com"
-    assert kwargs["authpath"] == "/auth"
-    assert kwargs["siteid"] == 123
-    # The dedicated client is cached and the shared connection is untouched.
-    assert await gm._cloud_energy_history_client("home") is pw
-    assert factory.call_count == 1
-    assert gm._cloud_control is shared
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_history_client_waits_for_shared():
-    gm = GatewayManager()
-
-    assert await gm._cloud_energy_history_client("home") is None
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_history_client_skips_local_shared(monkeypatch):
-    import pypowerwall
-
-    gm = GatewayManager()
-    gm._cloud_control = SimpleNamespace(
-        cloudmode=False,
-        fleetapi=False,
-        client=SimpleNamespace(siteid=123),
-    )
-    gm._cloud_control_gateway_id = "home"
-    factory = Mock()
-    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
-
-    assert await gm._cloud_energy_history_client("home") is None
-    factory.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_history_client_requires_email(monkeypatch):
-    import pypowerwall
-
-    gm = GatewayManager()
-    gm._cloud_control = SimpleNamespace(
-        cloudmode=True,
-        fleetapi=False,
-        email=None,
-        authpath="/auth",
-        timezone="America/Los_Angeles",
-        client=SimpleNamespace(siteid=123),
-    )
-    gm._cloud_control_gateway_id = "home"
-    monkeypatch.setattr(settings, "pw_email", None)
-    factory = Mock()
-    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
-
-    with pytest.raises(ConnectionError, match="no Tesla account email"):
-        await gm._cloud_energy_history_client("home")
-    factory.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_history_client_rejects_failed_connection(monkeypatch):
-    import pypowerwall
-
-    gm = GatewayManager()
-    gm._cloud_control = SimpleNamespace(
-        cloudmode=True,
-        fleetapi=False,
-        email="test@example.com",
-        authpath="/auth",
-        timezone="America/Los_Angeles",
-        client=SimpleNamespace(siteid=123),
-    )
-    gm._cloud_control_gateway_id = "home"
-    pw = Mock()
-    pw.is_connected.return_value = False
-    monkeypatch.setattr(pypowerwall, "Powerwall", Mock(return_value=pw))
-
-    with pytest.raises(ConnectionError, match="dedicated cloud energy"):
-        await gm._cloud_energy_history_client("home")
-    assert "home" not in gm._cloud_energy_history_clients
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_history_client_rejects_connected_local(monkeypatch):
-    import pypowerwall
-
-    gm = GatewayManager()
-    gm._cloud_control = SimpleNamespace(
-        cloudmode=True,
-        fleetapi=False,
-        email="test@example.com",
-        authpath="/auth",
-        timezone="America/Los_Angeles",
-        client=SimpleNamespace(siteid=123),
-    )
-    gm._cloud_control_gateway_id = "home"
-    pw = Mock()
-    pw.is_connected.return_value = True
-    pw.cloudmode = False
-    pw.fleetapi = False
-    monkeypatch.setattr(pypowerwall, "Powerwall", Mock(return_value=pw))
-
-    with pytest.raises(ConnectionError, match="dedicated cloud energy"):
-        await gm._cloud_energy_history_client("home")
-    assert "home" not in gm._cloud_energy_history_clients
-
-
-@pytest.mark.asyncio
 async def test_cloud_energy_loop_records_unbound_error(monkeypatch):
     gm = GatewayManager()
     gm.gateways["home"] = Gateway(id="home", name="home", host="10.0.0.2")
     gm._cloud_control = Mock()
     gm._cloud_control_gateway_id = None
-    gm._cloud_energy_history_client = AsyncMock(return_value=None)
     gm._refresh_cloud_energy = AsyncMock()
     gm_module = importlib.import_module("app.core.gateway_manager")
 
@@ -1174,10 +1111,59 @@ async def test_cloud_energy_loop_records_unbound_error(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_cloud_energy_loop_uses_dedicated_client(monkeypatch):
+async def test_cloud_energy_loop_backs_off_refresh_failures(monkeypatch):
+    gm = GatewayManager()
+    gm._cloud_energy_client = Mock(return_value=object())
+    gm._refresh_cloud_energy = AsyncMock(return_value=False)
+    monkeypatch.setattr(settings, "cloud_energy_refresh", 3600)
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(gm_module.asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await gm._cloud_energy_loop("gw")
+
+    assert delays == [60.0, 120.0, 240.0]
+    assert gm._refresh_cloud_energy.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cloud_energy_loop_backs_off_refresh_exceptions(monkeypatch):
+    gm = GatewayManager()
+    gm._cloud_energy_client = Mock(return_value=object())
+    gm._refresh_cloud_energy = AsyncMock(
+        side_effect=ConnectionError("history failed")
+    )
+    monkeypatch.setattr(settings, "cloud_energy_refresh", 3600)
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(gm_module.asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await gm._cloud_energy_loop("gw")
+
+    assert delays == [60.0, 120.0, 240.0]
+    assert gm._cloud_energy_last_error["gw"] == "history failed"
+    assert gm._refresh_cloud_energy.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_cloud_energy_loop_uses_shared_client(monkeypatch):
     gm = GatewayManager()
     client = object()
-    gm._cloud_energy_history_client = AsyncMock(return_value=client)
+    gm._cloud_energy_client = Mock(return_value=client)
     gm._refresh_cloud_energy = AsyncMock(return_value=True)
     monkeypatch.setattr(settings, "cloud_energy_refresh", 900)
     gm_module = importlib.import_module("app.core.gateway_manager")
@@ -1192,31 +1178,6 @@ async def test_cloud_energy_loop_uses_dedicated_client(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await gm._cloud_energy_loop("gw")
 
-    gm._cloud_energy_history_client.assert_awaited_once_with("gw")
+    gm._cloud_energy_client.assert_called_once_with("gw")
     gm._refresh_cloud_energy.assert_awaited_once_with("gw", client)
     assert delays == [900.0]
-
-
-@pytest.mark.asyncio
-async def test_cloud_energy_loop_drops_client_after_three_failures(monkeypatch):
-    gm = GatewayManager()
-    client = object()
-    gm._cloud_energy_history_clients["gw"] = client
-    gm._cloud_energy_history_client = AsyncMock(return_value=client)
-    gm._refresh_cloud_energy = AsyncMock(return_value=False)
-    monkeypatch.setattr(settings, "cloud_energy_refresh", 900)
-    gm_module = importlib.import_module("app.core.gateway_manager")
-    delays = []
-
-    async def sleep(delay):
-        delays.append(delay)
-        if len(delays) == 3:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(gm_module.asyncio, "sleep", sleep)
-
-    with pytest.raises(asyncio.CancelledError):
-        await gm._cloud_energy_loop("gw")
-
-    assert gm._refresh_cloud_energy.await_count == 3
-    assert "gw" not in gm._cloud_energy_history_clients

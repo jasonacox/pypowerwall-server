@@ -105,8 +105,8 @@ Environment Variables (Proxy Compatible):
                              - Seconds between Cloud lifetime energy refreshes
                                (default: 3600, minimum: 900)
         PW_CLOUD_ENERGY_TIMEOUT
-                             - Timeout in seconds for the dedicated lifetime
-                               history connection (default: 15)
+                             - Per-call timeout in seconds for the lifetime
+                               history request (default: 15, minimum: 1)
         PW_NEG_SOLAR         - Allow negative solar values "yes"/"no" (default: "yes")
         PW_RSA_KEY_PATH      - Path to RSA-4096 private key PEM for TEDAPI v1r LAN access (default: none)
         PW_WIFI_HOST         - WiFi host IP for TEDAPI v1r WiFi fallback (default: none)
@@ -444,7 +444,7 @@ class Settings(BaseSettings):
     )  # Seconds between cloud lifetime energy refreshes
     cloud_energy_timeout: int = Field(
         default=15, alias="PW_CLOUD_ENERGY_TIMEOUT"
-    )  # Timeout for the dedicated lifetime history connection
+    )  # Per-call timeout for the lifetime history request
     local_first: bool = Field(
         default=False, alias="PW_LOCAL_FIRST"
     )  # Try local v1r writes before cloud (default: no = cloud first)
@@ -636,6 +636,12 @@ class Settings(BaseSettings):
                 self.cloud_energy_refresh,
             )
             self.cloud_energy_refresh = 900
+        if self.cloud_energy_timeout < 1:
+            logger.warning(
+                "PW_CLOUD_ENERGY_TIMEOUT=%s is below the 1s minimum; using 1",
+                self.cloud_energy_timeout,
+            )
+            self.cloud_energy_timeout = 1
         # Set default cache_file based on auth path if not explicitly provided
         if self.cache_file is None:
             if self.pw_authpath:

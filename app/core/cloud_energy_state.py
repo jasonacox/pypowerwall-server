@@ -151,12 +151,52 @@ def save_cloud_energy_state(
 
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
-    document = {
-        "version": STATE_VERSION,
-        "gateways": dict(sorted(gateways.items())),
-    }
 
     with _save_lock:
+        existing: Dict[str, Dict[str, Any]] = {}
+        try:
+            with open(path, encoding="utf-8") as file:
+                document = json.load(file)
+        except FileNotFoundError:
+            document = None
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "Cloud energy state %s could not be read before saving: %s",
+                path,
+                exc,
+            )
+            document = None
+
+        if isinstance(document, dict):
+            version = document.get("version")
+            if isinstance(version, int) and version > STATE_VERSION:
+                raise RuntimeError(
+                    f"Cloud energy state {path} has newer version {version}; "
+                    "refusing to overwrite it"
+                )
+            if version == STATE_VERSION:
+                old_gateways = document.get("gateways")
+                if isinstance(old_gateways, dict):
+                    for gateway_id, value in old_gateways.items():
+                        if not isinstance(gateway_id, str) or not gateway_id:
+                            continue
+                        if not isinstance(value, dict):
+                            continue
+                        totals = _clean_totals(value.get("totals_wh"))
+                        updated = finite_number(value.get("updated"))
+                        if not totals or updated is None or updated <= 0:
+                            continue
+                        existing[gateway_id] = {
+                            "totals_wh": totals,
+                            "updated": updated,
+                        }
+
+        gateways = {**existing, **gateways}
+        document = {
+            "version": STATE_VERSION,
+            "gateways": dict(sorted(gateways.items())),
+        }
+
         fd, temporary = tempfile.mkstemp(
             prefix=".cloud-energy-", suffix=".tmp", dir=directory
         )

@@ -10,7 +10,7 @@ current values are deliberately left untouched.
 from __future__ import annotations
 
 import math
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 CLOUD_ENERGY_FIELDS = {
     "grid_import": "site.energy_imported",
@@ -165,12 +165,15 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
     return {key: totals[key] for key in present}
 
 
-def fetch_cloud_energy(cloud: Any) -> Dict[str, float]:
+def fetch_cloud_energy(
+    cloud: Any, timeout: Optional[float] = None
+) -> Dict[str, float]:
     """Fetch and aggregate lifetime energy from a pypowerwall cloud client.
 
-    Requires the public ``get_calendar_history`` method on the Cloud client
-    (pypowerwall#480) or the FleetAPI client. Callers must run this blocking
-    helper in the executor, never directly on the event loop.
+    Requires the public ``get_calendar_history`` method on the Cloud client or
+    the FleetAPI client, including the per-call ``timeout`` argument
+    (pypowerwall 0.27.0+). Callers must run this blocking helper in the
+    executor, never directly on the event loop.
     """
     client = getattr(cloud, "client", None)
 
@@ -182,11 +185,14 @@ def fetch_cloud_energy(cloud: Any) -> Dict[str, float]:
     if not callable(history):
         raise CloudEnergyError(
             "pypowerwall does not expose public get_calendar_history(); "
-            "install pypowerwall#480 or newer"
+            "install pypowerwall 0.27.0 or newer"
         )
 
+    request = {"kind": "energy", "duration": "lifetime"}
+    if timeout is not None:
+        request["timeout"] = timeout
     try:
-        response = history(kind="energy", duration="lifetime")
+        response = history(**request)
     except Exception as exc:
         raise CloudEnergyError(
             "pypowerwall calendar history request failed"

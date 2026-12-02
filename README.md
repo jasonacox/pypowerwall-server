@@ -66,7 +66,7 @@ Local v1r and Basic LAN modes can perform supported control operations when `PW_
 
 `PW_CLOUD_READ_FALLBACK=yes` keeps data flowing when the local gateway is unreachable: after three consecutive failed local polls, the server reads the Cloud-Mode data set from the bound Cloud/FleetAPI connection (needs `PW_EMAIL` and cloud auth, an unambiguous site such as `PW_SITEID` on a multi-site account, and `PW_FAILOVER=yes`). That data is marked `data_source=cloud`, `local_online=false`. It never writes.
 
-`PW_CLOUD_ENERGY=yes` keeps local power, voltage and current reads, but overlays the lifetime energy counters (grid import/export, battery charge/discharge, solar generation and home usage) from Tesla Cloud. It needs `PW_EMAIL` and cloud auth plus an unambiguous site, and refreshes every `PW_CLOUD_ENERGY_REFRESH` seconds (default `3600`, minimum `900`; lower values are clamped with a warning). The lifetime fetch uses a dedicated read-only Cloud/FleetAPI connection with `PW_CLOUD_ENERGY_TIMEOUT` (default `15` seconds); normal Cloud/FleetAPI reads keep their 5-second default and `PW_TIMEOUT` stays local-only. The Cloud history path requires the public `get_calendar_history()` from pypowerwall#480, available in pypowerwall 0.26.0 and newer. Fully overlaid sections are marked `cloud_energy_active=true` in `/api/meters/aggregates`; partial sections stay local without a flag. The last totals and timestamp are persisted in `cloud_energy.json` in the data directory and loaded before the first poll, so restarts keep the cloud baseline; lower or missing counters keep their previous values and are reported in `last_error`. The first enable can still step down once from local to Cloud values. Stop the server, delete `cloud_energy.json`, and restart to accept a deliberate reset or site replacement. `/health` reports per-gateway state, age and last error; `/stats` additionally exposes the last cloud totals. The overlay is not a replacement for live local power values.
+`PW_CLOUD_ENERGY=yes` keeps local power, voltage and current reads, but overlays the lifetime energy counters (grid import/export, battery charge/discharge, solar generation and home usage) from Tesla Cloud. Local and Cloud gateways need `PW_EMAIL` and cloud auth; FleetAPI uses its FleetAPI auth. A local gateway also needs an unambiguous site, and the overlay refreshes every `PW_CLOUD_ENERGY_REFRESH` seconds (default `3600`, minimum `900`; lower values are clamped with a warning). The lifetime history request uses `PW_CLOUD_ENERGY_TIMEOUT` (default `15` seconds, minimum `1`; lower values are clamped with a warning) as a per-call timeout on the shared Cloud/FleetAPI connection; the connection itself and `PW_TIMEOUT` stay unchanged. The Cloud history path requires the public `get_calendar_history()` with the per-call `timeout` argument from pypowerwall 0.27.0 or newer. Fully overlaid sections are marked `cloud_energy_active=true` in `/api/meters/aggregates`; partial sections stay local without a flag. The last totals and timestamp are persisted in `cloud_energy.json` in the data directory and loaded before the first poll, so restarts keep the cloud baseline; lower or missing counters keep their previous values and are reported in `last_error`. A save failure is also reported in `last_error`; the restart guarantee needs a writable persistent data volume. Only one local gateway can use the shared cloud connection. When a section first becomes complete it can step down once from local to Cloud values; a section that gains a missing counter later can step down then. With the default `3600` second refresh, counters move in hourly steps. Stop the server, delete `cloud_energy.json`, and restart to accept a deliberate reset or site replacement. `/health` reports per-gateway state, age and last error; `/stats` additionally exposes the last cloud totals. The overlay is not a replacement for live local power values.
 
 #### TEDAPI Mode (Local Access)
 ```bash
@@ -308,7 +308,8 @@ PW_TIMEOUT=10                # Local gateway request timeout in seconds (default
 `PW_TIMEOUT` is the HTTP timeout pypowerwall uses for local gateway
 connections (local, hybrid, TEDAPI full/v1r). Normal Cloud and FleetAPI
 connections use the library default (5 s); the opt-in lifetime-history
-connection uses `PW_CLOUD_ENERGY_TIMEOUT` (default 15 s). Each poll step waits
+request uses `PW_CLOUD_ENERGY_TIMEOUT` (default 15 s) on the shared connection.
+Each poll step waits
 `max(5, PW_TIMEOUT + 2)`
 seconds (aggregates, vitals and strings: `max(10, PW_TIMEOUT + 2)`), so the
 library times out before the server gives up on the worker thread, and a whole
@@ -764,10 +765,10 @@ PW_AUTH_PATH=/path/to/auth  # Directory with .pypowerwall.auth/.site files
 ### Async + Sync Library Integration
 FastAPI is async, but pypowerwall is synchronous. This is handled using `asyncio.run_in_executor()` to run blocking pypowerwall calls in thread pools, preventing event loop blocking.
 
-### Stateless Server Architecture
-The server maintains no persistent state or historical data. All historical data for graphs is stored in **browser localStorage**, allowing:
-- Server restarts without data loss (data persists in browser)
-- Horizontal scaling (no shared state required)
+### Server State
+The server keeps the opt-in Cloud energy baseline in `cloud_energy.json` (and the optional time-series database when enabled) in the data directory. Other historical data for graphs is stored in **browser localStorage**, allowing:
+- Server restarts without losing the browser history
+- Horizontal scaling when the opt-in data directory is not shared or not used
 - Minimal server resource usage
 - Simple deployment model
 

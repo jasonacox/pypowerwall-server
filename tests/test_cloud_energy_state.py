@@ -167,6 +167,86 @@ def test_save_failure_keeps_previous_snapshot(tmp_path, monkeypatch):
     assert path.read_text(encoding="utf-8") == before
 
 
+def test_save_preserves_gateways_not_in_snapshot(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    save_cloud_energy_state(_states(), path=str(path))
+
+    save_cloud_energy_state(
+        {
+            "home": {
+                "totals_wh": {"grid_import": 1500.0},
+                "updated": 999.0,
+            }
+        },
+        path=str(path),
+    )
+
+    loaded = load_cloud_energy_state(str(path))
+    assert loaded["home"]["totals_wh"]["grid_import"] == 1500.0
+    assert loaded["home"]["updated"] == 999.0
+    assert loaded["cabin"] == _states()["cabin"]
+
+
+def test_save_replaces_corrupt_existing_file(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    path.write_text("{not json", encoding="utf-8")
+
+    save_cloud_energy_state(_states(), path=str(path))
+
+    assert load_cloud_energy_state(str(path)) == _states()
+
+
+def test_save_ignores_invalid_entries_in_existing_file(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "gateways": {
+                    "": {"totals_wh": {"grid_import": 1}, "updated": 1},
+                    "bad": "nope",
+                    "missing-totals": {"totals_wh": {}, "updated": 1},
+                    "missing-updated": {"totals_wh": {"grid_import": 2}},
+                    "ok": {"totals_wh": {"grid_import": 3}, "updated": 3},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    save_cloud_energy_state(
+        {
+            "new": {
+                "totals_wh": {"grid_import": 4.0},
+                "updated": 4.0,
+            }
+        },
+        path=str(path),
+    )
+
+    loaded = load_cloud_energy_state(str(path))
+    assert loaded["ok"]["totals_wh"]["grid_import"] == 3.0
+    assert loaded["new"]["totals_wh"]["grid_import"] == 4.0
+    assert set(loaded) == {"ok", "new"}
+
+
+def test_save_refuses_to_overwrite_newer_state_version(tmp_path):
+    path = tmp_path / "cloud_energy.json"
+    newer = {
+        "version": 2,
+        "gateways": {
+            "home": {"totals_wh": {"grid_import": 100.0}, "updated": 1.0}
+        },
+    }
+    path.write_text(json.dumps(newer), encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="newer version"):
+        save_cloud_energy_state(_states(), path=str(path))
+
+    assert path.read_text(encoding="utf-8") == before
+
+
 def test_save_ignores_invalid_gateway_entries(tmp_path):
     path = tmp_path / "cloud_energy.json"
     states = {

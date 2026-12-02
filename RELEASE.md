@@ -11,38 +11,36 @@
   home usage counters are summed from Tesla Cloud's
   `CALENDAR_HISTORY_DATA` lifetime series and overlaid on the meter
   aggregates. This targets sites whose local gateway lifetime counters are
-  higher than the Tesla Cloud values. Needs
+  higher than the Tesla Cloud values. Local and Cloud gateways need
   `PW_EMAIL` and cloud auth; local gateways also need an unambiguous site
-  (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). The lifetime
-  series is refreshed every
+  (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). FleetAPI uses
+  its FleetAPI auth. The lifetime series is refreshed every
   `PW_CLOUD_ENERGY_REFRESH` seconds (default `3600`, minimum `900`; lower
-  values are clamped with a warning) rather than on every poll. Fully
-  overlaid meter sections are marked with `cloud_energy_active=true`; partial
-  sections stay local. The last totals and timestamp are persisted in
+  values are clamped with a warning) rather than on every poll. Fully overlaid
+  meter sections are marked with `cloud_energy_active=true`; partial sections
+  stay local. The last totals and timestamp are persisted in
   `cloud_energy.json` in the data directory and loaded before the first poll,
-  so restarts keep the Cloud baseline. Refreshes merge per key and never lower
-  a published lifetime counter; lower or missing values keep the previous
-  value and are reported in `last_error`. The first enable can still step down
-  once from local to Cloud values; this transition was measured live on
-  2026-11-28. Stop the server, delete `cloud_energy.json`, and restart to
-  accept a deliberate reset or site replacement. `/health` exposes the state and
-  `/stats` adds the last totals. The lifetime fetch uses a dedicated read-only
-  Cloud/FleetAPI connection with `PW_CLOUD_ENERGY_TIMEOUT` (default `15`
-  seconds); normal Cloud/FleetAPI reads keep their 5-second default and
-  `PW_TIMEOUT` stays local-only. Cloud and FleetAPI gateways now get real
-  lifetime counters instead of 0. The Cloud history path requires the public
-  `get_calendar_history()` from pypowerwall#480, available in pypowerwall
-  0.26.0 and newer. The Cloud path and local+Cloud
-  overlay were validated on the test site with Tesla Cloud through an ESP32
-  bridge and direct wired LAN TEDAPI v1r; restart and lower-value behavior were
-  live-tested on both, and section-marker behavior is covered by unit tests.
-  The site owner manually confirmed the Cloud totals against the Tesla app on
-  the test site; the server does not read or query the app. MQTT delivery was
-  verified against local AMQTT and Mosquitto 2.1.4 brokers (aggregates flags,
-  six lifetime topics and HA discovery payloads), including monotonic scalar
-  delivery across a lower Cloud refresh. Cloud-unavailable boot, reset by
-  deleting the state file, and Cloud-only gateway mode were also live-tested;
-  a real Home Assistant instance was not run.
+  so restarts keep the Cloud baseline. A failed state save is reported in
+  `last_error`, and the restart guarantee needs a writable persistent data
+  volume. Refreshes merge per key and never lower a published lifetime counter;
+  lower or missing values keep the previous value and are reported in
+  `last_error`. A section can step down once when it first becomes complete;
+  with the default refresh, counters move in hourly steps. Stop the server,
+  delete `cloud_energy.json`, and restart to accept a deliberate reset or site
+  replacement. `/health` exposes the state and `/stats` adds the last totals.
+  The lifetime history request uses `PW_CLOUD_ENERGY_TIMEOUT` (default `15`
+  seconds, minimum `1`; lower values are clamped with a warning) as a per-call
+  timeout on the existing shared Cloud/FleetAPI connection; no second Tesla
+  login is created. The connection itself and `PW_TIMEOUT` stay unchanged.
+  Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
+  Cloud history path requires the public `get_calendar_history()` with the
+  per-call `timeout` argument from pypowerwall 0.27.0 or newer. The Cloud
+  path and local+Cloud overlay were validated live with Tesla Cloud; restart,
+  lower-value, Cloud-unavailable boot, reset and Cloud-only gateway behavior
+  were exercised. MQTT aggregate, lifetime and Home Assistant discovery
+  delivery was verified against a local broker. The site owner manually
+  confirmed the Cloud totals against the Tesla app; the server does not read
+  the app.
 
 ### [0.16.1] - 2026-11-12
 

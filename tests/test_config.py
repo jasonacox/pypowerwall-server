@@ -1,4 +1,6 @@
 """Tests for configuration."""
+import pytest
+
 from app.config import Settings, GatewayConfig
 
 
@@ -135,3 +137,13 @@ def test_cloud_energy_refresh_is_clamped(monkeypatch, caplog):
 
     assert settings.cloud_energy_refresh == 900
     assert "below the 900s minimum" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_cloud_energy_timeout_is_clamped(monkeypatch, caplog, value):
+    monkeypatch.setenv("PW_CLOUD_ENERGY_TIMEOUT", value)
+
+    settings = Settings()
+
+    assert settings.cloud_energy_timeout == 1
+    assert "below the 1s minimum" in caplog.text
