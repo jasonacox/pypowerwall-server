@@ -416,6 +416,7 @@ def build_discovery_payloads(
         device_override: Optional[dict] = None,
         json_attributes_topic: Optional[str] = None,
         json_attributes_template: Optional[str] = None,
+        suggested_display_precision: Optional[int] = None,
     ) -> tuple[str, str]:
         """Build a single numeric/text sensor discovery entry."""
         unique_id = f"pypowerwall_{gateway_id}_{uid_suffix}"
@@ -434,6 +435,8 @@ def build_discovery_payloads(
             payload["device_class"] = device_class
         if state_class:
             payload["state_class"] = state_class
+        if suggested_display_precision is not None:
+            payload["suggested_display_precision"] = suggested_display_precision
         if icon:
             payload["icon"] = icon
         if entity_category:
@@ -595,6 +598,9 @@ def build_discovery_payloads(
             unit="%",
             device_class="battery",
             state_class="measurement",
+            # The topic carries two decimals; keep HA's default display at the
+            # previous one decimal. Users can raise the entity precision to 2.
+            suggested_display_precision=1,
         ),
         sensor(
             "battery_raw", "Battery Raw",
@@ -603,6 +609,7 @@ def build_discovery_payloads(
             state_class="measurement",
             icon="mdi:battery-medium",
             entity_category="diagnostic",
+            suggested_display_precision=1,
         ),
         sensor(
             "solar", "Solar Power",

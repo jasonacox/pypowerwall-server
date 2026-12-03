@@ -2,6 +2,19 @@
 
 ## Version History
 
+### [0.17.0] - Upcoming
+
+**Fixed:**
+- **MQTT battery SoC precision** - the `battery` and `battery_raw` topics now
+  publish two decimal places instead of one. Home Assistant discovery suggests
+  one decimal, so its default entity display remains one decimal; users who
+  want both decimals can set the entity's display precision to `2` in Home
+  Assistant. Display precision only affects presentation; the entity state
+  keeps the two-decimal MQTT value. This matches the two-decimal value reported
+  for Tesla Fleet in #213. The entity state and automations see smaller SoC
+  changes; the default HA display remains at one decimal unless the user
+  selects two. (#213)
+
 ### [0.16.1] - 2026-11-12
 
 Honest `/pod` status flags, and Power Flow and Console layout fixes for narrow
