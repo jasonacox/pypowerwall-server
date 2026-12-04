@@ -561,13 +561,13 @@ class TestMqttPublisherEnabled:
 
         pub = self._make_publisher(monkeypatch)
 
-        published: dict[str, list[str]] = {}
+        published: dict[str, list[tuple[str, bool]]] = {}
 
         mock_client = MagicMock()
         mock_client.publish = AsyncMock(
             side_effect=lambda topic, payload, **kw: published.setdefault(
                 topic, []
-            ).append(payload)
+            ).append((payload, kw.get("retain")))
         )
 
         @asynccontextmanager
@@ -608,7 +608,8 @@ class TestMqttPublisherEnabled:
             "Global availability must be re-asserted exactly per heartbeat "
             f"interval (issue #211); saw {len(heartbeats)} publishes"
         )
-        assert all(p == "online" for p in heartbeats)
+        # Retained, or it would not replace a stale retained "offline"
+        assert all(h == ("online", True) for h in heartbeats)
 
     @pytest.mark.asyncio
     async def test_stop_cancels_connection_task(self, monkeypatch):
