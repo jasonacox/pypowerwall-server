@@ -1,4 +1,6 @@
 """Tests for configuration."""
+import pytest
+
 from app.config import Settings, GatewayConfig
 
 
@@ -107,3 +109,41 @@ def test_rate_limit_from_env(monkeypatch):
     assert settings.rate_limit_max_requests == 500
     assert settings.rate_limit_window_seconds == 30
     assert settings.rate_limit_max_buckets == 5000
+
+
+def test_cloud_energy_defaults():
+    settings = Settings()
+    assert settings.cloud_energy is False
+    assert settings.cloud_energy_refresh == 3600
+    assert settings.cloud_energy_timeout == 15
+    assert settings.timeout == 10
+
+
+def test_cloud_energy_from_env(monkeypatch):
+    monkeypatch.setenv("PW_CLOUD_ENERGY", "yes")
+    monkeypatch.setenv("PW_CLOUD_ENERGY_REFRESH", "3600")
+    monkeypatch.setenv("PW_CLOUD_ENERGY_TIMEOUT", "45")
+
+    settings = Settings()
+    assert settings.cloud_energy is True
+    assert settings.cloud_energy_refresh == 3600
+    assert settings.cloud_energy_timeout == 45
+
+
+def test_cloud_energy_refresh_is_clamped(monkeypatch, caplog):
+    monkeypatch.setenv("PW_CLOUD_ENERGY_REFRESH", "60")
+
+    settings = Settings()
+
+    assert settings.cloud_energy_refresh == 900
+    assert "below the 900s minimum" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_cloud_energy_timeout_is_clamped(monkeypatch, caplog, value):
+    monkeypatch.setenv("PW_CLOUD_ENERGY_TIMEOUT", value)
+
+    settings = Settings()
+
+    assert settings.cloud_energy_timeout == 1
+    assert "below the 1s minimum" in caplog.text

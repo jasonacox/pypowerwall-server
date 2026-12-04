@@ -407,6 +407,16 @@ def test_stats_config_reports_fleetapi_http(client, monkeypatch, value, expected
     assert response.json()["config"]["PW_FLEETAPI_HTTP"] == expected
 
 
+def test_stats_config_reports_cloud_energy_timeout(client, monkeypatch):
+    """The dedicated history timeout is visible in /stats config."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "cloud_energy_timeout", 42)
+    response = client.get("/stats")
+    assert response.status_code == 200
+    assert response.json()["config"]["PW_CLOUD_ENERGY_TIMEOUT"] == 42
+
+
 def test_fleetapi_http_reaches_the_library_environment(monkeypatch):
     """Settings read PW_FLEETAPI_HTTP case-insensitively, but pypowerwall reads
     only the uppercase variable: a lowercase setting is passed on to it."""
@@ -479,6 +489,7 @@ async def test_siteid_passed_to_cloud_powerwall_constructor(
     assert call_kwargs.get("fleetapi") is fleetapi
     assert call_kwargs.get("siteid") == expected
     assert ("siteid" in call_kwargs) is (siteid is not None)
+    assert "timeout" not in call_kwargs
 
 
 def test_failover_setting_defaults_on_and_parses_no(monkeypatch):

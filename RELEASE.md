@@ -2,7 +2,39 @@
 
 ## Version History
 
-### [0.16.2] - Upcoming
+### [0.17.0] - Upcoming
+
+**Added:**
+- **Cloud lifetime energy overlay (`PW_CLOUD_ENERGY`)** - opt-in (`no` by
+  default). Local power, voltage and current reads stay local, while the
+  lifetime grid import/export, battery charge/discharge, solar generation and
+  home usage counters are summed from Tesla Cloud's
+  `CALENDAR_HISTORY_DATA` lifetime series and overlaid on the meter
+  aggregates. This targets sites whose local gateway lifetime counters are
+  higher than the Tesla Cloud values. Local and Cloud gateways need
+  `PW_EMAIL` and cloud auth; local gateways also need an unambiguous site
+  (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). FleetAPI uses
+  its FleetAPI auth. The lifetime series is refreshed every
+  `PW_CLOUD_ENERGY_REFRESH` seconds (default `3600`, minimum `900`; lower
+  values are clamped with a warning) rather than on every poll. Fully overlaid
+  meter sections are marked with `cloud_energy_active=true`; partial sections
+  stay local. The last totals and timestamp are persisted in
+  `cloud_energy.json` in the data directory and loaded before the first poll,
+  so restarts keep the Cloud baseline. A failed state save is reported in
+  `last_error`, and the restart guarantee needs a writable persistent data
+  volume. Refreshes merge per key and never lower a published lifetime counter;
+  lower or missing values keep the previous value and are reported in
+  `last_error`. A section can step down once when it first becomes complete;
+  with the default refresh, counters move in hourly steps. Stop the server,
+  delete `cloud_energy.json`, and restart to accept a deliberate reset or site
+  replacement. `/health` exposes the state and `/stats` adds the last totals.
+  The lifetime history request uses `PW_CLOUD_ENERGY_TIMEOUT` (default `15`
+  seconds, minimum `1`; lower values are clamped with a warning) as a per-call
+  timeout on the existing shared Cloud/FleetAPI connection; no second Tesla
+  login is created. The connection itself and `PW_TIMEOUT` stay unchanged.
+  Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
+  Cloud history path requires the public `get_calendar_history()` with the
+  per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
 **Fixed:**
 - **MQTT global availability can stay `offline` forever** — the retained
