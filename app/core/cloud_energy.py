@@ -58,32 +58,63 @@ def finite_number(value: Any) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _component_sum(row: Dict[str, Any], keys: tuple[str, ...]) -> float | None:
-    """Sum the present component fields, or None if any present one is invalid.
+def _first_finite(
+    row: Dict[str, Any], keys: tuple[str, ...]
+) -> tuple[Optional[float], bool]:
+    """Return the first finite alias value and whether a present value failed.
+
+    Missing keys are treated as absent. A present but invalid value falls
+    through to the next alias; ``invalid`` is only true when no alias produced
+    a finite value.
+    """
+    invalid = False
+    for key in keys:
+        if key not in row:
+            continue
+        value = finite_number(row[key])
+        if value is not None:
+            return value, False
+        invalid = True
+    return None, invalid
+
+
+def _component_sum_status(
+    row: Dict[str, Any], keys: tuple[str, ...]
+) -> tuple[Optional[float], bool]:
+    """Sum present component fields and report whether any present one failed.
 
     A missing key is treated as an absent component. A present but non-finite
     (or boolean) value invalidates the component sum, so the caller can use a
-    complete total alias instead of publishing a partial sum.
+    complete total alias instead of publishing a partial sum. The boolean
+    reports whether a present component was invalid even when another
+    component supplied a value.
     """
     total = 0.0
     seen = False
+    invalid = False
     for key in keys:
         if key not in row:
             continue
         value = finite_number(row[key])
         if value is None:
-            return None
+            invalid = True
+            continue
         total += value
         seen = True
-    return total if seen else None
+    if invalid:
+        return None, True
+    return (total if seen else None), False
 
 
 def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
     """Sum the lifetime time series into meter energy counters.
 
-    Returns only counters that had a finite value in at least one bucket. A
-    response with no usable counters, or with only zeros, is rejected so a
-    broken Cloud response can never reset an already valid lifetime counter.
+    Returns only counters that had a finite value in every bucket where the
+    counter was present. A counter with an invalid bucket and no usable alias
+    is omitted, so a partial section stays local instead of establishing an
+    incomplete Cloud baseline. A response with no usable counters, or with
+    only zeros, is rejected so a broken Cloud response can never reset an
+    already valid lifetime counter.
     """
     if not isinstance(payload, dict):
         raise CloudEnergyError("Tesla Cloud energy response is not an object")
@@ -93,17 +124,20 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
 
     totals = {key: 0.0 for key in CLOUD_ENERGY_FIELDS}
     present = set()
+    invalid = set()
     for row in series:
         if not isinstance(row, dict):
             continue
         # Lifetime buckets normally expose component fields; total_* are
         # sparse Tesla aliases. Prefer components and never sum both.
-        grid_import = finite_number(row.get("grid_energy_imported"))
+        grid_import, bad = _first_finite(row, ("grid_energy_imported",))
         if grid_import is not None:
             present.add("grid_import")
             totals["grid_import"] += grid_import
+        elif bad:
+            invalid.add("grid_import")
 
-        export_sum = _component_sum(
+        export_sum, component_invalid = _component_sum_status(
             row,
             (
                 "grid_energy_exported_from_solar",
@@ -115,19 +149,25 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
             present.add("grid_export")
             totals["grid_export"] += export_sum
         else:
-            grid_export = finite_number(row.get("total_grid_energy_exported"))
+            grid_export, total_invalid = _first_finite(
+                row, ("total_grid_energy_exported",)
+            )
             if grid_export is not None:
                 present.add("grid_export")
                 totals["grid_export"] += grid_export
+            elif component_invalid or total_invalid:
+                invalid.add("grid_export")
 
-        solar = finite_number(row.get("solar_energy_exported"))
-        if solar is None:
-            solar = finite_number(row.get("total_solar_generation"))
+        solar, bad = _first_finite(
+            row, ("solar_energy_exported", "total_solar_generation")
+        )
         if solar is not None:
             present.add("solar_generation")
             totals["solar_generation"] += solar
+        elif bad:
+            invalid.add("solar_generation")
 
-        charge_sum = _component_sum(
+        charge_sum, component_invalid = _component_sum_status(
             row,
             (
                 "battery_energy_imported_from_grid",
@@ -139,22 +179,34 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
             present.add("battery_charge")
             totals["battery_charge"] += charge_sum
         else:
-            battery_charge = finite_number(row.get("total_battery_charge"))
+            battery_charge, total_invalid = _first_finite(
+                row, ("total_battery_charge",)
+            )
             if battery_charge is not None:
                 present.add("battery_charge")
                 totals["battery_charge"] += battery_charge
+            elif component_invalid or total_invalid:
+                invalid.add("battery_charge")
 
-        battery_discharge = finite_number(row.get("battery_energy_exported"))
-        if battery_discharge is None:
-            battery_discharge = finite_number(row.get("total_battery_discharge"))
+        battery_discharge, bad = _first_finite(
+            row, ("battery_energy_exported", "total_battery_discharge")
+        )
         if battery_discharge is not None:
             present.add("battery_discharge")
             totals["battery_discharge"] += battery_discharge
+        elif bad:
+            invalid.add("battery_discharge")
 
-        home_usage = finite_number(row.get("total_home_usage"))
+        home_usage, bad = _first_finite(row, ("total_home_usage",))
         if home_usage is not None:
             present.add("home_usage")
             totals["home_usage"] += home_usage
+        elif bad:
+            invalid.add("home_usage")
+
+    for key in invalid:
+        present.discard(key)
+        totals.pop(key, None)
 
     if not present:
         raise CloudEnergyError(

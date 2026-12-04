@@ -122,6 +122,17 @@ _ISLANDING_METHODS = frozenset({"go_off_grid", "reconnect_grid"})
 # decide on stale events and cancel the event that just got scheduled.
 _LOCKED_READS = frozenset({"get_backup_events"})
 
+# Cloud energy refresh failures back off exponentially, but the exponent must
+# stay bounded: 2 ** (failures - 1) overflows a float after ~1023 failures,
+# which would terminate the refresh task even though the delay is capped.
+_CLOUD_ENERGY_BACKOFF_MAX_EXPONENT = 10
+
+
+def _cloud_energy_retry_delay(failures: int, refresh: float) -> float:
+    """Return the capped Cloud-energy retry delay for a failure count."""
+    exponent = min(max(0, failures - 1), _CLOUD_ENERGY_BACKOFF_MAX_EXPONENT)
+    return min(float(refresh), 60.0 * (2 ** exponent))
+
 
 # pypowerwall client modes whose top-level get_grid_charging()/get_grid_export()
 # are actually implemented. On the plain local client (hybrid TEDAPI or
@@ -1107,9 +1118,8 @@ class GatewayManager:
                         delay = float(settings.cloud_energy_refresh)
                     else:
                         failures += 1
-                        delay = min(
-                            float(settings.cloud_energy_refresh),
-                            60.0 * (2 ** max(0, failures - 1)),
+                        delay = _cloud_energy_retry_delay(
+                            failures, settings.cloud_energy_refresh
                         )
                 else:
                     self._cloud_energy_last_error[gateway_id] = (
@@ -1125,9 +1135,8 @@ class GatewayManager:
                 logger.error(
                     "Cloud energy refresh task for %s failed: %s", gateway_id, e
                 )
-                delay = min(
-                    float(settings.cloud_energy_refresh),
-                    60.0 * (2 ** max(0, failures - 1)),
+                delay = _cloud_energy_retry_delay(
+                    failures, settings.cloud_energy_refresh
                 )
             await asyncio.sleep(max(1.0, delay))
 
@@ -1143,14 +1152,14 @@ class GatewayManager:
         ):
             return self._cloud_control
         gateway = self.gateways.get(gateway_id)
-        if gateway is not None and (gateway.cloud_mode or gateway.fleetapi):
+        if gateway is not None and self._is_cloud_gateway(gateway):
             return self.connections.get(gateway_id)
         return None
 
     def _cloud_energy_unbound_error(self, gateway_id: str) -> str:
         """Explain why a gateway has no Cloud energy client yet."""
         gateway = self.gateways.get(gateway_id)
-        if gateway is not None and (gateway.cloud_mode or gateway.fleetapi):
+        if gateway is not None and self._is_cloud_gateway(gateway):
             return "waiting for cloud connection"
         if self._cloud_control is None:
             return "waiting for cloud connection"

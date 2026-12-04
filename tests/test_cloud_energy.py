@@ -161,6 +161,26 @@ def test_summarize_ignores_non_finite_values():
     assert totals["solar_generation"] == 1.0
 
 
+def test_summarize_omits_counter_with_invalid_bucket():
+    totals = summarize_cloud_energy(
+        {
+            "time_series": [
+                {
+                    "grid_energy_imported": 100,
+                    "grid_energy_exported_from_solar": 20,
+                },
+                {
+                    "grid_energy_imported": None,
+                    "grid_energy_exported_from_solar": 30,
+                },
+            ]
+        }
+    )
+
+    assert "grid_import" not in totals
+    assert totals["grid_export"] == 50.0
+
+
 def test_summarize_ignores_booleans_and_uses_total_fallback():
     totals = summarize_cloud_energy(
         {
@@ -1125,6 +1145,31 @@ def test_cloud_energy_client_uses_cloud_gateway_connection():
     assert gm._cloud_energy_client("remote") is own
 
 
+def test_cloud_energy_client_skips_local_fleetapi_hybrid():
+    gm = GatewayManager()
+    local = Mock()
+    gm.gateways["hybrid"] = Gateway(
+        id="hybrid", name="hybrid", host="10.0.0.2", fleetapi=True
+    )
+    gm.connections["hybrid"] = local
+
+    assert gm._cloud_energy_client("hybrid") is None
+
+
+def test_unbound_local_fleetapi_hybrid_reports_binding_error():
+    gm = GatewayManager()
+    gm._cloud_control = Mock()
+    gm._cloud_control_gateway_id = "other"
+    gm.gateways["hybrid"] = Gateway(
+        id="hybrid", name="hybrid", host="10.0.0.2", fleetapi=True
+    )
+
+    assert gm._cloud_energy_unbound_error("hybrid") == (
+        "cloud connection is bound to another gateway; only that gateway can "
+        "use cloud energy"
+    )
+
+
 @pytest.mark.asyncio
 async def test_cloud_energy_loop_records_unbound_error(monkeypatch):
     gm = GatewayManager()
@@ -1195,6 +1240,63 @@ async def test_cloud_energy_loop_backs_off_refresh_exceptions(monkeypatch):
     assert delays == [60.0, 120.0, 240.0]
     assert gm._cloud_energy_last_error["gw"] == "history failed"
     assert gm._refresh_cloud_energy.await_count == 3
+
+
+def test_cloud_energy_retry_delay_is_bounded():
+    gm_module = importlib.import_module("app.core.gateway_manager")
+
+    assert gm_module._cloud_energy_retry_delay(1, 3600) == 60.0
+    assert gm_module._cloud_energy_retry_delay(2, 3600) == 120.0
+    assert gm_module._cloud_energy_retry_delay(10**6, 900) == 900.0
+
+
+@pytest.mark.asyncio
+async def test_cloud_energy_loop_survives_prolonged_failures(monkeypatch):
+    gm = GatewayManager()
+    gm._cloud_energy_client = Mock(return_value=object())
+    gm._refresh_cloud_energy = AsyncMock(return_value=False)
+    monkeypatch.setattr(settings, "cloud_energy_refresh", 900)
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) >= 1026:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(gm_module.asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await gm._cloud_energy_loop("gw")
+
+    assert len(delays) == 1026
+    assert max(delays) == 900.0
+
+
+@pytest.mark.asyncio
+async def test_cloud_energy_loop_survives_prolonged_exceptions(monkeypatch):
+    gm = GatewayManager()
+    gm._cloud_energy_client = Mock(return_value=object())
+    gm._refresh_cloud_energy = AsyncMock(
+        side_effect=ConnectionError("history failed")
+    )
+    monkeypatch.setattr(settings, "cloud_energy_refresh", 900)
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(gm_module.logger, "error", Mock())
+    delays = []
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) >= 1026:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(gm_module.asyncio, "sleep", sleep)
+
+    with pytest.raises(asyncio.CancelledError):
+        await gm._cloud_energy_loop("gw")
+
+    assert len(delays) == 1026
+    assert max(delays) == 900.0
 
 
 @pytest.mark.asyncio
