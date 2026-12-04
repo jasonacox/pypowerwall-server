@@ -704,6 +704,44 @@ async def test_refresh_merges_lower_and_missing_values(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_commit_saves_totals_before_swapping_memory(monkeypatch):
+    gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
+    gm._cloud_energy_totals["gw"] = {"grid_import": 100.0}
+    gm._cloud_energy_updated["gw"] = 1.0
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    observed = {}
+
+    def save(states):
+        # Save-before-swap: the old values are still in memory while saving.
+        observed["totals"] = dict(gm._cloud_energy_totals["gw"])
+        observed["updated"] = gm._cloud_energy_updated["gw"]
+        observed["saved"] = states["gw"]
+
+    monkeypatch.setattr(gm_module, "save_cloud_energy_state", save)
+    monkeypatch.setattr(settings, "cloud_energy", True)
+
+    try:
+        error = await gm._commit_cloud_energy_totals(
+            "gw",
+            {"grid_import": 200.0},
+            123.0,
+        )
+    finally:
+        gm._executor.shutdown(wait=True)
+
+    assert error is None
+    assert observed["totals"] == {"grid_import": 100.0}
+    assert observed["updated"] == 1.0
+    assert observed["saved"] == {
+        "totals_wh": {"grid_import": 200.0},
+        "updated": 123.0,
+    }
+    assert gm._cloud_energy_totals["gw"] == {"grid_import": 200.0}
+    assert gm._cloud_energy_updated["gw"] == 123.0
+
+
+@pytest.mark.asyncio
 async def test_refresh_records_state_save_failure_but_publishes(monkeypatch):
     gm = GatewayManager()
     gm._executor = ThreadPoolExecutor(max_workers=1)

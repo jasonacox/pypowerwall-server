@@ -34,13 +34,7 @@
   login is created. The connection itself and `PW_TIMEOUT` stay unchanged.
   Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
   Cloud history path requires the public `get_calendar_history()` with the
-  per-call `timeout` argument from pypowerwall 0.27.0 or newer. The Cloud
-  path and local+Cloud overlay were validated live with Tesla Cloud; restart,
-  lower-value, Cloud-unavailable boot, reset and Cloud-only gateway behavior
-  were exercised. MQTT aggregate, lifetime and Home Assistant discovery
-  delivery was verified against a local broker. The site owner manually
-  confirmed the Cloud totals against the Tesla app; the server does not read
-  the app.
+  per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
 ### [0.16.1] - 2026-11-12
 
