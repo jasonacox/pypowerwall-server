@@ -36,6 +36,16 @@
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
+**Fixed:**
+- **MQTT global availability can stay `offline` forever** — the retained
+  `online` on `pypowerwall/availability` was published exactly once per broker
+  connection, so a retained `offline` that arrived after it (for example the
+  LWT of a duplicate connection using the same topic prefix) was never
+  corrected while telemetry kept flowing and the per-gateway availability
+  stayed `online`. The server now re-asserts the global `online` every 60 s
+  while connected, so any stale retained `offline` heals within a minute.
+  (#211)
+
 ### [0.16.1] - 2026-11-12
 
 Honest `/pod` status flags, and Power Flow and Console layout fixes for narrow
