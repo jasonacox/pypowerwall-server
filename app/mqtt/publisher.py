@@ -31,8 +31,8 @@ manager, triggering the outer reconnect logic.
 
 Topic layout
 ------------
-    {prefix}/{gateway_id}/battery         float  — Tesla-scaled SOE %
-    {prefix}/{gateway_id}/battery_raw     float  — raw SOE %
+    {prefix}/{gateway_id}/battery         float  — Tesla-scaled SOE % (2 decimals)
+    {prefix}/{gateway_id}/battery_raw     float  — raw SOE % (2 decimals)
     {prefix}/{gateway_id}/solar           float  — W (positive = producing)
     {prefix}/{gateway_id}/grid            float  — W (positive = importing)
     {prefix}/{gateway_id}/grid_voltage    float  — V (site CT average voltage)
@@ -495,11 +495,11 @@ class MqttPublisher:
                 # Battery state-of-energy
                 if data.soe is not None:
                     await self._safe_publish(
-                        f"{prefix}/battery", f"{data.soe:.1f}", retain, qos
+                        f"{prefix}/battery", f"{data.soe:.2f}", retain, qos
                     )
                 if data.soe_raw is not None:
                     await self._safe_publish(
-                        f"{prefix}/battery_raw", f"{data.soe_raw:.1f}", retain, qos
+                        f"{prefix}/battery_raw", f"{data.soe_raw:.2f}", retain, qos
                     )
 
                 # Battery energy state from the cached system status.  These

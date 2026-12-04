@@ -2,7 +2,14 @@
 
 ## Version History
 
-### [0.16.2] - Upcoming
+### [0.17.0] - Upcoming
+
+**Changed:**
+- **MQTT battery SoC has two decimals** - `battery` and `battery_raw` now
+  publish two decimal places (`79.64` instead of `79.6`), so automations see
+  smaller changes. Home Assistant discovery suggests one decimal, so the
+  default display doesn't change; set the entity's display precision to `2` to
+  show both. Thanks @ChrisJ60 for the report. (#213)
 
 **Fixed:**
 - **MQTT global availability can stay `offline` forever** — the retained
