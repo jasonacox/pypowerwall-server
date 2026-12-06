@@ -142,7 +142,7 @@ Base path: `{MQTT_TOPIC_PREFIX}/{gateway_id}/`
 
 | Topic | Value | Unit |
 |-------|-------|------|
-| `pypowerwall/{gw}/battery` | `85.3` | `%` |
+| `pypowerwall/{gw}/battery` | `85.34` | `%` |
 | `pypowerwall/{gw}/solar` | `2340` | `W` |
 | `pypowerwall/{gw}/grid` | `-1100` | `W` (negative = exporting) |
 | `pypowerwall/{gw}/grid_voltage` | `240.2` | `V` (site CT average voltage) |
@@ -466,6 +466,7 @@ Topic: homeassistant/sensor/pypowerwall_default_battery/config
   "unit_of_measurement": "%",
   "device_class": "battery",
   "state_class": "measurement",
+  "suggested_display_precision": 1,
   "device": {
     "identifiers": ["pypowerwall_default"],
     "name": "Powerwall (default)",
@@ -475,6 +476,12 @@ Topic: homeassistant/sensor/pypowerwall_default_battery/config
   }
 }
 ```
+
+The `battery` and `battery_raw` topics carry two decimal places. Home Assistant
+discovery suggests one decimal, so its default entity display stays at one
+decimal. Set the entity's **Display precision** to `2` in Home Assistant if you
+want both decimals visible. Display precision only affects presentation; the
+entity state keeps the two-decimal MQTT value.
 
 Sensors to auto-discover per gateway:
 
@@ -797,7 +804,7 @@ The GUI shows live battery %, capacity, charge, power flows, grid status, and mo
 
 ```
 pypowerwall/default/availability     online
-pypowerwall/default/battery          85.3
+pypowerwall/default/battery          85.34
 pypowerwall/default/solar            2340
 pypowerwall/default/grid             -1100
 pypowerwall/default/home             1240

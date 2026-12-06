@@ -36,6 +36,13 @@
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
+**Changed:**
+- **MQTT battery SoC has two decimals** - `battery` and `battery_raw` now
+  publish two decimal places (`79.64` instead of `79.6`), so automations see
+  smaller changes. Home Assistant discovery suggests one decimal, so the
+  default display doesn't change; set the entity's display precision to `2` to
+  show both. Thanks @ChrisJ60 for the report. (#213)
+
 **Fixed:**
 - **MQTT global availability can stay `offline` forever** — the retained
   `online` on `pypowerwall/availability` was published exactly once per broker

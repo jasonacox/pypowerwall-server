@@ -306,6 +306,7 @@ class TestMqttPublisherEnabled:
             grid_status="UP",
             mode="self_consumption",
             reserve=20.0,
+            soe_raw=75.04,
         )
 
         await pub.publish_gateway("test-gw", status)
@@ -318,10 +319,10 @@ class TestMqttPublisherEnabled:
             published[topic] = payload
 
         assert "pypowerwall/test-gw/battery" in published
-        assert published["pypowerwall/test-gw/battery"] == "73.7"
+        assert published["pypowerwall/test-gw/battery"] == "73.68"
 
         assert "pypowerwall/test-gw/battery_raw" in published
-        assert published["pypowerwall/test-gw/battery_raw"] == "75.0"
+        assert published["pypowerwall/test-gw/battery_raw"] == "75.04"
 
         assert "pypowerwall/test-gw/solar" in published
         assert published["pypowerwall/test-gw/solar"] == "3000.0"
