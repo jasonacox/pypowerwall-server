@@ -5,6 +5,17 @@
 ### [0.17.0] - Upcoming
 
 **Changed:**
+- **pypowerwall upgraded to 0.28.0** (from 0.25.0; `requirements.txt` pin and
+  `pyproject.toml` minimum; #217). Library changes that reach server users,
+  both in v1r mode:
+  - A request the gateway answers with a request-level fault (busy, timeout,
+    unsupported command and similar) no longer counts toward the LAN to Wi-Fi
+    failover, so one refused request can't move a healthy LAN to the Wi-Fi
+    host. Key, signature and clock faults still count
+    (jasonacox/pypowerwall#477).
+  - A reply whose data contains the text of the "authorization not verified"
+    key error, such as a Wi-Fi SSID, is no longer taken for a key error
+    (jasonacox/pypowerwall#477).
 - **MQTT battery SoC has two decimals** - `battery` and `battery_raw` now
   publish two decimal places (`79.64` instead of `79.6`), so automations see
   smaller changes. Home Assistant discovery suggests one decimal, so the
