@@ -2,7 +2,12 @@
 
 ## Version History
 
-### [0.17.0] - Upcoming
+### [0.17.0] - 2026-12-06
+
+MQTT global availability that heals itself, battery SoC with two decimals, and
+pypowerwall 0.28.0. Thanks @tredger and @ChrisJ60 for the reports,
+@jasonacox-sam for the availability fix, and @erikgieseler for the SoC
+precision change!
 
 **Changed:**
 - **pypowerwall upgraded to 0.28.0** (from 0.25.0; `requirements.txt` pin and
@@ -20,7 +25,7 @@
   publish two decimal places (`79.64` instead of `79.6`), so automations see
   smaller changes. Home Assistant discovery suggests one decimal, so the
   default display doesn't change; set the entity's display precision to `2` to
-  show both. Thanks @ChrisJ60 for the report. (#213)
+  show both. Thanks @ChrisJ60 for the report. (#213, #214)
 
 **Fixed:**
 - **MQTT global availability can stay `offline` forever** — the retained
@@ -30,7 +35,7 @@
   corrected while telemetry kept flowing and the per-gateway availability
   stayed `online`. The server now re-asserts the global `online` every 60 s
   while connected, so any stale retained `offline` heals within a minute.
-  (#211)
+  (#211, #212)
 
 ### [0.16.1] - 2026-11-12
 
