@@ -246,8 +246,9 @@ def fetch_cloud_energy(
     try:
         response = history(**request)
     except Exception as exc:
+        detail = str(exc) or type(exc).__name__
         raise CloudEnergyError(
-            "pypowerwall calendar history request failed"
+            f"pypowerwall calendar history request failed: {detail}"
         ) from exc
     if response is None:
         raise CloudEnergyError(

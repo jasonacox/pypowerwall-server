@@ -328,15 +328,22 @@ firmware lacks the endpoint report `0`, mirroring the HTTP API.
 | `pypowerwall/{gw}/battery_energy_imported` | `4803385` | `Wh` (lifetime battery charged) |
 | `pypowerwall/{gw}/battery_energy_exported` | `4712126` | `Wh` (lifetime battery discharged) |
 
-*These are lifetime totals (same semantics as PW2's counters) — daily-energy
+*These are lifetime totals (same semantics as PW2's counters) - daily-energy
 dashboards should delta them, or use the HA Energy dashboard which does this
 automatically via `state_class: total_increasing`. With `PW_CLOUD_ENERGY=yes`,
-these topics use the persisted, monotonic Cloud snapshot; a later lower or
-missing Cloud value keeps the previous counter, so `total_increasing` sensors
-never see a decrease. The reason is reported in `/health`/`/stats` `last_error`.
-With `PW_CLOUD_ENERGY=yes`, the full `aggregates` JSON also marks each fully
-overlaid section with `cloud_energy_active=true` and changes its `disclaimer`
-energy source to Tesla Cloud.*
+a fully overlaid section uses the persisted Cloud snapshot. During normal
+refreshes, a lower or missing Cloud value keeps the previous counter, so
+`total_increasing` sensors do not decrease. There are three exceptions: the
+first activation of a section can step from local counters to lower Cloud
+totals; a deliberate reset (delete `cloud_energy.json` and restart) accepts the
+new Cloud baseline; and partial sections without all counters keep their local
+values until complete. With `PW_CLOUD_ENERGY=yes`, the full `aggregates` JSON
+also marks each fully overlaid section with `cloud_energy_active=true` and
+changes its `disclaimer` energy source to Tesla Cloud.*
+
+Home Assistant treats a decrease in a `total_increasing` sensor as a meter
+reset. After first activation or a deliberate reset, reset the affected HA
+meter/statistics or expect a one-time correction in the Energy dashboard.
 
 ### Full JSON topics (for advanced consumers)
 

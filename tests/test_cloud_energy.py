@@ -256,7 +256,16 @@ def test_fetch_cloud_energy_public_error_is_wrapped():
         def get_calendar_history(self, **_kwargs):
             raise RuntimeError("cloud down")
 
-    with pytest.raises(CloudEnergyError, match="request failed"):
+    with pytest.raises(CloudEnergyError, match="request failed: cloud down"):
+        fetch_cloud_energy(SimpleNamespace(client=Client()))
+
+
+def test_fetch_cloud_energy_wrapped_error_uses_type_when_empty():
+    class Client:
+        def get_calendar_history(self, **_kwargs):
+            raise RuntimeError()
+
+    with pytest.raises(CloudEnergyError, match="request failed: RuntimeError"):
         fetch_cloud_energy(SimpleNamespace(client=Client()))
 
 
