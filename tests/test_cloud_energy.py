@@ -161,24 +161,96 @@ def test_summarize_ignores_non_finite_values():
     assert totals["solar_generation"] == 1.0
 
 
-def test_summarize_omits_counter_with_invalid_bucket():
+@pytest.mark.parametrize(
+    ("rows", "missing_key", "present_key"),
+    [
+        (
+            [
+                {"grid_energy_imported": 100, "solar_energy_exported": 1},
+                {"grid_energy_imported": None, "solar_energy_exported": 2},
+            ],
+            "grid_import",
+            "solar_generation",
+        ),
+        (
+            [
+                {
+                    "grid_energy_exported_from_solar": 20,
+                    "solar_energy_exported": 1,
+                },
+                {
+                    "grid_energy_exported_from_solar": None,
+                    "solar_energy_exported": 2,
+                },
+            ],
+            "grid_export",
+            "solar_generation",
+        ),
+        (
+            [
+                {"solar_energy_exported": 1, "grid_energy_imported": 100},
+                {"solar_energy_exported": None, "grid_energy_imported": 200},
+            ],
+            "solar_generation",
+            "grid_import",
+        ),
+        (
+            [
+                {
+                    "battery_energy_imported_from_grid": 5,
+                    "solar_energy_exported": 1,
+                },
+                {
+                    "battery_energy_imported_from_grid": None,
+                    "solar_energy_exported": 2,
+                },
+            ],
+            "battery_charge",
+            "solar_generation",
+        ),
+        (
+            [
+                {"battery_energy_exported": 9, "solar_energy_exported": 1},
+                {"battery_energy_exported": None, "solar_energy_exported": 2},
+            ],
+            "battery_discharge",
+            "solar_generation",
+        ),
+        (
+            [
+                {"total_home_usage": 6, "solar_energy_exported": 1},
+                {"total_home_usage": None, "solar_energy_exported": 2},
+            ],
+            "home_usage",
+            "solar_generation",
+        ),
+    ],
+)
+def test_summarize_omits_counter_with_invalid_bucket(
+    rows, missing_key, present_key
+):
+    totals = summarize_cloud_energy({"time_series": rows})
+
+    assert missing_key not in totals
+    assert present_key in totals
+
+
+def test_summarize_invalid_primary_uses_valid_alias():
     totals = summarize_cloud_energy(
         {
             "time_series": [
                 {
-                    "grid_energy_imported": 100,
-                    "grid_energy_exported_from_solar": 20,
-                },
-                {
-                    "grid_energy_imported": None,
-                    "grid_energy_exported_from_solar": 30,
-                },
+                    "solar_energy_exported": None,
+                    "total_solar_generation": 5,
+                    "battery_energy_exported": None,
+                    "total_battery_discharge": 7,
+                }
             ]
         }
     )
 
-    assert "grid_import" not in totals
-    assert totals["grid_export"] == 50.0
+    assert totals["solar_generation"] == 5.0
+    assert totals["battery_discharge"] == 7.0
 
 
 def test_summarize_ignores_booleans_and_uses_total_fallback():
