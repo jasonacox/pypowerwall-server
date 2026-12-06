@@ -9,6 +9,11 @@ entry, or when API.md names an environment variable the server doesn't have.
 import re
 from pathlib import Path
 
+try:
+    from fastapi.routing import iter_route_contexts
+except ImportError:  # FastAPI releases before included routers became lazy
+    iter_route_contexts = None
+
 from app.config import Settings
 from app.main import app
 
@@ -32,8 +37,13 @@ def _setting_names():
 
 
 def _route_paths():
-    """Every registered path, with `{name:path}` converters shown as `{name}`."""
-    return {re.sub(r"\{(\w+):\w+\}", r"{\1}", route.path) for route in app.routes}
+    """Every registered path, with `{name:path}` converters shown as `{name}`.
+
+    Newer FastAPI keeps each included router as one `app.routes` entry with no
+    `path`; `iter_route_contexts` expands those into their prefixed routes.
+    """
+    routes = iter_route_contexts(app.routes) if iter_route_contexts else app.routes
+    return {re.sub(r"\{(\w+):\w+\}", r"{\1}", route.path) for route in routes}
 
 
 def test_every_setting_documented():
