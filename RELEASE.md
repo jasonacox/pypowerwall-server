@@ -6,8 +6,8 @@
 
 **Changed:**
 - **pypowerwall upgraded to 0.28.0** (from 0.25.0; `requirements.txt` pin and
-  `pyproject.toml` minimum). Library changes that reach server users, both in
-  v1r mode:
+  `pyproject.toml` minimum; #217). Library changes that reach server users,
+  both in v1r mode:
   - A request the gateway answers with a request-level fault (busy, timeout,
     unsupported command and similar) no longer counts toward the LAN to Wi-Fi
     failover, so one refused request can't move a healthy LAN to the Wi-Fi
