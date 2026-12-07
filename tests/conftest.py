@@ -26,6 +26,7 @@ def _reset_singleton_state():
     gateway_manager._cloud_control_gateway_id = None
     gateway_manager._cloud_control_task = None
     gateway_manager._cloud_site_bind_task = None
+    gateway_manager._cloud_site_pending_gateway_id = None
     gateway_manager._shutting_down = False
     # Hybrid cloud-link health bookkeeping (issue #87)
     gateway_manager._cloud_control_configured = False

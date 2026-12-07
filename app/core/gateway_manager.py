@@ -313,6 +313,9 @@ class GatewayManager:
         self._cloud_control_task: Optional[asyncio.Task] = None
         # Retries a failed Tesla site lookup until the binding is decided.
         self._cloud_site_bind_task: Optional[asyncio.Task] = None
+        # Gateway whose binding waits on that retry. Kept across shutdown,
+        # like the connection, so initializing again resumes the retry.
+        self._cloud_site_pending_gateway_id: Optional[str] = None
         # Set by shutdown() so a task it is cancelling starts no new task.
         self._shutting_down = False
 
@@ -861,10 +864,13 @@ class GatewayManager:
         cloud that is unreachable at boot (or during a first-setup token
         exchange) must not leave control permanently unavailable. Stops
         once a connection is established; the task is cancelled at
-        shutdown.
+        shutdown. When the connection survived a shutdown with its site
+        lookup still undecided, resumes that lookup's retry instead.
         """
         from app.config import settings
 
+        if self._cloud_site_pending_gateway_id:  # set only once connected
+            self._start_cloud_site_retry(self._cloud_site_pending_gateway_id)
         retry_interval = self._CLOUD_CONTROL_RETRY_INITIAL
         while self._cloud_control is None:
             for config in hybrid_configs:
@@ -909,11 +915,8 @@ class GatewayManager:
                     unambiguous = await self._cloud_site_unambiguous()
                     if unambiguous:
                         self._cloud_control_gateway_id = config.id
-                    elif unambiguous is None and not self._shutting_down:
-                        self._cloud_site_bind_task = asyncio.create_task(
-                            self._retry_cloud_site_binding(config.id),
-                            name="cloud-site-bind",
-                        )
+                    elif unambiguous is None:
+                        self._start_cloud_site_retry(config.id)
                     logger.info(
                         "Cloud connection established (control/read bindings available)"
                     )
@@ -931,6 +934,20 @@ class GatewayManager:
                 retry_interval * 2, self._CLOUD_CONTROL_RETRY_MAX
             )
 
+    def _start_cloud_site_retry(self, gateway_id: str) -> None:
+        """Record gateway_id as waiting on the site lookup and retry it.
+
+        Starts no task once shutdown has begun or while a retry is running;
+        the recorded gateway lets the next initialization resume it.
+        """
+        self._cloud_site_pending_gateway_id = gateway_id
+        task = self._cloud_site_bind_task
+        if self._shutting_down or (task is not None and not task.done()):
+            return
+        self._cloud_site_bind_task = asyncio.create_task(
+            self._retry_cloud_site_binding(gateway_id), name="cloud-site-bind"
+        )
+
     async def _retry_cloud_site_binding(self, gateway_id: str) -> None:
         """Retry a failed Tesla site lookup until the binding is decided.
 
@@ -946,6 +963,7 @@ class GatewayManager:
             if unambiguous is None:
                 retry_interval = min(retry_interval * 2, self._CLOUD_CONTROL_RETRY_MAX)
                 continue
+            self._cloud_site_pending_gateway_id = None
             if unambiguous:
                 self._cloud_control_gateway_id = gateway_id
                 logger.info(

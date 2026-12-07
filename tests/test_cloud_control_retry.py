@@ -243,6 +243,7 @@ class TestCloudSiteBindingRetry:
         await asyncio.wait_for(gm._cloud_site_bind_task, timeout=2.0)
 
         assert gm._cloud_control_gateway_id == "gw1"
+        assert gm._cloud_site_pending_gateway_id is None
         assert client.calls == 3
         assert fast_sleep == [
             gm._CLOUD_CONTROL_RETRY_INITIAL,
@@ -273,6 +274,7 @@ class TestCloudSiteBindingRetry:
         await asyncio.wait_for(gm._cloud_site_bind_task, timeout=2.0)
 
         assert gm._cloud_control_gateway_id is None
+        assert gm._cloud_site_pending_gateway_id is None
         assert client.calls == 2
         assert fast_sleep == [gm._CLOUD_CONTROL_RETRY_INITIAL]
 
@@ -316,6 +318,8 @@ class TestCloudSiteBindingRetry:
         assert gm._cloud_control_task.done()
         task = gm._cloud_site_bind_task
         assert task is None or task.done()
+        # Recorded, so initializing again resumes the lookup
+        assert gm._cloud_site_pending_gateway_id == "gw1"
 
     async def test_initialize_after_shutdown_retries_again(self, monkeypatch):
         """A manager initialized again after shutdown retries failed lookups."""
@@ -328,3 +332,39 @@ class TestCloudSiteBindingRetry:
         finally:
             await asyncio.wait_for(gm.shutdown(), timeout=5.0)
         assert gm._cloud_site_bind_task.cancelled()
+
+    async def test_initialize_after_shutdown_resumes_interrupted_retry(
+        self, monkeypatch
+    ):
+        """Shutdown keeps the cloud connection, so initializing the same
+        manager again resumes a site lookup the shutdown interrupted."""
+        client = _SiteClient(None)
+        gm = _site_gm(monkeypatch, client)
+        await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+        first = gm._cloud_site_bind_task
+        await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+        assert first.cancelled()
+
+        client._answers = [[{"id": 1}]]  # the lookup works now
+        monkeypatch.setattr(gm, "_CLOUD_CONTROL_RETRY_INITIAL", 0)
+        await gm.initialize([])
+        try:
+            await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+            second = gm._cloud_site_bind_task
+            assert second is not first
+            await asyncio.wait_for(second, timeout=2.0)
+            assert gm._cloud_control_gateway_id == "gw1"
+        finally:
+            await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+
+    async def test_init_again_keeps_a_running_retry(self, monkeypatch):
+        """A second init while the retry runs starts no duplicate."""
+        gm = _site_gm(monkeypatch, _SiteClient(None))
+        await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+        first = gm._cloud_site_bind_task
+        try:
+            await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+            assert gm._cloud_site_bind_task is first
+            assert not first.done()
+        finally:
+            await asyncio.wait_for(gm.shutdown(), timeout=5.0)
