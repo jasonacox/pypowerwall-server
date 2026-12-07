@@ -1156,6 +1156,39 @@ async def test_initialize_starts_cloud_energy_for_local_gateway(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_initialize_skips_cloud_energy_for_local_fleetapi_without_email(
+    monkeypatch, caplog
+):
+    # A local gateway with fleetapi=True but no PW_EMAIL has no cloud link to
+    # use, so no refresh task should wait on one forever.
+    from unittest.mock import AsyncMock
+
+    from app.config import GatewayConfig
+
+    gm = GatewayManager()
+    config = GatewayConfig(
+        id="hybrid", name="hybrid", host="10.0.0.2", gw_pwd="pw", fleetapi=True
+    )
+    monkeypatch.setattr(settings, "cloud_energy", True)
+    monkeypatch.setattr(settings, "cloud_hybrid", False)
+    monkeypatch.setattr(settings, "cloud_read_fallback", False)
+    monkeypatch.setattr(settings, "control_secret", None)
+    monkeypatch.setattr(settings, "tedapi_recovery", False)
+    monkeypatch.setattr(gm, "_poll_gateway_loop", AsyncMock())
+    monkeypatch.setattr(gm, "_cloud_energy_loop", AsyncMock())
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(gm_module, "load_cloud_energy_state", lambda: {})
+
+    try:
+        with caplog.at_level("WARNING"):
+            await gm.initialize([config], poll_interval=4)
+        assert gm._cloud_energy_tasks == {}
+        assert "PW_CLOUD_ENERGY is set but no gateway" in caplog.text
+    finally:
+        await gm.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_cloud_energy_skips_multisite_without_selection(monkeypatch, tmp_path):
     gm = GatewayManager()
     gm._cloud_control = SimpleNamespace(

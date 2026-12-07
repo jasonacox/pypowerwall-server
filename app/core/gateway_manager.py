@@ -754,7 +754,7 @@ class GatewayManager:
             cloud_gateways = [
                 gateway
                 for gateway in self.gateways.values()
-                if gateway.cloud_mode or gateway.fleetapi
+                if self._is_cloud_gateway(gateway)
             ]
             if not local_with_email and not cloud_gateways:
                 logger.warning(
@@ -785,7 +785,7 @@ class GatewayManager:
             } | {
                 gateway_id
                 for gateway_id, gateway in self.gateways.items()
-                if gateway.cloud_mode or gateway.fleetapi
+                if self._is_cloud_gateway(gateway)
             }
             self._load_cloud_energy_state()
 
