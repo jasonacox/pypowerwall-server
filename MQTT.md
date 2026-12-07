@@ -330,7 +330,19 @@ firmware lacks the endpoint report `0`, mirroring the HTTP API.
 
 *These are lifetime totals (same semantics as PW2's counters) — daily-energy
 dashboards should delta them, or use the HA Energy dashboard which does this
-automatically via `state_class: total_increasing`.*
+automatically via `state_class: total_increasing`. With `PW_CLOUD_ENERGY=yes`,
+a fully overlaid section uses the persisted Cloud snapshot. After its first
+complete Cloud refresh, a later lower or missing Cloud value keeps the previous
+counter. Two cases can step a counter down once: a section's first activation
+(from the local counters to lower Cloud totals), and a deliberate reset (delete
+`cloud_energy.json` and restart). A partial section keeps its local values
+until it is complete. With `PW_CLOUD_ENERGY=yes`, the full `aggregates` JSON
+also marks each fully overlaid section with `cloud_energy_active=true` and
+changes its `disclaimer` energy source to Tesla Cloud.*
+
+Home Assistant treats a decrease in a `total_increasing` sensor as a meter
+reset, so the Energy dashboard can record the whole new lifetime total as one
+spike. Fix it with Developer Tools → Statistics → Adjust sum.
 
 ### Full JSON topics (for advanced consumers)
 

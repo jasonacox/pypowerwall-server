@@ -143,8 +143,104 @@ PW_GATEWAYS='[
 | `PW_BATTERY_DISPATCH` | `no` | v1r | | `yes` enables timed battery dispatch (`POST /control/dispatch` and the Console panel). Needs `PW_CONTROL_SECRET`. **Use at your own risk; it could void your warranty. Read the [warning](#timed-battery-dispatch-post-controldispatch-and-post-controlresume) first.** `POST /control/resume` works without it. |
 | `PW_CLOUD_HYBRID` | `no` | Local with `PW_EMAIL` | | `yes` starts the hybrid cloud connection without `PW_CONTROL_SECRET`, for its read-only values (Basic LAN mode and reserve, grid charging/export settings). With `PW_CONTROL_SECRET` set it starts anyway. Like the proxy, `PW_EMAIL` alone doesn't start it. |
 | `PW_CLOUD_READ_FALLBACK` | `no` | Local with `PW_EMAIL` and Cloud/FleetAPI auth | | `yes` reads the Cloud-Mode data set from the bound Cloud/FleetAPI connection after three consecutive failed local polls. Needs an unambiguous site (`PW_SITEID`, `.pypowerwall.site`, a single-site account or a live FleetAPI connection); `PW_FAILOVER=no` disables it. Data is marked `data_source=cloud`, `local_online=false`, and `online` stays true, so check `data_source`/`local_online` to tell it from local data. Cloud reads run every `PW_CACHE_EXPIRE` (at least 30 s for FleetAPI) on their own schedule; local retries keep their backoff (5, 10, 30, 60, then 120 s). |
+| `PW_CLOUD_ENERGY` | `no` | Local or Cloud with `PW_EMAIL` and cloud auth; FleetAPI with FleetAPI auth | | `yes` overlays Tesla Cloud lifetime energy counters onto meter aggregates. Grid import/export, battery charge/discharge, solar generation and home usage are summed from the Cloud `CALENDAR_HISTORY_DATA` lifetime series and refreshed by `PW_CLOUD_ENERGY_REFRESH`; local power, voltage and current values stay local. Fully overlaid meter sections are marked `cloud_energy_active=true`. Needs an unambiguous site for a local gateway (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). Cloud values may lag behind the live power values. |
+| `PW_CLOUD_ENERGY_REFRESH` | `3600` | `PW_CLOUD_ENERGY` | | Seconds between Cloud lifetime energy refreshes. Values below the 900-second minimum are clamped with a warning. |
+| `PW_CLOUD_ENERGY_TIMEOUT` | `15` | `PW_CLOUD_ENERGY` | | Per-call timeout in seconds for the lifetime history request on the shared Cloud/FleetAPI connection. Values below the 1-second minimum are clamped with a warning. The connection itself and `PW_TIMEOUT` are unchanged. |
 | `PW_LOCAL_FIRST` | `no` | v1r, Hybrid | | `yes` sends reserve, mode and grid writes over a confirmed local v1r connection first, even when a hybrid cloud connection exists (see [write path](#post-controlpath)). |
 | `PW_WIFI_V1R_FALLBACK` | `no` | v1r with `PW_WIFI_HOST` | | `yes` makes signed WiFi-v1r the only leader route after the library's LAN failover trips, for reads and for reserve/mode/grid, max backup and islanding writes; there is no legacy WiFi TEDAPI fallback. Independent of `PW_LOCAL_FIRST`. See [write path](#post-controlpath). |
+
+#### Cloud lifetime energy overlay
+
+`PW_CLOUD_ENERGY=yes` replaces only the lifetime energy counters in
+`/api/meters/aggregates` with values summed from Tesla Cloud's
+`CALENDAR_HISTORY_DATA` lifetime series. Power, voltage and current fields stay
+local. The Cloud response is a time series, so the server sums it once per
+`PW_CLOUD_ENERGY_REFRESH` interval (default `3600` seconds, minimum `900`)
+instead of on every meter poll. Lower intervals are clamped with a warning.
+The lifetime history request uses `PW_CLOUD_ENERGY_TIMEOUT` (default `15`
+seconds) as a per-call timeout on the shared Cloud/FleetAPI connection, because
+the response is much larger than a normal Cloud read and would hit the
+connection's normal timeout. The connection itself and `PW_TIMEOUT` are
+unchanged.
+
+A local gateway needs Cloud access (`PW_EMAIL` + auth) and an unambiguous site
+(`PW_SITEID`, `.pypowerwall.site`, or a single-site account). Cloud gateways
+use `PW_EMAIL`; FleetAPI gateways use their FleetAPI auth. Only one local
+gateway can use the shared cloud connection; a second local gateway with
+`PW_EMAIL` reports that the connection is bound to another gateway. The Cloud
+history path requires the public `get_calendar_history()` with the per-call
+`timeout` argument from pypowerwall 0.27.0 or newer. A response with no usable
+finite counters, with only
+zeros, or with a malformed bucket is rejected; a broken component value is
+ignored or replaced by its
+complete total alias. A failed refresh keeps the last successful totals, and
+no persisted or successful snapshot means the local values remain unchanged.
+
+The last successful totals and timestamp are persisted in
+`cloud_energy.json` in the data directory (`/data` when mounted, otherwise
+`data`) and loaded before the first poll. After a restart, the overlaid values
+and section flags are therefore available from the first response. Totals are
+merged per key: a lower or missing Cloud counter keeps its previous value and
+is reported in `last_error`. A state save is attempted before the new totals
+are used, and a save failure is
+reported in `last_error` while the new values remain active. The restart
+guarantee requires a writable persistent data directory/volume; without one,
+a restart can step down again.
+When a section first becomes complete, it can step down once from the higher
+local counters to the Cloud values; a section that gains a missing counter
+later can step down at that point. With the default `3600` second refresh,
+counters move in hourly steps. After the persisted baseline, further drops are
+prevented. To accept a deliberate counter reset or site replacement, stop the
+server, delete `cloud_energy.json`, and start it again. The file is versioned
+and contains a `gateways` map; each gateway has `totals_wh` and `updated` as an
+epoch-seconds timestamp. A newer state version, or a file that can't be read,
+is left untouched rather than overwritten, and the save failure is reported in
+`last_error`; a corrupt file is replaced.
+
+A meter section is overlaid only when all of its known lifetime counters are
+present. A fully overlaid section gets `cloud_energy_active=true`; a partial
+section keeps its local values and gets no flag. This keeps local and Cloud
+counters from being mixed within one section. The flag means all Cloud
+lifetime counters known for that section are overlaid; fields the Cloud series
+doesn't provide (for example `solar.energy_imported`) keep their local values.
+For overlaid sections, an existing `disclaimer` provenance note changes from
+`energy from gateway local API` to `energy from Tesla Cloud`. The flag is
+additive inside the existing `site`, `battery`, `solar` and `load` objects;
+there is no separate `cloud_energy` object in `/api/meters/aggregates`.
+
+`totals_wh` keys map to the aggregate fields like this:
+
+| `totals_wh` key | Aggregate field |
+|-----------------|-----------------|
+| `grid_import` | `site.energy_imported` |
+| `grid_export` | `site.energy_exported` |
+| `battery_charge` | `battery.energy_imported` |
+| `battery_discharge` | `battery.energy_exported` |
+| `solar_generation` | `solar.energy_exported` |
+| `home_usage` | `load.energy_imported` |
+
+The aggregation uses the continuous component fields where Tesla provides
+them: grid export is the sum of the present
+`grid_energy_exported_from_solar`, `grid_energy_exported_from_battery` and
+`grid_energy_exported_from_generator` fields; battery charge is the sum of the
+present `battery_energy_imported_from_grid`,
+`battery_energy_imported_from_solar` and
+`battery_energy_imported_from_generator` fields. A present but invalid
+component invalidates the component sum, so the complete total alias is used
+instead. `solar_energy_exported` is preferred over the sparse
+`total_solar_generation`, and `battery_energy_exported` over
+`total_battery_discharge`. `total_grid_energy_exported` and
+`total_battery_charge` are fallbacks for responses whose component fields are
+absent or invalid. Home usage uses `total_home_usage`.
+
+The other energy direction fields (`solar.energy_imported` and
+`load.energy_exported`) are not part of the Cloud lifetime series and stay
+local. `/health` and `/stats`
+expose `cloud_energy` as a per-gateway map, like `cloud_read_fallback`; each
+state has `enabled`, `refresh_seconds`, `active`, the actual last refresh
+timestamp in `updated`, refresh age, failures and `last_error`. `/stats`
+additionally exposes `totals_wh`. Cloud lifetime values can lag behind the live
+local power values.
 
 `MQTT_CONTROLS` (below) separately enables control over MQTT.
 
@@ -245,7 +341,7 @@ dashboards, Telegraf and Home Assistant configurations keep working.
 
 | Method | Path | Auth | Response |
 |--------|------|------|----------|
-| GET | `/aggregates` | | Site, battery, load and solar meter data. |
+| GET | `/aggregates` | | Site, battery, load and solar meter data. With `PW_CLOUD_ENERGY=yes`, fully overlaid sections include `cloud_energy_active=true`; partial or inactive sections stay local without it. |
 | GET | `/soe` | | `{"percentage", "raw_percentage"}`: raw gateway battery level in both, as in the proxy. The Tesla app scaled level is at `/api/system_status/soe`. |
 | GET | `/vitals` | | Device vitals keyed by device. |
 | GET | `/strings` | | Solar string data. |
@@ -269,7 +365,7 @@ dashboards, Telegraf and Home Assistant configurations keep working.
 | GET | `/tedapi/components` | | Component data. On demand, TEDAPI only. |
 | GET | `/tedapi/battery` | | Battery blocks. On demand, TEDAPI only. |
 | GET | `/tedapi/controller` | | Device controller data. On demand, TEDAPI only. |
-| GET | `/api/meters/aggregates` | | Same data as `/aggregates`. |
+| GET | `/api/meters/aggregates` | | Same data as `/aggregates`. With `PW_CLOUD_ENERGY=yes` and a loaded cloud total, fully overlaid meter sections include `cloud_energy_active=true`; partial or inactive sections keep their local values and no flag. |
 | GET | `/api/meters/site` | | Site meter CT configuration. On demand; `[]` when offline. |
 | GET | `/api/meters/solar` | | Solar meter data (array). |
 | GET | `/api/meters` | | Meter list; `[]` where the mode doesn't provide it. |
@@ -424,9 +520,9 @@ Each pushes one JSON message per second.
 
 | Method | Path | Auth | Response |
 |--------|------|------|----------|
-| GET | `/health` | | `status` (`healthy`, `degraded`, `unhealthy` or `no_gateways`), server version, online/offline counts, per-gateway errors, `data_source`/`local_online` and SolarOnly/cloud-read fallback state. Also `HEAD`. |
+| GET | `/health` | | `status` (`healthy`, `degraded`, `unhealthy` or `no_gateways`), server version, online/offline counts, per-gateway errors, `data_source`/`local_online`, SolarOnly/cloud-read fallback state and per-gateway `cloud_energy` overlay state (`enabled`, `active`, age, last error). Also `HEAD`. |
 | POST | `/health/reset` | token | Clears the SolarOnly fallback state for all gateways. |
-| GET | `/stats` | | Proxy-style server stats: versions, mode (the live connection once polled), request counters, uptime, memory, connection flags, masked `config`, connection health, hybrid cloud link, cloud-read fallback state, per-gateway status including `data_source`/`local_online`. |
+| GET | `/stats` | | Proxy-style server stats: versions, mode (the live connection once polled), request counters, uptime, memory, connection flags, masked `config`, connection health, hybrid cloud link, cloud-read fallback state, per-gateway `cloud_energy` overlay state including totals, per-gateway status including `data_source`/`local_online`. |
 | GET | `/api/mqtt/status` | | MQTT enabled/connected state and broker settings (no credentials). |
 
 ### UI pages and static files
