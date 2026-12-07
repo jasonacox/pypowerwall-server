@@ -306,6 +306,7 @@ class TestMqttPublisherEnabled:
             grid_status="UP",
             mode="self_consumption",
             reserve=20.0,
+            soe_raw=75.04,
         )
 
         await pub.publish_gateway("test-gw", status)
@@ -318,10 +319,10 @@ class TestMqttPublisherEnabled:
             published[topic] = payload
 
         assert "pypowerwall/test-gw/battery" in published
-        assert published["pypowerwall/test-gw/battery"] == "73.7"
+        assert published["pypowerwall/test-gw/battery"] == "73.68"
 
         assert "pypowerwall/test-gw/battery_raw" in published
-        assert published["pypowerwall/test-gw/battery_raw"] == "75.0"
+        assert published["pypowerwall/test-gw/battery_raw"] == "75.04"
 
         assert "pypowerwall/test-gw/solar" in published
         assert published["pypowerwall/test-gw/solar"] == "3000.0"
@@ -540,6 +541,76 @@ class TestMqttPublisherEnabled:
             "Global availability topic must be published on connect (issue #33)"
         )
         assert published["pypowerwall/availability"] == "online"
+
+    @pytest.mark.asyncio
+    async def test_connection_loop_reasserts_global_availability_heartbeat(self, monkeypatch):
+        """The global {prefix}/availability "online" is re-asserted periodically.
+
+        This fixes issue #211: the retained "online" was published exactly once
+        per connection, so a retained "offline" that arrived after it — e.g.
+        the LWT of a duplicate connection on the same topic prefix — stuck
+        forever while telemetry kept flowing and the per-gateway availability
+        (refreshed every poll) stayed "online". The global topic must
+        self-heal the same way, on every GLOBAL_AVAILABILITY_HEARTBEAT_S.
+        """
+        import sys
+        import types
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.mqtt.publisher import GLOBAL_AVAILABILITY_HEARTBEAT_S
+
+        pub = self._make_publisher(monkeypatch)
+
+        published: dict[str, list[tuple[str, bool]]] = {}
+
+        mock_client = MagicMock()
+        mock_client.publish = AsyncMock(
+            side_effect=lambda topic, payload, **kw: published.setdefault(
+                topic, []
+            ).append((payload, kw.get("retain")))
+        )
+
+        @asynccontextmanager
+        async def fake_client_ctx(**kwargs):
+            yield mock_client
+
+        clock = {"now": 1000.0}
+
+        async def fake_sleep(n):
+            clock["now"] += n
+            # Stop past two heartbeat intervals (the extra margin lets the
+            # second periodic heartbeat fire before the loop re-checks
+            # _shutdown at the top).
+            if clock["now"] >= 1000.0 + 2 * GLOBAL_AVAILABILITY_HEARTBEAT_S + 15:
+                pub._shutdown = True
+
+        fake_aiomqtt = types.SimpleNamespace(
+            Client=lambda **kw: fake_client_ctx(**kw),
+            Will=lambda **kw: kw,
+        )
+
+        with (
+            patch.dict(sys.modules, {"aiomqtt": fake_aiomqtt}),
+            patch("asyncio.sleep", new=fake_sleep),
+            patch(
+                "app.mqtt.publisher.time.monotonic",
+                side_effect=lambda: clock["now"],
+            ),
+        ):
+            await pub._connection_loop()
+
+        heartbeats = published.get("pypowerwall/availability", [])
+        # Exactly 3 publishes: one at connect, then one each at t=60s and
+        # t=120s. The fake clock stops at 135s, so an interval check that
+        # never fires (or fires on every loop pass) changes this count and
+        # fails the test.
+        assert len(heartbeats) == 3, (
+            "Global availability must be re-asserted exactly per heartbeat "
+            f"interval (issue #211); saw {len(heartbeats)} publishes"
+        )
+        # Retained, or it would not replace a stale retained "offline"
+        assert all(h == ("online", True) for h in heartbeats)
 
     @pytest.mark.asyncio
     async def test_stop_cancels_connection_task(self, monkeypatch):

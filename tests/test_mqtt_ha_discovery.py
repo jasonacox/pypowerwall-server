@@ -129,8 +129,20 @@ class TestBuildDiscoveryPayloads:
         assert p["unit_of_measurement"] == "%"
         assert p["device_class"] == "battery"
         assert p["state_class"] == "measurement"
+        assert p["suggested_display_precision"] == 1
         assert p["state_topic"] == "pypowerwall/home/battery"
         assert p["unique_id"] == "pypowerwall_home_battery"
+
+    def test_battery_raw_sensor_fields(self):
+        results = dict(self._payloads())
+        topic = "homeassistant/sensor/pypowerwall_home_battery_raw/config"
+        assert topic in results
+        p = results[topic]
+        assert p["unit_of_measurement"] == "%"
+        assert p["state_class"] == "measurement"
+        assert p["suggested_display_precision"] == 1
+        assert p["state_topic"] == "pypowerwall/home/battery_raw"
+        assert p["entity_category"] == "diagnostic"
 
     def test_solar_sensor_fields(self):
         results = dict(self._payloads())
@@ -140,6 +152,16 @@ class TestBuildDiscoveryPayloads:
         assert p["unit_of_measurement"] == "W"
         assert p["device_class"] == "power"
         assert p["state_topic"] == "pypowerwall/home/solar"
+        assert "suggested_display_precision" not in p
+
+    def test_reserve_sensor_fields(self):
+        results = dict(self._payloads())
+        topic = "homeassistant/sensor/pypowerwall_home_reserve/config"
+        assert topic in results
+        p = results[topic]
+        assert p["unit_of_measurement"] == "%"
+        assert p["state_topic"] == "pypowerwall/home/reserve"
+        assert "suggested_display_precision" not in p
 
     def test_grid_sensor_fields(self):
         results = dict(self._payloads())

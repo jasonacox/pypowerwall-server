@@ -9,6 +9,8 @@ entry, or when API.md names an environment variable the server doesn't have.
 import re
 from pathlib import Path
 
+from fastapi import routing
+
 from app.config import Settings
 from app.main import app
 
@@ -32,8 +34,27 @@ def _setting_names():
 
 
 def _route_paths():
-    """Every registered path, with `{name:path}` converters shown as `{name}`."""
-    return {re.sub(r"\{(\w+):\w+\}", r"{\1}", route.path) for route in app.routes}
+    """Every registered path, with `{name:path}` converters shown as `{name}`.
+
+    FastAPI 0.137.0+ keeps each included router as one `app.routes` entry with
+    no `path`; `_iter_routes_with_context` expands it into route contexts. A
+    context's own `path` is blank for WebSocket routes in some releases, so the
+    prefixed path is read from its `starlette_route` when it has one. The
+    public `iter_route_contexts` (0.137.2+) has the same WebSocket gap in its
+    early releases, so it is only the fallback if the private helper goes away.
+    """
+    if hasattr(routing, "_iter_routes_with_context"):
+        paths = [
+            (getattr(ctx, "starlette_route", None) or ctx or route).path
+            for route, ctx in routing._iter_routes_with_context(app.routes)
+        ]
+    elif hasattr(routing, "iter_route_contexts"):
+        paths = [ctx.path for ctx in routing.iter_route_contexts(app.routes)]
+    else:
+        paths = [route.path for route in app.routes]
+    # A blank path means this FastAPI changed shape again: fail, don't skip.
+    assert all(path.startswith("/") for path in paths), f"Bad route paths: {paths}"
+    return {re.sub(r"\{(\w+):\w+\}", r"{\1}", path) for path in paths}
 
 
 def test_every_setting_documented():

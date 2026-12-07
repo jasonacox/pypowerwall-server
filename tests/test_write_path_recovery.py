@@ -252,6 +252,7 @@ async def test_failover_reaches_cloud_control_connection(monkeypatch, failover):
         await asyncio.wait_for(gm._init_cloud_control([config]), timeout=5)
         assert gm._cloud_control is pw
         assert powerwall_spy.call_args.kwargs.get("failover") is failover
+        assert "timeout" not in powerwall_spy.call_args.kwargs
     finally:
         await gm.shutdown()
 

@@ -142,7 +142,7 @@ Base path: `{MQTT_TOPIC_PREFIX}/{gateway_id}/`
 
 | Topic | Value | Unit |
 |-------|-------|------|
-| `pypowerwall/{gw}/battery` | `85.3` | `%` |
+| `pypowerwall/{gw}/battery` | `85.34` | `%` |
 | `pypowerwall/{gw}/solar` | `2340` | `W` |
 | `pypowerwall/{gw}/grid` | `-1100` | `W` (negative = exporting) |
 | `pypowerwall/{gw}/grid_voltage` | `240.2` | `V` (site CT average voltage) |
@@ -330,7 +330,19 @@ firmware lacks the endpoint report `0`, mirroring the HTTP API.
 
 *These are lifetime totals (same semantics as PW2's counters) — daily-energy
 dashboards should delta them, or use the HA Energy dashboard which does this
-automatically via `state_class: total_increasing`.*
+automatically via `state_class: total_increasing`. With `PW_CLOUD_ENERGY=yes`,
+a fully overlaid section uses the persisted Cloud snapshot. After its first
+complete Cloud refresh, a later lower or missing Cloud value keeps the previous
+counter. Two cases can step a counter down once: a section's first activation
+(from the local counters to lower Cloud totals), and a deliberate reset (delete
+`cloud_energy.json` and restart). A partial section keeps its local values
+until it is complete. With `PW_CLOUD_ENERGY=yes`, the full `aggregates` JSON
+also marks each fully overlaid section with `cloud_energy_active=true` and
+changes its `disclaimer` energy source to Tesla Cloud.*
+
+Home Assistant treats a decrease in a `total_increasing` sensor as a meter
+reset, so the Energy dashboard can record the whole new lifetime total as one
+spike. Fix it with Developer Tools → Statistics → Adjust sum.
 
 ### Full JSON topics (for advanced consumers)
 
@@ -376,8 +388,19 @@ string of a pair is present (e.g. A without B), no AB rollup is emitted.
 | Topic | Value |
 |-------|-------|
 | `pypowerwall/{gw}/availability` | `online` or `offline` |
+| `pypowerwall/availability` | `online` or `offline` (global) |
 
-Published `online` on each successful poll; `offline` published as a **Last Will and Testament (LWT)** message so HA marks sensors unavailable if the server crashes.
+`pypowerwall/{gw}/availability` is published `online` on each successful poll and `offline` when the gateway becomes unreachable (polling) or at a clean server shutdown. It is **not** an LWT topic — the connection's only will is registered on the global topic below, so do not rely on a per-gateway `offline` alone to detect a server crash.
+
+The global `pypowerwall/availability` topic is the LWT topic for the server's
+broker connection: the broker publishes a retained `offline` when the
+connection drops without a clean DISCONNECT, and the server publishes a
+retained `online` right after every (re)connect. The server also re-asserts
+`online` every 60 seconds while connected (#211), so a stale retained
+`offline` — for example the LWT left behind by a duplicate connection using
+the same topic prefix — heals within a minute instead of sticking until a
+manual publish. Home Assistant discovery references both topics with
+`availability_mode: "all"`.
 
 ### Remote meter topics (Tesla wireless CT meters)
 
@@ -449,6 +472,7 @@ Topic: homeassistant/sensor/pypowerwall_default_battery/config
   "unit_of_measurement": "%",
   "device_class": "battery",
   "state_class": "measurement",
+  "suggested_display_precision": 1,
   "device": {
     "identifiers": ["pypowerwall_default"],
     "name": "Powerwall (default)",
@@ -458,6 +482,12 @@ Topic: homeassistant/sensor/pypowerwall_default_battery/config
   }
 }
 ```
+
+The `battery` and `battery_raw` topics carry two decimal places. Home Assistant
+discovery suggests one decimal, so its default entity display stays at one
+decimal. Set the entity's **Display precision** to `2` in Home Assistant if you
+want both decimals visible. Display precision only affects presentation; the
+entity state keeps the two-decimal MQTT value.
 
 Sensors to auto-discover per gateway:
 
@@ -780,7 +810,7 @@ The GUI shows live battery %, capacity, charge, power flows, grid status, and mo
 
 ```
 pypowerwall/default/availability     online
-pypowerwall/default/battery          85.3
+pypowerwall/default/battery          85.34
 pypowerwall/default/solar            2340
 pypowerwall/default/grid             -1100
 pypowerwall/default/home             1240

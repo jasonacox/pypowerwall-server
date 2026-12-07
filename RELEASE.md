@@ -2,9 +2,39 @@
 
 ## Version History
 
-### [0.17.0] - Upcoming
+### [0.18.0] - Upcoming
 
 **Added:**
+- **Cloud lifetime energy overlay (`PW_CLOUD_ENERGY`)** - opt-in (`no` by
+  default). Local power, voltage and current reads stay local, while the
+  lifetime grid import/export, battery charge/discharge, solar generation and
+  home usage counters are summed from Tesla Cloud's
+  `CALENDAR_HISTORY_DATA` lifetime series and overlaid on the meter
+  aggregates. This targets sites whose local gateway lifetime counters are
+  higher than the Tesla Cloud values. Local and Cloud gateways need
+  `PW_EMAIL` and cloud auth; local gateways also need an unambiguous site
+  (`PW_SITEID`, `.pypowerwall.site`, or a single-site account). FleetAPI uses
+  its FleetAPI auth. The lifetime series is refreshed every
+  `PW_CLOUD_ENERGY_REFRESH` seconds (default `3600`, minimum `900`; lower
+  values are clamped with a warning) rather than on every poll. Fully overlaid
+  meter sections are marked with `cloud_energy_active=true`; partial sections
+  stay local. The last totals and timestamp are persisted in
+  `cloud_energy.json` in the data directory and loaded before the first poll,
+  so restarts keep the Cloud baseline. A failed state save is reported in
+  `last_error`, and the restart guarantee needs a writable persistent data
+  volume. Refreshes merge per key and never lower a published lifetime counter;
+  lower or missing values keep the previous value and are reported in
+  `last_error`. A section can step down once when it first becomes complete;
+  with the default refresh, counters move in hourly steps. Stop the server,
+  delete `cloud_energy.json`, and restart to accept a deliberate reset or site
+  replacement. `/health` exposes the state and `/stats` adds the last totals.
+  The lifetime history request uses `PW_CLOUD_ENERGY_TIMEOUT` (default `15`
+  seconds, minimum `1`; lower values are clamped with a warning) as a per-call
+  timeout on the existing shared Cloud/FleetAPI connection; no second Tesla
+  login is created. The connection itself and `PW_TIMEOUT` stay unchanged.
+  Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
+  Cloud history path requires the public `get_calendar_history()` with the
+  per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 - Graphical setup wizard at `/setup` with server-side diagnostics, atomic
   configuration persistence, setup-token authentication and support for all
   gateway connection modes.
@@ -18,11 +48,49 @@
   to remove the environment values before restarting.
 - Hybrid FleetAPI gateways in the setup wizard: local reads with FleetAPI
   control, plus Cloud/FleetAPI/v1r auth panels on hybrid gateway cards.
+- Authorized-key management in the setup wizard: list the gateway keys and
+  remove a stale one over signed v1r, with the current server key protected by
+  default.
 - Decommissioning from the setup wizard: save an empty gateway list (status
   `unconfigured` after restart) or delete the default configuration file with
   a `.bak` backup. Gateway renames keep the stored secrets.
 - `pyyaml` is included in the runtime requirements so `PW_CONFIG` works in the
   Docker image.
+
+### [0.17.0] - 2026-12-06
+
+MQTT global availability that heals itself, battery SoC with two decimals, and
+pypowerwall 0.28.0. Thanks @tredger and @ChrisJ60 for the reports,
+@jasonacox-sam for the availability fix, and @erikgieseler for the SoC
+precision change!
+
+**Changed:**
+- **pypowerwall upgraded to 0.28.0** (from 0.25.0; `requirements.txt` pin and
+  `pyproject.toml` minimum; #217). Library changes that reach server users,
+  both in v1r mode:
+  - A request the gateway answers with a request-level fault (busy, timeout,
+    unsupported command and similar) no longer counts toward the LAN to Wi-Fi
+    failover, so one refused request can't move a healthy LAN to the Wi-Fi
+    host. Key, signature and clock faults still count
+    (jasonacox/pypowerwall#477).
+  - A reply whose data contains the text of the "authorization not verified"
+    key error, such as a Wi-Fi SSID, is no longer taken for a key error
+    (jasonacox/pypowerwall#477).
+- **MQTT battery SoC has two decimals** - `battery` and `battery_raw` now
+  publish two decimal places (`79.64` instead of `79.6`), so automations see
+  smaller changes. Home Assistant discovery suggests one decimal, so the
+  default display doesn't change; set the entity's display precision to `2` to
+  show both. Thanks @ChrisJ60 for the report. (#213, #214)
+
+**Fixed:**
+- **MQTT global availability can stay `offline` forever** — the retained
+  `online` on `pypowerwall/availability` was published exactly once per broker
+  connection, so a retained `offline` that arrived after it (for example the
+  LWT of a duplicate connection using the same topic prefix) was never
+  corrected while telemetry kept flowing and the per-gateway availability
+  stayed `online`. The server now re-asserts the global `online` every 60 s
+  while connected, so any stale retained `offline` heals within a minute.
+  (#211, #212)
 
 ### [0.16.1] - 2026-11-12
 

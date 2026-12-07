@@ -99,6 +99,14 @@ Environment Variables (Proxy Compatible):
                              - When a local gateway's polling fails, read the same
                                dataset from the bound Cloud/FleetAPI connection
                                "yes"/"no" (default: "no")
+        PW_CLOUD_ENERGY      - Overlay lifetime meter energy from Tesla Cloud
+                               onto local reads "yes"/"no" (default: "no")
+        PW_CLOUD_ENERGY_REFRESH
+                             - Seconds between Cloud lifetime energy refreshes
+                               (default: 3600, minimum: 900)
+        PW_CLOUD_ENERGY_TIMEOUT
+                             - Per-call timeout in seconds for the lifetime
+                               history request (default: 15, minimum: 1)
         PW_NEG_SOLAR         - Allow negative solar values "yes"/"no" (default: "yes")
         PW_RSA_KEY_PATH      - Path to RSA-4096 private key PEM for TEDAPI v1r LAN access (default: none)
         PW_WIFI_HOST         - WiFi host IP for TEDAPI v1r WiFi fallback (default: none)
@@ -278,7 +286,7 @@ def _scalar_kind(annotation):
 
 
 # Server version
-SERVER_VERSION = "0.16.1"
+SERVER_VERSION = "0.17.0"
 
 # MQTT control bitmask values for MQTT_CONTROLS (bits only, no names).
 # Default 0 keeps MQTT monitoring-only, exactly as before controls existed.
@@ -464,6 +472,15 @@ class Settings(BaseSettings):
     cloud_read_fallback: bool = Field(
         default=False, alias="PW_CLOUD_READ_FALLBACK"
     )  # Use the bound cloud connection for reads after local poll failures
+    cloud_energy: bool = Field(
+        default=False, alias="PW_CLOUD_ENERGY"
+    )  # Overlay Tesla Cloud lifetime meter energy onto local reads
+    cloud_energy_refresh: int = Field(
+        default=3600, alias="PW_CLOUD_ENERGY_REFRESH"
+    )  # Seconds between cloud lifetime energy refreshes
+    cloud_energy_timeout: int = Field(
+        default=15, alias="PW_CLOUD_ENERGY_TIMEOUT"
+    )  # Per-call timeout for the lifetime history request
     local_first: bool = Field(
         default=False, alias="PW_LOCAL_FIRST"
     )  # Try local v1r writes before cloud (default: no = cloud first)
@@ -696,6 +713,18 @@ class Settings(BaseSettings):
         # Load gateways/settings first so a PW_CONFIG settings block can
         # influence the defaults below.
         self._initialize_gateways()
+        if self.cloud_energy_refresh < 900:
+            logger.warning(
+                "PW_CLOUD_ENERGY_REFRESH=%s is below the 900s minimum; using 900",
+                self.cloud_energy_refresh,
+            )
+            self.cloud_energy_refresh = 900
+        if self.cloud_energy_timeout < 1:
+            logger.warning(
+                "PW_CLOUD_ENERGY_TIMEOUT=%s is below the 1s minimum; using 1",
+                self.cloud_energy_timeout,
+            )
+            self.cloud_energy_timeout = 1
         # Set default cache_file based on auth path if not explicitly provided
         if self.cache_file is None:
             if self.pw_authpath:
