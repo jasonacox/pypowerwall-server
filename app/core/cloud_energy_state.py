@@ -77,6 +77,31 @@ def _clean_totals(value: Any) -> Dict[str, float]:
     return totals
 
 
+def _clean_entry(value: Any) -> Optional[Dict[str, Any]]:
+    """Validate one gateway entry, or None when it has no usable snapshot."""
+    if not isinstance(value, dict):
+        return None
+    totals = _clean_totals(value.get("totals_wh"))
+    updated = finite_number(value.get("updated"))
+    if not totals or updated is None or updated <= 0:
+        return None
+    return {"totals_wh": totals, "updated": updated}
+
+
+def _clean_gateways(value: Any) -> Dict[str, Dict[str, Any]]:
+    """Validate a gateway map, dropping invalid ids and entries."""
+    if not isinstance(value, dict):
+        return {}
+    gateways: Dict[str, Dict[str, Any]] = {}
+    for gateway_id, entry in value.items():
+        if not isinstance(gateway_id, str) or not gateway_id:
+            continue
+        cleaned = _clean_entry(entry)
+        if cleaned is not None:
+            gateways[gateway_id] = cleaned
+    return gateways
+
+
 def load_cloud_energy_state(
     path: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
@@ -110,19 +135,7 @@ def load_cloud_energy_state(
         )
         return {}
 
-    states: Dict[str, Dict[str, Any]] = {}
-    for gateway_id, value in gateways.items():
-        if not isinstance(gateway_id, str) or not gateway_id:
-            continue
-        if not isinstance(value, dict):
-            continue
-        totals = _clean_totals(value.get("totals_wh"))
-        updated = finite_number(value.get("updated"))
-        if not totals or updated is None or updated <= 0:
-            continue
-        states[gateway_id] = {"totals_wh": totals, "updated": updated}
-
-    return states
+    return _clean_gateways(gateways)
 
 
 def save_cloud_energy_state(
@@ -134,18 +147,7 @@ def save_cloud_energy_state(
     the previous snapshot. A failed write leaves the previous snapshot intact.
     """
     path = state_file_path(path)
-    gateways: Dict[str, Dict[str, Any]] = {}
-    for gateway_id, value in states.items():
-        if not isinstance(gateway_id, str) or not gateway_id:
-            continue
-        if not isinstance(value, dict):
-            continue
-        totals = _clean_totals(value.get("totals_wh"))
-        updated = finite_number(value.get("updated"))
-        if not totals or updated is None or updated <= 0:
-            continue
-        gateways[gateway_id] = {"totals_wh": totals, "updated": updated}
-
+    gateways = _clean_gateways(states)
     if not gateways:
         return
 
@@ -175,21 +177,7 @@ def save_cloud_energy_state(
                     "refusing to overwrite it"
                 )
             if version == STATE_VERSION:
-                old_gateways = document.get("gateways")
-                if isinstance(old_gateways, dict):
-                    for gateway_id, value in old_gateways.items():
-                        if not isinstance(gateway_id, str) or not gateway_id:
-                            continue
-                        if not isinstance(value, dict):
-                            continue
-                        totals = _clean_totals(value.get("totals_wh"))
-                        updated = finite_number(value.get("updated"))
-                        if not totals or updated is None or updated <= 0:
-                            continue
-                        existing[gateway_id] = {
-                            "totals_wh": totals,
-                            "updated": updated,
-                        }
+                existing = _clean_gateways(document.get("gateways"))
 
         gateways = {**existing, **gateways}
         document = {

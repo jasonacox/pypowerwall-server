@@ -180,8 +180,8 @@ The last successful totals and timestamp are persisted in
 `data`) and loaded before the first poll. After a restart, the overlaid values
 and section flags are therefore available from the first response. Totals are
 merged per key: a lower or missing Cloud counter keeps its previous value and
-is reported in `last_error`; published lifetime counters never decrease. A
-state save is attempted before the new totals are used, and a save failure is
+is reported in `last_error`. A state save is attempted before the new totals
+are used, and a save failure is
 reported in `last_error` while the new values remain active. The restart
 guarantee requires a writable persistent data directory/volume; without one,
 a restart can step down again.

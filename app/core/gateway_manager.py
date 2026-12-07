@@ -1234,12 +1234,9 @@ class GatewayManager:
             if settings.cloud_energy:
                 loop = asyncio.get_running_loop()
                 try:
-                    if self._executor is not None:
-                        await loop.run_in_executor(
-                            self._executor, save_cloud_energy_state, states
-                        )
-                    else:
-                        save_cloud_energy_state(states)
+                    await loop.run_in_executor(
+                        self._executor, save_cloud_energy_state, states
+                    )
                 except Exception as e:
                     save_error = str(e) or type(e).__name__
                     logger.warning(
