@@ -7,6 +7,7 @@ through publish_gateway() with real Gateway/GatewayStatus objects, so
 capability checks are exercised end to end rather than passed in as flags.
 """
 import asyncio
+import contextlib
 import json
 import logging
 import sys
@@ -1379,6 +1380,13 @@ async def test_shared_cloud_binds_only_to_an_unambiguous_site(
     config = GatewayConfig(id="home", host="10.0.0.2", email="a@b.c", fleetapi=fleetapi)
     with caplog.at_level(logging.WARNING, logger="app.core.gateway_manager"):
         await gateway_manager._init_cloud_control([config])
+    retry = gateway_manager._cloud_site_bind_task
+    # Only a failed lookup (sites None) schedules a retry
+    assert (retry is not None) == (sites is None)
+    if retry is not None:
+        retry.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await retry
     assert gateway_manager._cloud_control_gateway_id == ("home" if bound else None)
     assert ("PW_SITEID" in caplog.text) == (not bound)
     # PW_SITEID reaches the cloud client as the integer it compares with

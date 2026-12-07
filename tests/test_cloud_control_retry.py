@@ -198,3 +198,94 @@ class TestCloudControlRetry:
 
         assert gm._cloud_control is pw
         assert stale is not gm._cloud_control
+
+
+class _SiteClient:
+    """Cloud client whose getsites() gives scripted answers, the last one
+    repeating."""
+
+    def __init__(self, *answers):
+        self.sitefile = None
+        self._answers = list(answers)
+        self.calls = 0
+
+    def getsites(self):
+        self.calls += 1
+        answer = self._answers[min(self.calls, len(self._answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _site_gm(monkeypatch, client):
+    """GatewayManager whose cloud connection uses client for site lookups."""
+    monkeypatch.setattr(settings, "siteid", None)
+    monkeypatch.setattr(settings, "cloud_energy", True)
+    gm = GatewayManager()
+    pw = Mock(cloudmode=True, mode="cloud", client=client)
+    pw.is_connected.return_value = True
+    monkeypatch.setattr(gm_module.pypowerwall, "Powerwall", Mock(return_value=pw))
+    return gm
+
+
+class TestCloudSiteBindingRetry:
+    """A failed Tesla site lookup is retried; a multi-site answer is not."""
+
+    async def test_transient_lookup_failure_then_success_binds(
+        self, fast_sleep, monkeypatch
+    ):
+        """None (pypowerwall's failure value), then an error, then one site."""
+        client = _SiteClient(None, ConnectionError("cloud down"), [{"id": 1}])
+        gm = _site_gm(monkeypatch, client)
+
+        await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+        assert gm._cloud_control_gateway_id is None
+        await asyncio.wait_for(gm._cloud_site_bind_task, timeout=2.0)
+
+        assert gm._cloud_control_gateway_id == "gw1"
+        assert client.calls == 3
+        assert fast_sleep == [
+            gm._CLOUD_CONTROL_RETRY_INITIAL,
+            gm._CLOUD_CONTROL_RETRY_INITIAL * 2,
+        ]
+
+    async def test_multi_site_account_never_retries_or_binds(
+        self, fast_sleep, monkeypatch, caplog
+    ):
+        client = _SiteClient([{"id": 1}, {"id": 2}])
+        gm = _site_gm(monkeypatch, client)
+
+        with caplog.at_level("WARNING", logger="app.core.gateway_manager"):
+            await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+
+        assert gm._cloud_site_bind_task is None
+        assert gm._cloud_control_gateway_id is None
+        assert client.calls == 1
+        assert "the Tesla account has 2 sites" in caplog.text
+
+    async def test_retry_stops_without_binding_on_multi_site_answer(
+        self, fast_sleep, monkeypatch
+    ):
+        client = _SiteClient(None, [{"id": 1}, {"id": 2}])
+        gm = _site_gm(monkeypatch, client)
+
+        await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+        await asyncio.wait_for(gm._cloud_site_bind_task, timeout=2.0)
+
+        assert gm._cloud_control_gateway_id is None
+        assert client.calls == 2
+        assert fast_sleep == [gm._CLOUD_CONTROL_RETRY_INITIAL]
+
+    async def test_shutdown_cancels_the_retry(self, monkeypatch):
+        """A lookup that keeps failing leaves a retry the shutdown stops."""
+        client = _SiteClient(None)
+        gm = _site_gm(monkeypatch, client)
+
+        await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+        task = gm._cloud_site_bind_task
+        assert task is not None and not task.done()
+
+        await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+
+        assert task.cancelled()
+        assert gm._cloud_control_gateway_id is None

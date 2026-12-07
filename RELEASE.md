@@ -36,6 +36,16 @@
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
+**Fixed:**
+- **Cloud site binding recovers from a failed site lookup** - when the hybrid
+  cloud connection starts and the Tesla site lookup fails (error or timeout),
+  the server now retries it in the background, backing off from 60 seconds to
+  5 minutes, and binds the connection once the lookup succeeds. Before, the
+  connection stayed unbound until a restart, so MQTT controls, the cloud read
+  fallback and the cloud energy overlay couldn't use it, even on a single-site
+  account. An account with more than one site still needs `PW_SITEID` and is
+  not retried. Setups whose binding already works are unchanged.
+
 ### [0.17.0] - 2026-12-06
 
 MQTT global availability that heals itself, battery SoC with two decimals, and
