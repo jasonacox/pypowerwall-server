@@ -71,7 +71,7 @@
         tedapi:
             "Local data over the gateway WiFi (normally 192.168.91.1). Read-only unless hybrid. Add Tesla email and auth path for hybrid cloud control.",
         tedapi_v1r:
-            "Local data over the wired LAN with a registered RSA key. Can write settings and island locally. Add Tesla email and auth path for hybrid cloud control.",
+            "Local data over the wired LAN with a registered RSA key. Can write reserve, mode, grid charging/export, max backup and islanding locally. Add Tesla email and auth path for hybrid cloud control.",
         local:
             "Powerwall 2 local API, like the proxy's local mode. Detected on connect: the gateway answers /api/status. Cloud fields are not used; choose Hybrid for cloud control.",
         basic_lan:
@@ -82,7 +82,7 @@
             "Tesla cloud. Use the Tesla login in the setup panel below to create the auth files.",
         fleetapi: "Tesla Fleet API.",
         hybrid:
-            "Reads stay local; control writes use a Tesla cloud connection, which also fills values the local API lacks (Basic LAN mode and reserve, grid charging/export settings).",
+            "Reads stay local; control writes use a Tesla cloud connection, which also fills values the local API lacks (Basic LAN mode and reserve). Grid charging/export reads are local in TEDAPI/v1r mode; v1r can write them locally.",
         hybrid_fleetapi:
             "Reads stay local; control writes use Tesla Fleet API. Requires a local credential, Tesla account email, auth path and FleetAPI login.",
     };
@@ -112,6 +112,9 @@
         timeseries_signal_interval: "Time-series signal interval",
         timeseries_path: "Time-series path",
         fleetapi_http: "FleetAPI HTTP mode",
+        cloud_energy: "Cloud lifetime energy",
+        cloud_energy_refresh: "Cloud energy refresh",
+        cloud_energy_timeout: "Cloud energy timeout",
         mqtt_ha_discovery: "MQTT HA discovery",
         mqtt_ha_prefix: "MQTT HA prefix",
         mqtt_topic_prefix: "MQTT topic prefix",
@@ -166,9 +169,15 @@
         battery_dispatch:
             "Yes enables timed battery dispatch (POST /control/dispatch and the Console panel). Needs PW_CONTROL_SECRET and a local TEDAPI v1r connection. POST /control/resume works without it.",
         cloud_hybrid:
-            "Starts the hybrid cloud connection without PW_CONTROL_SECRET, for its read-only values (Basic LAN mode and reserve, grid charging/export settings). With PW_CONTROL_SECRET set it starts anyway. PW_EMAIL alone does not start it.",
+            "Starts the hybrid cloud connection without PW_CONTROL_SECRET, for its read-only values where the local transport cannot provide them (for example Basic LAN mode and reserve). TEDAPI/v1r read grid charging/export locally; v1r also writes them. With PW_CONTROL_SECRET set it starts anyway. PW_EMAIL alone does not start it.",
         cloud_read_fallback:
             "Reads the Cloud-Mode data set from the bound Cloud/FleetAPI connection after three consecutive failed local polls. Needs an unambiguous site (PW_SITEID, .pypowerwall.site, a single-site account or a live FleetAPI connection); PW_FAILOVER=no disables it.",
+        cloud_energy:
+            "Overlays Tesla Cloud lifetime energy counters (grid import/export, battery charge/discharge, solar generation and home usage) on the meter aggregates. Local power, voltage and current stay local. Needs existing Cloud/FleetAPI auth and an unambiguous site. The first complete refresh can step a counter down once; after that, lower or missing Cloud values keep the previous counter.",
+        cloud_energy_refresh:
+            "Seconds between Cloud lifetime energy refreshes. Default 3600; minimum 900. Lower values are clamped at startup.",
+        cloud_energy_timeout:
+            "Per-call timeout in seconds for the lifetime history request. Default 15; minimum 1. It applies to the shared Cloud/FleetAPI connection; PW_TIMEOUT and the connection itself are unchanged.",
         local_first:
             "Sends reserve, mode and grid writes over a confirmed local v1r connection first, even when a hybrid cloud connection exists. Needs a v1r or hybrid gateway.",
         wifi_v1r_fallback:
@@ -227,6 +236,11 @@
         { value: "47", label: "47 — Backup reserve, mode, grid charging, grid export and battery dispatch/resume" },
         { value: "63", label: "63 — All controls" },
     ];
+
+    const SETTING_MINIMUMS = {
+        cloud_energy_refresh: 900,
+        cloud_energy_timeout: 1,
+    };
 
     const SETTING_CHOICES = {
         style: [
@@ -327,6 +341,9 @@
         "fleetapi_http",
         "cloud_hybrid",
         "cloud_read_fallback",
+        "cloud_energy",
+        "cloud_energy_refresh",
+        "cloud_energy_timeout",
         "control_secret",
         "islanding_cooldown",
         "battery_dispatch",
@@ -726,6 +743,19 @@
             renumberGateways();
         });
         card.querySelector(".test-gateway").addEventListener("click", () => testGateway(card));
+        card.querySelector(".network-status").addEventListener("click", () => readNetworkStatus(card));
+        card.querySelector(".authorized-clients-refresh").addEventListener("click", () =>
+            refreshAuthorizedClients(card, card.querySelector(".authorized-clients-details").checked)
+        );
+        card.querySelector(".authorized-clients-details").addEventListener("change", (event) => {
+            if (!card.querySelector("[data-authorized-clients]").hidden) {
+                refreshAuthorizedClients(card, event.target.checked);
+            }
+        });
+        card.querySelector(".authorized-clients-list").addEventListener("click", (event) => {
+            const button = event.target.closest(".authorized-client-remove");
+            if (button) removeAuthorizedClient(card, button.dataset.fingerprint);
+        });
         card.querySelector(".generate-key").addEventListener("click", () => generateKey(card));
         card.querySelector(".check-auth").addEventListener("click", () => checkAuth(card));
         card.querySelector(".cloud-start").addEventListener("click", () => startCloudAuth(card));
@@ -819,10 +849,15 @@
         const cloudControlModes = ["cloud", "hybrid", "hybrid_tedapi"];
         const fleetControlModes = ["fleetapi", "hybrid_fleetapi"];
         const authModes = ["cloud", "fleetapi", "hybrid", "hybrid_tedapi", "hybrid_fleetapi"];
+        const tedapiModes = ["tedapi", "tedapi_v1r", "hybrid_tedapi", "hybrid", "hybrid_fleetapi"];
         const keyButton = card.querySelector(".generate-key");
         keyButton.hidden = !v1rModes.includes(mode);
         const authButton = card.querySelector(".check-auth");
         authButton.hidden = !authModes.includes(mode);
+        const networkButton = card.querySelector(".network-status");
+        if (networkButton) networkButton.hidden = !tedapiModes.includes(mode);
+        const authorizedClients = card.querySelector("[data-authorized-clients]");
+        if (authorizedClients) authorizedClients.hidden = !tedapiModes.includes(mode);
         const cloudAuth = card.querySelector("[data-cloud-auth]");
         cloudAuth.hidden = !cloudControlModes.includes(mode);
         const v1rRegistration = card.querySelector("[data-v1r-registration]");
@@ -1754,6 +1789,267 @@
         }
     }
 
+    function renderNetworkStatus(container, result) {
+        if (!result || !result.available) {
+            container.innerHTML =
+                '<div class="notice warning">' +
+                escapeHtml(
+                    (result && result.message) ||
+                        "The gateway did not return network status."
+                ) +
+                "</div>";
+            return;
+        }
+        const labels = { wifi: "Wi-Fi", eth: "Ethernet", gsm: "Cellular" };
+        const entries = Object.keys(result.status || {});
+        const rows = entries.map((key) => {
+            const value = result.status[key];
+            const label = labels[key] || key;
+            if (!value) {
+                return (
+                    '<div class="diagnostic-step warning"><strong>' +
+                    escapeHtml(label) +
+                    "</strong><span>not reported</span></div>"
+                );
+            }
+            const bits = [];
+            if (typeof value.enabled === "boolean") {
+                bits.push(value.enabled ? "enabled" : "disabled");
+            }
+            if (value.active_route) bits.push("active route");
+            if (typeof value.connected_physical === "boolean") {
+                bits.push(value.connected_physical ? "link up" : "no link");
+            }
+            if (typeof value.connected_internet === "boolean") {
+                bits.push(value.connected_internet ? "internet" : "no internet");
+            }
+            if (typeof value.connected_tesla === "boolean") {
+                bits.push(value.connected_tesla ? "Tesla" : "no Tesla");
+            }
+            if (value.signal_strength_percent != null) {
+                bits.push(value.signal_strength_percent + "% signal");
+            }
+            if (value.device_state && value.device_state !== "UNKNOWN (0)") {
+                bits.push(String(value.device_state));
+            }
+            return (
+                '<div class="diagnostic-step success"><strong>' +
+                escapeHtml(label) +
+                "</strong><span>" +
+                escapeHtml(bits.join(" · ") || "reported") +
+                "</span></div>"
+            );
+        });
+        container.innerHTML =
+            '<div class="notice success">Read-only gateway network status; MAC, IP and SSID are not requested.</div>' +
+            rows.join("");
+    }
+
+    async function readNetworkStatus(card) {
+        const container = card.querySelector(".diagnostics");
+        const button = card.querySelector(".network-status");
+        container.innerHTML = '<div class="notice">Reading gateway network status…</div>';
+        setV1rButtonBusy(button, true, "Reading…");
+        try {
+            const result = await api("/network-status", {
+                method: "POST",
+                body: JSON.stringify(collectGateway(card)),
+            });
+            renderNetworkStatus(container, result);
+        } catch (err) {
+            container.innerHTML =
+                '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            setV1rButtonBusy(button, false);
+        }
+    }
+
+    function authorizedClientValue(value) {
+        if (Array.isArray(value)) return value.join(", ");
+        return value == null ? "" : String(value);
+    }
+
+    function renderAuthorizedClients(card, result) {
+        const list = card.querySelector(".authorized-clients-list");
+        const status = card.querySelector(".authorized-clients-status");
+        const phase = card.querySelector("[data-authorized-clients-phase]");
+        const warning = card.querySelector("[data-authorized-clients-warning]");
+        const mode = card.querySelector('[data-field="mode"]').value;
+        const v1rMode = ["tedapi_v1r", "hybrid", "hybrid_fleetapi"].includes(mode);
+        const clients = Array.isArray(result.clients) ? result.clients : [];
+        const hasCurrent = clients.some((client) => client && client.current_key === true);
+        const details = Boolean(result.details);
+
+        phase.className = "status-pill";
+        phase.textContent = clients.length
+            ? clients.length + (clients.length === 1 ? " key" : " keys")
+            : "No keys";
+        if (!clients.length) {
+            list.innerHTML =
+                '<div class="hint">No authorized clients were returned by the gateway.</div>';
+        } else {
+            list.innerHTML = clients
+                .map((client) => {
+                    const fingerprint = authorizedClientValue(client.fingerprint);
+                    const short = fingerprint
+                        ? fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "")
+                        : "unknown";
+                    const currentKey = client.current_key === true;
+                    const removable = v1rMode && hasCurrent && !currentKey;
+                    const metadata = [
+                        authorizedClientValue(client.type),
+                        authorizedClientValue(client.roles),
+                        authorizedClientValue(client.state),
+                        authorizedClientValue(client.verification),
+                    ]
+                        .filter(Boolean)
+                        .map(escapeHtml)
+                        .join(" · ");
+                    const added = authorizedClientValue(client.added_time);
+                    const description = authorizedClientValue(client.description);
+                    const identifier = authorizedClientValue(client.identifier);
+                    const publicKey = authorizedClientValue(client.public_key);
+                    return (
+                        '<div class="authorized-client-row' +
+                        (currentKey ? " current" : "") +
+                        '">' +
+                        '<div class="authorized-client-main"><div><code>' +
+                        escapeHtml(short) +
+                        "</code>" +
+                        (currentKey
+                            ? ' <span class="status-pill ok">Current key</span>'
+                            : "") +
+                        "</div>" +
+                        (metadata
+                            ? '<div class="hint">' + metadata + "</div>"
+                            : "") +
+                        (added
+                            ? '<div class="hint">Added: ' + escapeHtml(added) + "</div>"
+                            : "") +
+                        (details && description
+                            ? '<div class="hint">Description: ' +
+                              escapeHtml(description) +
+                              "</div>"
+                            : "") +
+                        (details && identifier
+                            ? '<div class="hint">Identifier: ' +
+                              escapeHtml(identifier) +
+                              "</div>"
+                            : "") +
+                        (details && publicKey
+                            ? '<pre class="authorized-client-key">' +
+                              escapeHtml(publicKey) +
+                              "</pre>"
+                            : "") +
+                        "</div>" +
+                        '<div class="authorized-client-actions">' +
+                        (removable
+                            ? '<button type="button" class="btn btn-danger btn-small authorized-client-remove" data-fingerprint="' +
+                              escapeHtml(fingerprint) +
+                              '">Remove</button>'
+                            : !v1rMode
+                              ? '<span class="hint">List only</span>'
+                              : currentKey
+                                ? '<span class="hint">Protected</span>'
+                                : "") +
+                        "</div></div>"
+                    );
+                })
+                .join("");
+        }
+        if (result.enable_line_switch_off) {
+            warning.hidden = false;
+            warning.textContent =
+                "The gateway reports enable_line_switch_off=true. Check the line-switch setting before removing keys.";
+        } else if (v1rMode && !hasCurrent) {
+            warning.hidden = false;
+            warning.textContent =
+                "No current v1r key was marked. Removal stays disabled until the gateway identifies this server's key.";
+        } else {
+            warning.hidden = true;
+            warning.textContent = "";
+        }
+        status.className = "authorized-clients-status";
+        status.textContent = details
+            ? "Details shown: descriptions and public keys are private metadata."
+            : "Fingerprints and states only. Enable details to show descriptions and public keys.";
+    }
+
+    async function refreshAuthorizedClients(card, details) {
+        const button = card.querySelector(".authorized-clients-refresh");
+        const status = card.querySelector(".authorized-clients-status");
+        const phase = card.querySelector("[data-authorized-clients-phase]");
+        setV1rButtonBusy(button, true, "Reading…");
+        phase.className = "status-pill";
+        phase.textContent = "Reading";
+        status.className = "authorized-clients-status";
+        status.textContent = "Reading authorized keys…";
+        try {
+            const result = await api(
+                "/v1r/clients?details=" + (details ? "true" : "false"),
+                {
+                    method: "POST",
+                    body: JSON.stringify(collectGateway(card)),
+                }
+            );
+            renderAuthorizedClients(card, result);
+            phase.className = "status-pill ok";
+            phase.textContent = "Loaded";
+        } catch (err) {
+            status.className = "authorized-clients-status error";
+            status.textContent = err.message;
+            phase.className = "status-pill error";
+            phase.textContent = "Action required";
+        } finally {
+            setV1rButtonBusy(button, false);
+        }
+    }
+
+    async function removeAuthorizedClient(card, fingerprint) {
+        if (!fingerprint) return;
+        const short = fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "");
+        if (
+            !window.confirm(
+                "Remove authorized key " +
+                    short +
+                    "?\n\nThis is a signed v1r write and cannot be undone. " +
+                    "The key this server uses is protected and is not offered here."
+            )
+        ) {
+            return;
+        }
+        const status = card.querySelector(".authorized-clients-status");
+        const details = card.querySelector(".authorized-clients-details").checked;
+        status.className = "authorized-clients-status";
+        status.textContent = "Removing authorized key…";
+        try {
+            const result = await api("/v1r/clients/remove", {
+                method: "POST",
+                body: JSON.stringify(
+                    Object.assign({}, collectGateway(card), {
+                        public_key: fingerprint,
+                        allow_current_key: false,
+                        details: details,
+                    })
+                ),
+            });
+            renderAuthorizedClients(card, result);
+            status.className =
+                "authorized-clients-status " + (result.removed ? "success" : "warning");
+            status.textContent =
+                result.message ||
+                (result.removed
+                    ? "Authorized client removed."
+                    : "Removal was not confirmed; re-check the list before retrying.");
+            const phase = card.querySelector("[data-authorized-clients-phase]");
+            phase.className = "status-pill " + (result.removed ? "ok" : "warning");
+            phase.textContent = result.removed ? "Removed" : "Unconfirmed";
+        } catch (err) {
+            status.className = "authorized-clients-status error";
+            status.textContent = err.message;
+        }
+    }
+
     function settingsGroup(name) {
         if (name.startsWith("mqtt_")) return "MQTT and Home Assistant";
         if (name.startsWith("timeseries_")) return "Time series";
@@ -1762,7 +2058,16 @@
         ) return "Server, HTTPS and UI";
         if (name.startsWith("rate_limit_")) return "Rate limiting";
         if (
-            ["siteid", "failover", "fleetapi_http", "cloud_hybrid", "cloud_read_fallback"].includes(name)
+            [
+                "siteid",
+                "failover",
+                "fleetapi_http",
+                "cloud_hybrid",
+                "cloud_read_fallback",
+                "cloud_energy",
+                "cloud_energy_refresh",
+                "cloud_energy_timeout",
+            ].includes(name)
         ) return "Cloud and failover";
         if (["local_first", "wifi_v1r_fallback"].includes(name)) return "Local and WiFi fallback";
         if (["control_secret", "islanding_cooldown", "battery_dispatch"].includes(name)) {
@@ -1892,7 +2197,12 @@
                 } else {
                     input = document.createElement("input");
                     input.type = type;
-                    if (type === "number") input.step = "1";
+                    if (type === "number") {
+                        input.step = "1";
+                        if (SETTING_MINIMUMS[field.name] !== undefined) {
+                            input.min = String(SETTING_MINIMUMS[field.name]);
+                        }
+                    }
                     const initial = initialSettingValue(field);
                     if (field.secret && state.initialSettings[field.name] === "***") {
                         input.placeholder = "Leave blank";

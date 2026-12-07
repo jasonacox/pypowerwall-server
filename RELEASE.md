@@ -48,6 +48,10 @@
   to remove the environment values before restarting.
 - Hybrid FleetAPI gateways in the setup wizard: local reads with FleetAPI
   control, plus Cloud/FleetAPI/v1r auth panels on hybrid gateway cards.
+- Cloud Energy settings in the setup wizard, with labels, descriptions,
+  minimum values and cloud-auth prerequisite warnings.
+- Read-only gateway network status (Wi-Fi, Ethernet, cellular and signal
+  strength) in the setup diagnostics; MAC, IPv4 and SSID are not requested.
 - Authorized-key management in the setup wizard: list the gateway keys and
   remove a stale one over signed v1r, with the current server key protected by
   default.

@@ -32,6 +32,7 @@ from app.config import (
     settings,
 )
 from app.models.setup import (
+    SetupAuthorizedClientsResult,
     SetupCloudAuthCompleteRequest,
     SetupCloudAuthCompleteResult,
     SetupCloudAuthStartResult,
@@ -58,6 +59,9 @@ from app.models.setup import (
     SetupFleetStartRequest,
     SetupFleetStartResult,
     SetupGatewayInput,
+    SetupNetworkStatusResult,
+    SetupRemoveAuthorizedClientRequest,
+    SetupRemoveAuthorizedClientResult,
     SetupScanGateway,
     SetupScanRequest,
     SetupScanResult,
@@ -570,6 +574,7 @@ def _validate_gateway(
             settings.control_enabled
             or settings.cloud_hybrid
             or settings.cloud_read_fallback
+            or settings.cloud_energy
         )
     ):
         issues.append(
@@ -675,6 +680,209 @@ def _validate_gateway(
             )
         )
         return None
+
+
+def _resolved_action_gateway(
+    item: SetupGatewayInput,
+    existing: Optional[Dict[str, Any]] = None,
+) -> GatewayConfig:
+    """Validate one wizard gateway for a read-only action or key removal.
+
+    The browser omits unchanged secrets; resolve them from the existing YAML
+    or the global Settings, exactly like the connection test does.
+    """
+    existing = existing or load_existing_config()
+    if not existing:
+        for runtime_config in settings.gateways:
+            if runtime_config.id == item.id:
+                existing = runtime_config.model_dump(exclude_none=True)
+                break
+    issues: List[SetupValidationIssue] = []
+    config = _validate_gateway(item, existing or {}, issues)
+    if config is None or any(issue.severity == "error" for issue in issues):
+        message = "; ".join(issue.message for issue in issues)
+        raise ValueError(message or "invalid gateway configuration")
+    return config
+
+
+def _open_gateway_powerwall(config: GatewayConfig):
+    """Open a strict, read-only-capable Powerwall connection for setup.
+
+    A temporary cache file keeps the action from touching the server's auth
+    cache. ``failover=False`` and ``retry_modes=False`` keep the action on the
+    configured local gateway instead of silently moving to Cloud/FleetAPI.
+    """
+    if not config.host:
+        raise ValueError("Gateway host is required for this action.")
+    tempdir = tempfile.TemporaryDirectory(prefix="pws-setup-")
+    host = f"{config.host}:{config.port}" if config.port else config.host
+    kwargs: Dict[str, Any] = {
+        "host": host,
+        "timezone": config.timezone,
+        "timeout": 5,
+        "poolmaxsize": 5,
+        "failover": False,
+        "retry_modes": False,
+        "cachefile": os.path.join(tempdir.name, ".powerwall"),
+        "pwcacheexpire": 5,
+    }
+    for name in (
+        "gw_pwd",
+        "password",
+        "rsa_key_path",
+        "wifi_host",
+        "email",
+        "authpath",
+    ):
+        value = getattr(config, name, None)
+        if value:
+            kwargs[name] = value
+    try:
+        pw = pypowerwall.Powerwall(**kwargs)
+        if not pw.connect():
+            raise ValueError(
+                "Unable to connect to the gateway with the entered credentials."
+            )
+    except Exception:
+        tempdir.cleanup()
+        raise
+    return pw, tempdir
+
+
+def _authorized_clients_payload(
+    pw: Any,
+    details: bool,
+) -> Tuple[List[Dict[str, Any]], Optional[bool]]:
+    """Read authorized clients, stripping private metadata unless requested."""
+    payload = pw.authorized_clients(details=details, force=True)
+    if not isinstance(payload, dict):
+        raise ValueError(
+            "The gateway did not return authorized clients. This needs a "
+            "TEDAPI or signed v1r connection."
+        )
+    clients = payload.get("clients")
+    if not isinstance(clients, list):
+        clients = []
+    if not details:
+        private = {"description", "identifier", "public_key"}
+        clients = [
+            (
+                {key: value for key, value in client.items() if key not in private}
+                if isinstance(client, dict)
+                else client
+            )
+            for client in clients
+        ]
+    return clients, payload.get("enable_line_switch_off")
+
+
+def v1r_authorized_clients(
+    item: SetupGatewayInput,
+    details: bool = False,
+    existing: Optional[Dict[str, Any]] = None,
+) -> SetupAuthorizedClientsResult:
+    """List the gateway's paired keys. Read-only; works in TEDAPI and v1r."""
+    config = _resolved_action_gateway(item, existing)
+    pw, tempdir = _open_gateway_powerwall(config)
+    try:
+        clients, line_switch = _authorized_clients_payload(pw, details)
+    finally:
+        tempdir.cleanup()
+    return SetupAuthorizedClientsResult(
+        clients=clients,
+        enable_line_switch_off=line_switch,
+        details=details,
+    )
+
+
+def v1r_remove_authorized_client(
+    request: SetupRemoveAuthorizedClientRequest,
+    existing: Optional[Dict[str, Any]] = None,
+) -> SetupRemoveAuthorizedClientResult:
+    """Remove exactly one authorized client; never bulk, never implicit self."""
+    config = _resolved_action_gateway(request, existing)
+    pw, tempdir = _open_gateway_powerwall(config)
+    try:
+        clients, _ = _authorized_clients_payload(pw, details=False)
+        prefix = request.public_key.strip().lower()
+        matches = [
+            client
+            for client in clients
+            if isinstance(client, dict)
+            and str(client.get("fingerprint") or "").lower().startswith(prefix)
+        ]
+        if not matches:
+            raise ValueError("No authorized client matches that fingerprint prefix.")
+        if len(matches) > 1:
+            raise ValueError(
+                "That fingerprint prefix matches more than one authorized client; "
+                "use a longer prefix."
+            )
+        target = matches[0]
+        fingerprint = str(target.get("fingerprint") or "")
+        if target.get("current_key") and not request.allow_current_key:
+            raise ValueError(
+                "Refusing to remove the key this server is using. "
+                "Self-removal needs explicit confirmation."
+            )
+        removed = bool(
+            pw.remove_authorized_client(
+                fingerprint,
+                allow_current_key=request.allow_current_key,
+            )
+        )
+        fresh: List[Dict[str, Any]] = []
+        line_switch = None
+        try:
+            fresh, line_switch = _authorized_clients_payload(pw, request.details)
+        except Exception:
+            # A successful remove followed by a failed re-list is not a
+            # definite failure: the key may already be gone. Never encourage a
+            # blind retry.
+            message = (
+                "Authorized client removal returned success, but the fresh list "
+                "could not be read. Check the gateway before retrying."
+                if removed
+                else "Removal was not confirmed and the fresh list could not be "
+                "read. Check the gateway before retrying."
+            )
+        else:
+            message = (
+                "Authorized client removed."
+                if removed
+                else "The gateway did not confirm removal; re-check the list before retrying."
+            )
+    finally:
+        tempdir.cleanup()
+    return SetupRemoveAuthorizedClientResult(
+        clients=fresh,
+        enable_line_switch_off=line_switch,
+        details=request.details,
+        removed=removed,
+        message=message,
+    )
+
+
+def gateway_network_status(
+    item: SetupGatewayInput,
+    existing: Optional[Dict[str, Any]] = None,
+) -> SetupNetworkStatusResult:
+    """Read the gateway's Wi-Fi/Ethernet/cellular status; never details."""
+    config = _resolved_action_gateway(item, existing)
+    pw, tempdir = _open_gateway_powerwall(config)
+    try:
+        status = pw.network_status(details=False, force=True)
+    finally:
+        tempdir.cleanup()
+    if not isinstance(status, dict):
+        return SetupNetworkStatusResult(
+            available=False,
+            message=(
+                "The gateway did not return network status; this mode may have "
+                "no TEDAPI connection, or the gateway may not support the request."
+            ),
+        )
+    return SetupNetworkStatusResult(available=True, status=status)
 
 
 def load_existing_config() -> Dict[str, Any]:
@@ -831,6 +1039,8 @@ def validate_setup_request(
         "mqtt_controls": (0, 63),
         "islanding_cooldown": (0, None),
         "tedapi_probe_interval": (5, None),
+        "cloud_energy_refresh": (900, None),
+        "cloud_energy_timeout": (1, None),
     }
     for name, (minimum, maximum) in numeric_bounds.items():
         if name not in validated_options:
@@ -890,13 +1100,33 @@ def validate_setup_request(
             )
         )
     modes = {_setup_mode(config) for config in configs}
-    if effective_options.get("cloud_read_fallback") and not (
-        modes & {"cloud", "fleetapi", "hybrid"}
-    ):
+    cloud_capable = any(
+        bool(
+            config.cloud_mode
+            or config.fleetapi
+            or (
+                config.host
+                and config.email
+                and (config.authpath or effective_options.get("pw_authpath"))
+            )
+        )
+        for config in configs
+    )
+    if (
+        effective_options.get("cloud_read_fallback")
+        or effective_options.get("cloud_energy")
+    ) and not cloud_capable:
         issues.append(
             SetupValidationIssue(
-                field="options.cloud",
-                message="Cloud read fallback and cloud energy require a Cloud, FleetAPI, or hybrid gateway.",
+                field=(
+                    "options.cloud_energy"
+                    if effective_options.get("cloud_energy")
+                    else "options.cloud"
+                ),
+                message=(
+                    "Cloud read fallback and cloud energy require a Cloud, "
+                    "FleetAPI, or local gateway with Tesla email and auth path."
+                ),
                 severity="warning",
             )
         )

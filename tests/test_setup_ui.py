@@ -258,6 +258,37 @@ def test_setup_mode_ui_behavior():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_setup_authorized_clients_and_network_status_controls_exist():
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    assert "data-authorized-clients" in html
+    assert "Authorized gateway keys" in html
+    assert "authorized-clients-refresh" in html
+    assert "Show descriptions and public keys" in html
+    assert 'class="btn btn-secondary network-status"' in html
+    assert "authorized-client-remove" in js
+    assert 'api("/v1r/clients' in js
+    assert 'api("/v1r/clients/remove"' in js
+    assert 'api("/network-status"' in js
+    assert "allow_current_key: false" in js
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="Node.js is needed for UI behavior tests"
+)
+def test_setup_authorized_clients_ui_behavior():
+    suite = Path(__file__).with_name("setup_authorized_clients_ui.cjs")
+    result = subprocess.run(
+        [shutil.which("node"), "--test", str(suite)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_setup_v1r_fleetapi_registration_button_exists():
     root = Path(__file__).resolve().parent.parent
     html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")

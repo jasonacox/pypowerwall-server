@@ -220,6 +220,7 @@
                     </div>
                     <div class="button-row">
                         <button type="button" class="btn btn-secondary test-gateway">Test connection</button>
+                        <button type="button" class="btn btn-secondary network-status" hidden>Network status</button>
                         <button type="button" class="btn btn-secondary generate-key" hidden>Generate v1r key</button>
                         <button type="button" class="btn btn-secondary check-auth" hidden>Check auth files</button>
                     </div>
@@ -285,6 +286,22 @@
                                 <button type="button" class="btn btn-secondary v1r-check" hidden>Check verification</button>
                             </div>
                         </section>
+                    </div>
+                    <div class="authorized-clients" data-authorized-clients hidden>
+                        <div class="v1r-registration-head">
+                            <div>
+                                <div class="v1r-registration-title">Authorized gateway keys</div>
+                                <p class="hint">Keys paired with this gateway (Tesla app, vehicles and v1r clients). Listing is read-only. Removal is available over signed v1r only and cannot be undone; the key this server uses is protected.</p>
+                            </div>
+                            <span class="status-pill" data-authorized-clients-phase>Not loaded</span>
+                        </div>
+                        <div class="button-row">
+                            <button type="button" class="btn btn-secondary authorized-clients-refresh">Refresh keys</button>
+                        </div>
+                        <label class="control-remember"><input type="checkbox" class="authorized-clients-details"> Show descriptions and public keys</label>
+                        <div class="authorized-clients-status" aria-live="polite"></div>
+                        <div class="authorized-clients-list"></div>
+                        <div class="notice warning" data-authorized-clients-warning hidden></div>
                     </div>
                     <div class="v1r-registration" data-fleet-registration hidden>
                         <div class="v1r-registration-head">

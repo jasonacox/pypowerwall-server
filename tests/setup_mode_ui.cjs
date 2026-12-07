@@ -78,6 +78,8 @@ function makeCard(mode) {
     const elements = {
         '.generate-key': field(),
         '.check-auth': field(),
+        '.network-status': field(),
+        '[data-authorized-clients]': field(),
         '[data-cloud-auth]': field(),
         '[data-v1r-registration]': field(),
         '[data-fleet-registration]': field(),
@@ -148,5 +150,26 @@ for (const [mode, expected] of Object.entries(authControlVisibility)) {
         updateModeFields(card);
         assert.equal(elements['[data-cloud-auth]'].hidden, !expected.cloud);
         assert.equal(elements['.check-auth'].hidden, !expected.check);
+    });
+}
+
+const tedapiDiagnosticsVisibility = {
+    local: false,
+    basic_lan: false,
+    tedapi: true,
+    tedapi_v1r: true,
+    hybrid_tedapi: true,
+    cloud: false,
+    fleetapi: false,
+    hybrid: true,
+    hybrid_fleetapi: true,
+};
+
+for (const [mode, visible] of Object.entries(tedapiDiagnosticsVisibility)) {
+    test(`${mode} read-only TEDAPI diagnostics visibility`, () => {
+        const { card, elements } = makeCard(mode);
+        updateModeFields(card);
+        assert.equal(elements['.network-status'].hidden, !visible);
+        assert.equal(elements['[data-authorized-clients]'].hidden, !visible);
     });
 }

@@ -30,11 +30,14 @@ from app.core.setup import (
     fleet_setup_complete,
     fleet_setup_site,
     fleet_setup_start,
+    gateway_network_status,
     scan_gateways,
+    v1r_authorized_clients,
     v1r_auth_file,
     v1r_key,
     v1r_register,
     v1r_registration_status,
+    v1r_remove_authorized_client,
 )
 from app.models.setup import (
     SetupAuthFileRequest,
@@ -42,6 +45,7 @@ from app.models.setup import (
     SetupAuthTokensRequest,
     SetupAuthTokensResult,
     SetupAuthRequest,
+    SetupAuthorizedClientsResult,
     SetupCloudAuthCompleteRequest,
     SetupCloudAuthCompleteResult,
     SetupCloudAuthStartRequest,
@@ -66,6 +70,9 @@ from app.models.setup import (
     SetupFleetStartResult,
     SetupGatewayInput,
     SetupKeyRequest,
+    SetupNetworkStatusResult,
+    SetupRemoveAuthorizedClientRequest,
+    SetupRemoveAuthorizedClientResult,
     SetupScanRequest,
     SetupScanResult,
     SetupStatus,
@@ -288,6 +295,58 @@ async def v1r_register_status_endpoint(request: SetupV1rStatusRequest):
         raise HTTPException(
             status_code=502,
             detail=f"v1r key status check failed ({type(exc).__name__})",
+        ) from exc
+
+
+@router.post("/v1r/clients", response_model=SetupAuthorizedClientsResult)
+async def v1r_clients_endpoint(gateway: SetupGatewayInput, details: bool = False):
+    try:
+        return await run_in_threadpool(
+            v1r_authorized_clients,
+            gateway,
+            details,
+            load_existing_config(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"authorized clients check failed ({type(exc).__name__})",
+        ) from exc
+
+
+@router.post("/v1r/clients/remove", response_model=SetupRemoveAuthorizedClientResult)
+async def v1r_clients_remove_endpoint(request: SetupRemoveAuthorizedClientRequest):
+    try:
+        return await run_in_threadpool(
+            v1r_remove_authorized_client,
+            request,
+            load_existing_config(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"authorized client removal failed ({type(exc).__name__})",
+        ) from exc
+
+
+@router.post("/network-status", response_model=SetupNetworkStatusResult)
+async def network_status_endpoint(gateway: SetupGatewayInput):
+    try:
+        return await run_in_threadpool(
+            gateway_network_status,
+            gateway,
+            load_existing_config(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"network status check failed ({type(exc).__name__})",
         ) from exc
 
 

@@ -254,6 +254,39 @@ class SetupV1rResult(BaseModel):
     message: str
 
 
+class SetupAuthorizedClientsResult(BaseModel):
+    """Gateway authorized clients, with optional private metadata."""
+
+    clients: List[Dict[str, Any]] = Field(default_factory=list)
+    enable_line_switch_off: Optional[bool] = None
+    details: bool = False
+
+
+class SetupRemoveAuthorizedClientRequest(SetupGatewayInput):
+    """Remove one gateway authorized client by fingerprint prefix."""
+
+    public_key: str = Field(
+        min_length=8,
+        max_length=64,
+        pattern=r"^[0-9a-fA-F]+$",
+    )
+    allow_current_key: bool = False
+    details: bool = False
+
+
+class SetupRemoveAuthorizedClientResult(SetupAuthorizedClientsResult):
+    removed: bool = False
+    message: str = ""
+
+
+class SetupNetworkStatusResult(BaseModel):
+    """Read-only gateway network status for the setup diagnostic."""
+
+    available: bool = False
+    status: Dict[str, Any] = Field(default_factory=dict)
+    message: str = ""
+
+
 class SetupFleetKeyRequest(BaseModel):
     authpath: Optional[str] = None
 

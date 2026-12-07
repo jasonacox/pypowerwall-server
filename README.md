@@ -246,10 +246,11 @@ configuration is written atomically to `/data/gateways.yaml` (or the path in
 `PW_CONFIG`) with a backup. If the existing file cannot be parsed at startup,
 the wizard asks for confirmation before replacing it and keeps the previous file
 as `.bak`. Restart the container/process to activate it. The
-wizard never executes Powerwall control commands. Cloud/FleetAPI OAuth and v1r
-RSA key registration are guided in the wizard; the physical Powerwall proof,
-Tesla developer app approval, public-key hosting and host network changes remain
-explicit steps. The FleetAPI panel can generate the EC key pair and shows the
+wizard never executes Powerwall control commands. The only gateway write is an
+explicit authorized-key removal over signed v1r, after confirmation.
+Cloud/FleetAPI OAuth and v1r RSA key registration are guided in the wizard; the
+physical Powerwall proof, Tesla developer app approval, public-key hosting and
+host network changes remain explicit steps. The FleetAPI panel can generate the EC key pair and shows the
 public PEM to host. The v1r registration panel reuses an existing
 `.pypowerwall.auth` login, walks through Tesla login, or imports a selected
 `.pypowerwall.auth` file, registers the public key, and shows the verification
@@ -259,6 +260,16 @@ a Refresh Token and optional Access Token from a headless
 public-key URL, registers the partner account, completes the Tesla login and
 selects the energy site, writing `.pypowerwall.fleetapi`. A private-network scan
 can fill the gateway host from a `/24` (or smaller) CIDR.
+
+The v1r panel also lists the gateway's authorized keys (read-only) and can
+remove one stale key over signed v1r after confirmation. The key the server is
+using is protected and the wizard does not offer self-removal. Descriptions,
+identifiers and public keys are only shown when
+**Show descriptions and public keys** is enabled. The gateway card can also
+read the gateway's Wi-Fi/Ethernet/cellular status without requesting MAC, IP
+or SSID details. The Cloud Energy settings (`PW_CLOUD_ENERGY`,
+`PW_CLOUD_ENERGY_REFRESH`, `PW_CLOUD_ENERGY_TIMEOUT`) appear under **Cloud and
+failover** and are validated before saving.
 
 ### Docker volumes for auth files and keys
 
