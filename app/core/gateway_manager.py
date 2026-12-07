@@ -313,6 +313,8 @@ class GatewayManager:
         self._cloud_control_task: Optional[asyncio.Task] = None
         # Retries a failed Tesla site lookup until the binding is decided.
         self._cloud_site_bind_task: Optional[asyncio.Task] = None
+        # Set by shutdown() so a task it is cancelling starts no new task.
+        self._shutting_down = False
 
         # Exponential backoff tracking per gateway
         self._consecutive_failures: Dict[str, int] = {}  # Track failure count
@@ -577,6 +579,7 @@ class GatewayManager:
             gateway_configs: List of gateway configurations
             poll_interval: Polling frequency in seconds (from PW_CACHE_EXPIRE, default: 5)
         """
+        self._shutting_down = False
         self._poll_interval = poll_interval
 
         from app.config import settings
@@ -906,7 +909,7 @@ class GatewayManager:
                     unambiguous = await self._cloud_site_unambiguous()
                     if unambiguous:
                         self._cloud_control_gateway_id = config.id
-                    elif unambiguous is None:
+                    elif unambiguous is None and not self._shutting_down:
                         self._cloud_site_bind_task = asyncio.create_task(
                             self._retry_cloud_site_binding(config.id),
                             name="cloud-site-bind",
@@ -1058,6 +1061,7 @@ class GatewayManager:
 
     async def shutdown(self):
         """Shutdown gateway manager and cleanup resources."""
+        self._shutting_down = True
         # Stop polling first so no new MQTT publishes are scheduled,
         # then cancel any in-flight publish tasks.
         named_tasks = [(t, f"poll-{gid}") for gid, t in self._poll_tasks.items()]

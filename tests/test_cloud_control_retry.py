@@ -289,3 +289,42 @@ class TestCloudSiteBindingRetry:
 
         assert task.cancelled()
         assert gm._cloud_control_gateway_id is None
+
+    async def test_lookup_finishing_during_shutdown_starts_no_retry(self, monkeypatch):
+        """A lookup that fails while shutdown is cancelling the init task
+        must not leave a retry running. The lookup ignores cancellation, as
+        a getsites() call already running in the executor does."""
+        gm = _site_gm(monkeypatch, _SiteClient(None))
+        started = asyncio.Event()
+
+        async def lookup():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                pass
+            return None  # lookup failed
+
+        monkeypatch.setattr(gm, "_cloud_site_unambiguous", lookup)
+        gm._cloud_control_task = asyncio.create_task(
+            gm._init_cloud_control([_config()])
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+
+        assert gm._cloud_control_task.done()
+        task = gm._cloud_site_bind_task
+        assert task is None or task.done()
+
+    async def test_initialize_after_shutdown_retries_again(self, monkeypatch):
+        """A manager initialized again after shutdown retries failed lookups."""
+        gm = _site_gm(monkeypatch, _SiteClient(None))
+        await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+        await gm.initialize([])
+        try:
+            await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+            assert gm._cloud_site_bind_task is not None
+        finally:
+            await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+        assert gm._cloud_site_bind_task.cancelled()
