@@ -170,8 +170,9 @@ gateway can use the shared cloud connection; a second local gateway with
 `PW_EMAIL` reports that the connection is bound to another gateway. The Cloud
 history path requires the public `get_calendar_history()` with the per-call
 `timeout` argument from pypowerwall 0.27.0 or newer. A response with no usable
-finite counters, or with only
-zeros, is rejected; a broken component value is ignored or replaced by its
+finite counters, with only
+zeros, or with a malformed bucket is rejected; a broken component value is
+ignored or replaced by its
 complete total alias. A failed refresh keeps the last successful totals, and
 no persisted or successful snapshot means the local values remain unchanged.
 
@@ -192,8 +193,9 @@ counters move in hourly steps. After the persisted baseline, further drops are
 prevented. To accept a deliberate counter reset or site replacement, stop the
 server, delete `cloud_energy.json`, and start it again. The file is versioned
 and contains a `gateways` map; each gateway has `totals_wh` and `updated` as an
-epoch-seconds timestamp. A newer state version is left untouched rather than
-being overwritten.
+epoch-seconds timestamp. A newer state version, or a file that can't be read,
+is left untouched rather than overwritten, and the save failure is reported in
+`last_error`; a corrupt file is replaced.
 
 A meter section is overlaid only when all of its known lifetime counters are
 present. A fully overlaid section gets `cloud_energy_active=true`; a partial

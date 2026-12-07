@@ -196,6 +196,26 @@ def test_save_replaces_corrupt_existing_file(tmp_path):
     assert load_cloud_energy_state(str(path)) == _states()
 
 
+def test_save_leaves_unreadable_existing_file_untouched(tmp_path, monkeypatch):
+    import app.core.cloud_energy_state as state_module
+
+    path = tmp_path / "cloud_energy.json"
+    original = json.dumps({"version": 2, "gateways": {}})
+    path.write_text(original, encoding="utf-8")
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(state_module, "open", unreadable, raising=False)
+
+    with pytest.raises(PermissionError):
+        save_cloud_energy_state(_states(), path=str(path))
+
+    monkeypatch.undo()
+    assert path.read_text(encoding="utf-8") == original
+    assert [p.name for p in tmp_path.iterdir()] == ["cloud_energy.json"]
+
+
 def test_save_ignores_invalid_entries_in_existing_file(tmp_path):
     path = tmp_path / "cloud_energy.json"
     path.write_text(

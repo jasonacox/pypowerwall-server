@@ -161,9 +161,11 @@ def save_cloud_energy_state(
                 document = json.load(file)
         except FileNotFoundError:
             document = None
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
+            # Corrupt JSON: startup ignores it too, so replace it. Other read
+            # errors propagate, leaving a file we can't read untouched.
             logger.warning(
-                "Cloud energy state %s could not be read before saving: %s",
+                "Cloud energy state %s is corrupt; replacing it: %s",
                 path,
                 exc,
             )

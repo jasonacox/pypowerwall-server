@@ -286,7 +286,21 @@ def test_summarize_ignores_booleans_and_uses_total_fallback():
 def test_summarize_rejects_no_usable_counters():
     with pytest.raises(CloudEnergyError, match="no usable finite"):
         summarize_cloud_energy(
-            {"time_series": [{"grid_energy_imported": float("nan")}, "not a row"]}
+            {"time_series": [{"grid_energy_imported": float("nan")}]}
+        )
+
+
+@pytest.mark.parametrize("bad_row", [None, "not a row", 5])
+def test_summarize_rejects_malformed_bucket(bad_row):
+    # One unusable bucket would leave every counter short; keep the old values.
+    with pytest.raises(CloudEnergyError, match="malformed bucket"):
+        summarize_cloud_energy(
+            {
+                "time_series": [
+                    {"grid_energy_imported": 100, "solar_energy_exported": 20},
+                    bad_row,
+                ]
+            }
         )
 
 

@@ -126,8 +126,12 @@ def summarize_cloud_energy(payload: Any) -> Dict[str, float]:
     present = set()
     invalid = set()
     for row in series:
+        # A malformed bucket would leave every counter short by its energy,
+        # so reject the refresh rather than publish an incomplete baseline.
         if not isinstance(row, dict):
-            continue
+            raise CloudEnergyError(
+                "Tesla Cloud energy response has a malformed bucket"
+            )
         # Lifetime buckets normally expose component fields; total_* are
         # sparse Tesla aliases. Prefer components and never sum both.
         grid_import, bad = _first_finite(row, ("grid_energy_imported",))
