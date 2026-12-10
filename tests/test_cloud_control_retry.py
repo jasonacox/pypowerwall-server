@@ -261,6 +261,7 @@ class TestCloudSiteBindingRetry:
 
         assert gm._cloud_site_bind_task is None
         assert gm._cloud_control_gateway_id is None
+        assert gm._cloud_site_pending_gateway_id is None
         assert client.calls == 1
         assert "the Tesla account has 2 sites" in caplog.text
 
@@ -366,5 +367,36 @@ class TestCloudSiteBindingRetry:
             await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
             assert gm._cloud_site_bind_task is first
             assert not first.done()
+        finally:
+            await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+
+    async def test_initialize_after_shutdown_during_first_lookup_binds(
+        self, monkeypatch
+    ):
+        """Shutdown keeps the connection, so a first site lookup it cancels
+        resumes when the same manager is initialized again."""
+        gm = _site_gm(monkeypatch, _SiteClient([{"id": 1}]))
+        started = asyncio.Event()
+
+        async def hanging_lookup():
+            started.set()
+            await asyncio.Event().wait()  # cancelled by shutdown
+
+        monkeypatch.setattr(gm, "_cloud_site_unambiguous", hanging_lookup)
+        gm._cloud_control_task = asyncio.create_task(
+            gm._init_cloud_control([_config()])
+        )
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+        await asyncio.wait_for(gm.shutdown(), timeout=5.0)
+        assert gm._cloud_control_task.cancelled()
+
+        monkeypatch.delattr(gm, "_cloud_site_unambiguous")  # real lookup
+        monkeypatch.setattr(gm, "_CLOUD_CONTROL_RETRY_INITIAL", 0)
+        await gm.initialize([])
+        try:
+            await asyncio.wait_for(gm._init_cloud_control([_config()]), timeout=2.0)
+            assert gm._cloud_site_bind_task is not None
+            await asyncio.wait_for(gm._cloud_site_bind_task, timeout=2.0)
+            assert gm._cloud_control_gateway_id == "gw1"
         finally:
             await asyncio.wait_for(gm.shutdown(), timeout=5.0)

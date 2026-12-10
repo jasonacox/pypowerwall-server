@@ -313,8 +313,8 @@ class GatewayManager:
         self._cloud_control_task: Optional[asyncio.Task] = None
         # Retries a failed Tesla site lookup until the binding is decided.
         self._cloud_site_bind_task: Optional[asyncio.Task] = None
-        # Gateway whose binding waits on that retry. Kept across shutdown,
-        # like the connection, so initializing again resumes the retry.
+        # Gateway whose site lookup is undecided (first lookup or retry). Kept
+        # across shutdown, like the connection, so initializing again resumes it.
         self._cloud_site_pending_gateway_id: Optional[str] = None
         # Set by shutdown() so a task it is cancelling starts no new task.
         self._shutting_down = False
@@ -912,11 +912,16 @@ class GatewayManager:
                             f"(mode={getattr(pw, 'mode', 'unknown')})"
                         )
                     self._cloud_control = pw
+                    # Set until the lookup decides, so a lookup that shutdown
+                    # cancels resumes when the manager is initialized again.
+                    self._cloud_site_pending_gateway_id = config.id
                     unambiguous = await self._cloud_site_unambiguous()
-                    if unambiguous:
-                        self._cloud_control_gateway_id = config.id
-                    elif unambiguous is None:
+                    if unambiguous is None:
                         self._start_cloud_site_retry(config.id)
+                    else:
+                        self._cloud_site_pending_gateway_id = None
+                        if unambiguous:
+                            self._cloud_control_gateway_id = config.id
                     logger.info(
                         "Cloud connection established (control/read bindings available)"
                     )
@@ -935,12 +940,11 @@ class GatewayManager:
             )
 
     def _start_cloud_site_retry(self, gateway_id: str) -> None:
-        """Record gateway_id as waiting on the site lookup and retry it.
+        """Start the site-lookup retry for gateway_id.
 
-        Starts no task once shutdown has begun or while a retry is running;
-        the recorded gateway lets the next initialization resume it.
+        Starts nothing once shutdown has begun or while a retry is running;
+        the pending gateway lets the next initialization resume it.
         """
-        self._cloud_site_pending_gateway_id = gateway_id
         task = self._cloud_site_bind_task
         if self._shutting_down or (task is not None and not task.done()):
             return
