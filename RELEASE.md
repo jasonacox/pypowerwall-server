@@ -37,6 +37,12 @@
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
 **Changed:**
+- **pypowerwall upgraded to 0.28.1** (from 0.28.0; `requirements.txt` pin and
+  `pyproject.toml` minimum). A v1r gateway whose `PW_WIFI_HOST` doesn't answer
+  now comes up as soon as the wired LAN connects. Before, the library's Wi-Fi
+  path check held up the connection past the server's connect timeout, so the
+  gateway was marked failed on every retry (#221, jasonacox/pypowerwall#489).
+  Thanks @ChrisJ60 for the report and logs.
 - **CI actions on Node.js 24** - `checkout`, `setup-python` and `upload-artifact`
   move to v7 and `github-script` to v9, so workflow runs no longer warn that
   Node.js 20 actions are being forced onto Node.js 24. No workflow behavior
