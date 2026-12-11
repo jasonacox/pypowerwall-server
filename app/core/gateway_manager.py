@@ -311,6 +311,13 @@ class GatewayManager:
 
         # Background cloud-control connection task (created in initialize()).
         self._cloud_control_task: Optional[asyncio.Task] = None
+        # Retries a failed Tesla site lookup until the binding is decided.
+        self._cloud_site_bind_task: Optional[asyncio.Task] = None
+        # Gateway whose site lookup is undecided (first lookup or retry). Kept
+        # across shutdown, like the connection, so initializing again resumes it.
+        self._cloud_site_pending_gateway_id: Optional[str] = None
+        # Set by shutdown() so a task it is cancelling starts no new task.
+        self._shutting_down = False
 
         # Exponential backoff tracking per gateway
         self._consecutive_failures: Dict[str, int] = {}  # Track failure count
@@ -575,6 +582,7 @@ class GatewayManager:
             gateway_configs: List of gateway configurations
             poll_interval: Polling frequency in seconds (from PW_CACHE_EXPIRE, default: 5)
         """
+        self._shutting_down = False
         self._poll_interval = poll_interval
 
         from app.config import settings
@@ -856,10 +864,13 @@ class GatewayManager:
         cloud that is unreachable at boot (or during a first-setup token
         exchange) must not leave control permanently unavailable. Stops
         once a connection is established; the task is cancelled at
-        shutdown.
+        shutdown. When the connection survived a shutdown with its site
+        lookup still undecided, resumes that lookup's retry instead.
         """
         from app.config import settings
 
+        if self._cloud_site_pending_gateway_id:  # set only once connected
+            self._start_cloud_site_retry(self._cloud_site_pending_gateway_id)
         retry_interval = self._CLOUD_CONTROL_RETRY_INITIAL
         while self._cloud_control is None:
             for config in hybrid_configs:
@@ -901,8 +912,16 @@ class GatewayManager:
                             f"(mode={getattr(pw, 'mode', 'unknown')})"
                         )
                     self._cloud_control = pw
-                    if await self._cloud_site_unambiguous():
-                        self._cloud_control_gateway_id = config.id
+                    # Set until the lookup decides, so a lookup that shutdown
+                    # cancels resumes when the manager is initialized again.
+                    self._cloud_site_pending_gateway_id = config.id
+                    unambiguous = await self._cloud_site_unambiguous()
+                    if unambiguous is None:
+                        self._start_cloud_site_retry(config.id)
+                    else:
+                        self._cloud_site_pending_gateway_id = None
+                        if unambiguous:
+                            self._cloud_control_gateway_id = config.id
                     logger.info(
                         "Cloud connection established (control/read bindings available)"
                     )
@@ -920,7 +939,45 @@ class GatewayManager:
                 retry_interval * 2, self._CLOUD_CONTROL_RETRY_MAX
             )
 
-    async def _cloud_site_unambiguous(self) -> bool:
+    def _start_cloud_site_retry(self, gateway_id: str) -> None:
+        """Start the site-lookup retry for gateway_id.
+
+        Starts nothing once shutdown has begun or while a retry is running;
+        the pending gateway lets the next initialization resume it.
+        """
+        task = self._cloud_site_bind_task
+        if self._shutting_down or (task is not None and not task.done()):
+            return
+        self._cloud_site_bind_task = asyncio.create_task(
+            self._retry_cloud_site_binding(gateway_id), name="cloud-site-bind"
+        )
+
+    async def _retry_cloud_site_binding(self, gateway_id: str) -> None:
+        """Retry a failed Tesla site lookup until the binding is decided.
+
+        Backs off from _CLOUD_CONTROL_RETRY_INITIAL up to
+        _CLOUD_CONTROL_RETRY_MAX. Binds the shared cloud connection to
+        gateway_id once the site is certain and stops without binding when
+        the account has more than one site. Cancelled at shutdown.
+        """
+        retry_interval = self._CLOUD_CONTROL_RETRY_INITIAL
+        while True:
+            await asyncio.sleep(retry_interval)
+            unambiguous = await self._cloud_site_unambiguous()
+            if unambiguous is None:
+                retry_interval = min(retry_interval * 2, self._CLOUD_CONTROL_RETRY_MAX)
+                continue
+            self._cloud_site_pending_gateway_id = None
+            if unambiguous:
+                self._cloud_control_gateway_id = gateway_id
+                logger.info(
+                    "Hybrid cloud connection bound to gateway %s after the "
+                    "Tesla site lookup succeeded",
+                    gateway_id,
+                )
+            return
+
+    async def _cloud_site_unambiguous(self) -> Optional[bool]:
         """True when the shared cloud connection's Tesla site is certain.
 
         That is when PW_SITEID is set, a site was chosen with pypowerwall
@@ -933,6 +990,10 @@ class GatewayManager:
 
         The binding is needed by MQTT controls, the opt-in cloud read fallback
         and the cloud energy overlay. When none can use it, skip the check.
+
+        Returns:
+            True when the site is certain, False when it is ambiguous or no
+            feature needs it, and None when the site lookup failed (retry).
         """
         from app.config import settings
 
@@ -951,13 +1012,25 @@ class GatewayManager:
         getsites = getattr(client, "getsites", None)
         sites = None
         if getsites is not None:
+            error = "no site list"  # pypowerwall's getsites() returns None on error
             try:
                 loop = asyncio.get_running_loop()
                 sites = await asyncio.wait_for(
                     loop.run_in_executor(self._executor, getsites), timeout=15.0
                 )
-            except Exception:
-                pass
+            except asyncio.TimeoutError:
+                error = "timed out"
+            except Exception as e:
+                error = repr(e)
+            if not isinstance(sites, list):
+                logger.warning(
+                    "Hybrid cloud connection: the Tesla site lookup failed "
+                    "(%s), so MQTT controls, the cloud read fallback and the "
+                    "cloud energy overlay won't use it until a retry succeeds. "
+                    "Setting PW_SITEID skips the lookup.",
+                    error,
+                )
+                return None
         if isinstance(sites, list) and len(sites) == 1:
             return True
         logger.warning(
@@ -1010,6 +1083,7 @@ class GatewayManager:
 
     async def shutdown(self):
         """Shutdown gateway manager and cleanup resources."""
+        self._shutting_down = True
         # Stop polling first so no new MQTT publishes are scheduled,
         # then cancel any in-flight publish tasks.
         named_tasks = [(t, f"poll-{gid}") for gid, t in self._poll_tasks.items()]
@@ -1024,6 +1098,8 @@ class GatewayManager:
         )
         if self._cloud_control_task:
             named_tasks.append((self._cloud_control_task, "cloud-control-init"))
+        if self._cloud_site_bind_task:
+            named_tasks.append((self._cloud_site_bind_task, "cloud-site-bind"))
         named_tasks.extend(
             (t, f"mqtt-{gid}") for gid, t in self._mqtt_tasks.items()
         )
