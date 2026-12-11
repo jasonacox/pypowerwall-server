@@ -36,6 +36,12 @@
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
 
+**Changed:**
+- **CI actions on Node.js 24** - `checkout`, `setup-python` and `upload-artifact`
+  move to v7 and `github-script` to v9, so workflow runs no longer warn that
+  Node.js 20 actions are being forced onto Node.js 24. No workflow behavior
+  changes.
+
 **Fixed:**
 - **Cloud site binding recovers from a failed site lookup** - when the hybrid
   cloud connection starts and the Tesla site lookup fails (error or timeout),
