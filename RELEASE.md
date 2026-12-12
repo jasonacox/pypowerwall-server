@@ -61,6 +61,28 @@
 - `pyyaml` is included in the runtime requirements so `PW_CONFIG` works in the
   Docker image.
 
+**Changed:**
+- **pypowerwall upgraded to 0.28.1** (from 0.28.0; `requirements.txt` pin and
+  `pyproject.toml` minimum). A v1r gateway whose `PW_WIFI_HOST` doesn't answer
+  now comes up as soon as the wired LAN connects. Before, the library's Wi-Fi
+  path check held up the connection past the server's connect timeout, so the
+  gateway was marked failed on every retry (#221, jasonacox/pypowerwall#489).
+  Thanks @ChrisJ60 for the report and logs.
+- **CI actions on Node.js 24** - `checkout`, `setup-python` and `upload-artifact`
+  move to v7 and `github-script` to v9, so workflow runs no longer warn that
+  Node.js 20 actions are being forced onto Node.js 24. No workflow behavior
+  changes.
+
+**Fixed:**
+- **Cloud site binding recovers from a failed site lookup** - when the hybrid
+  cloud connection starts and the Tesla site lookup fails (error or timeout),
+  the server now retries it in the background, backing off from 60 seconds to
+  5 minutes, and binds the connection once the lookup succeeds. Before, the
+  connection stayed unbound until a restart, so MQTT controls, the cloud read
+  fallback and the cloud energy overlay couldn't use it, even on a single-site
+  account. An account with more than one site still needs `PW_SITEID` and is
+  not retried. Setups whose binding already works are unchanged.
+
 ### [0.17.0] - 2026-12-06
 
 MQTT global availability that heals itself, battery SoC with two decimals, and
