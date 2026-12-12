@@ -35,6 +35,31 @@
   Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer.
+- Graphical setup wizard at `/setup` with server-side diagnostics, atomic
+  configuration persistence, setup-token authentication and support for all
+  gateway connection modes.
+- Optional `settings` block in `PW_CONFIG` for persistent MQTT/Home Assistant,
+  time-series, cloud/fallback, HTTPS, rate-limit, control and expert settings.
+- A lowest-priority `/data/gateways.yaml` default configuration path for
+  wizard-managed installations.
+- Environment configuration migration in the setup wizard: masked preview and
+  an explicit, backed-up write of an existing `PW_GATEWAYS`/legacy `PW_*`
+  configuration to the managed YAML file, with a revision check and a reminder
+  to remove the environment values before restarting.
+- Hybrid FleetAPI gateways in the setup wizard: local reads with FleetAPI
+  control, plus Cloud/FleetAPI/v1r auth panels on hybrid gateway cards.
+- Cloud Energy settings in the setup wizard, with labels, descriptions,
+  minimum values and cloud-auth prerequisite warnings.
+- Read-only gateway network status (Wi-Fi, Ethernet, cellular and signal
+  strength) in the setup diagnostics; MAC, IPv4 and SSID are not requested.
+- Authorized-key management in the setup wizard: list the gateway keys and
+  remove a stale one over signed v1r, with the current server key protected by
+  default.
+- Decommissioning from the setup wizard: save an empty gateway list (status
+  `unconfigured` after restart) or delete the default configuration file with
+  a `.bak` backup. Gateway renames keep the stored secrets.
+- `pyyaml` is included in the runtime requirements so `PW_CONFIG` works in the
+  Docker image.
 
 **Changed:**
 - **pypowerwall upgraded to 0.28.1** (from 0.28.0; `requirements.txt` pin and
