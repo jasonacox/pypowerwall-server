@@ -23,6 +23,13 @@
         envTarget: null,
     };
 
+    function motionBehavior() {
+        return window.matchMedia &&
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            ? "auto"
+            : "smooth";
+    }
+
     function escapeHtml(value) {
         return String(value == null ? "" : value)
             .replace(/&/g, "&amp;")
@@ -865,7 +872,7 @@
             state.dependencyTimer = null;
         }
         renderReadOnlyWarning();
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        window.scrollTo({ top: 0, behavior: motionBehavior() });
     }
 
     function openStep(step) {
@@ -882,14 +889,14 @@
                     if (panel && !panel.hidden) {
                         panel.scrollIntoView({
                             block: "center",
-                            behavior: "smooth",
+                            behavior: motionBehavior(),
                         });
                     } else {
                         const warnings = $("status-warnings");
                         if (warnings) {
                             warnings.scrollIntoView({
                                 block: "center",
-                                behavior: "smooth",
+                                behavior: motionBehavior(),
                             });
                         }
                     }
@@ -2869,7 +2876,7 @@
         if (state.step !== 3) setStep(3);
         const group = input.closest(".settings-group");
         if (group) group.open = true;
-        input.scrollIntoView({ block: "center", behavior: "smooth" });
+        input.scrollIntoView({ block: "center", behavior: motionBehavior() });
         input.focus({ preventScroll: true });
     }
 
@@ -2892,7 +2899,7 @@
             if (!card) {
                 const add = $("add-gateway");
                 if (!add) return;
-                add.scrollIntoView({ block: "center", behavior: "smooth" });
+                add.scrollIntoView({ block: "center", behavior: motionBehavior() });
                 add.focus({ preventScroll: true });
                 return;
             }
@@ -2907,7 +2914,7 @@
                 input = card.querySelector('[data-field="mode"]');
             }
             const target = input || card;
-            target.scrollIntoView({ block: "center", behavior: "smooth" });
+            target.scrollIntoView({ block: "center", behavior: motionBehavior() });
             if (input) input.focus({ preventScroll: true });
         }, 100);
     }
@@ -3271,7 +3278,7 @@
         setStep(1);
         const migration = $("migration-section");
         if (migration && !migration.hidden) {
-            migration.scrollIntoView({ block: "center", behavior: "smooth" });
+            migration.scrollIntoView({ block: "center", behavior: motionBehavior() });
         }
     }
 
@@ -3426,7 +3433,7 @@
                 });
                 $("save-config").disabled = true;
                 state.validated = false;
-                summary.scrollIntoView({ block: "center", behavior: "smooth" });
+                summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
             }
         } catch (err) {
             summary.className = "notice error";
@@ -3442,7 +3449,7 @@
                 });
             $("save-config").disabled = true;
             state.validated = false;
-            summary.scrollIntoView({ block: "center", behavior: "smooth" });
+            summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
         }
     }
 
@@ -3501,7 +3508,7 @@
                 saveButton.textContent = "Save configuration";
                 $("save-status").textContent = "Not saved";
                 $("save-status").className = "status-pill";
-                summary.scrollIntoView({ block: "center", behavior: "smooth" });
+                summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
                 return;
             }
             if (state.status) {
@@ -3550,7 +3557,7 @@
                     "Validate and save again.";
                 $("save-status").textContent = "Not saved";
                 $("save-status").className = "status-pill";
-                summary.scrollIntoView({ block: "center", behavior: "smooth" });
+                summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
                 resultBox.className = "notice warning";
                 resultBox.textContent = summary.textContent;
                 return;
@@ -3589,7 +3596,7 @@
             saveButton.textContent = "Save configuration";
             $("save-status").textContent = "Not saved";
             $("save-status").className = "status-pill";
-            summary.scrollIntoView({ block: "center", behavior: "smooth" });
+            summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
         }
     }
 
@@ -3821,7 +3828,7 @@
                     markDirty();
                 }
                 if (card) {
-                    card.scrollIntoView({ block: "center", behavior: "smooth" });
+                    card.scrollIntoView({ block: "center", behavior: motionBehavior() });
                 }
                 status.textContent = "Host set to " + gateway.ip + ". Select a mode and test the connection.";
             });

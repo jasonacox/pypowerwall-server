@@ -957,7 +957,9 @@ def test_setup_stepper_steps_are_clickable():
     assert "The configuration was not saved." in js
     assert 'saveButton.textContent = "Saving' in js
     assert "summary.textContent = err.message;" in js
-    assert 'summary.scrollIntoView({ block: "center", behavior: "smooth" });' in js
+    assert (
+        'summary.scrollIntoView({ block: "center", behavior: motionBehavior() });' in js
+    )
     assert "resultBox.textContent = err.message;" not in js
     assert "function readOnlySaveNote(" in js
     assert "The running configuration is read-only, so saving is disabled." in js
@@ -967,6 +969,15 @@ def test_setup_stepper_steps_are_clickable():
     assert ".stepper-step:focus-visible" in css
     assert "#continue-to-gateways" in css
     assert "margin-left: auto;" in css
+
+
+def test_setup_scrolls_respect_reduced_motion():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    assert "function motionBehavior()" in js
+    assert 'window.matchMedia("(prefers-reduced-motion: reduce)")' in js
+    assert 'behavior: "smooth"' not in js
+    assert js.count("behavior: motionBehavior()") >= 13
 
 
 def test_setup_navigation_preserves_forms_and_saved_state():
