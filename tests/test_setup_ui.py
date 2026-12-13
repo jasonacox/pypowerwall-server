@@ -115,6 +115,9 @@ def test_setup_layout_uses_focused_cards_and_grouped_actions():
     assert 'classList.add("has-status")' in js
     assert "max-width: 820px;" in block('[data-step-panel="5"] > .setup-card {')
     assert "margin: 0 auto;" in block('[data-step-panel="5"] > .setup-card {')
+    assert "justify-content: space-between;" in block(
+        '[data-step-panel="5"] > .setup-card > .button-row {'
+    )
     assert "margin-left: auto;" in block(".review-actions #validate-config {")
     assert (
         ".dependency-requirements {\n        display: grid;\n"
@@ -200,7 +203,7 @@ def test_setup_polish_matches_console_cross_links_footer_and_actions():
         re.S,
     )
     assert re.search(
-        r"@media \(max-width: 750px\) \{.*?\.stepper div \{\s*display: none;",
+        r"@media \(max-width: 750px\) \{.*?\.stepper-step-text \{\s*display: none;",
         css,
         re.S,
     )
@@ -712,7 +715,8 @@ def test_setup_env_import_activation_controls_exist():
     assert "Write to YAML" in html
     assert "env-import-help" in html
     assert "Nothing has been written yet" in js
-    assert "environment configuration to ${result.target_path}" in js
+    assert "environment configuration to ${target}" in js
+    assert "(state.status && state.status.write_yaml_path) ||" in js
     assert "window.confirm(" in js
     assert "control secrets" in js
     assert "async function activateEnv" in js
@@ -810,6 +814,23 @@ def test_setup_migration_hints_keep_consistent_spacing():
     assert 'status.className = "hint migration-status";' in js
     assert '"hint migration-status error"' in js
     assert '"hint migration-status "' in js
+    assert "(state.status && state.status.write_yaml_path) ||" in js
+    assert '? "warning" : "success"' in js
+
+
+def test_setup_async_errors_use_consistent_error_styles():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    assert (
+        'status.className = "hint";\n'
+        '        status.textContent = "Scanning the private network…";'
+    ) in js
+    assert (
+        'status.className = "hint error";\n'
+        "            status.textContent = err.message;"
+    ) in js
+    assert 'box.hidden = true;\n            box.textContent = "";' in js
+    assert 'status.className = "hint migration-status error";' in js
 
 
 def test_setup_headless_token_paste_controls_exist():
@@ -918,13 +939,17 @@ def test_setup_stepper_steps_are_clickable():
     css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
     for step in range(1, 6):
         assert f'data-step="{step}"' in html
-    assert html.count('role="button" tabindex="0"') == 5
-    assert 'aria-label="Step 1: Access"' in html
+    assert html.count('class="stepper-step"') == 5
+    assert 'role="button"' not in html
+    assert 'aria-label="Step 1: Access"' not in html
+    assert 'aria-current="step"' in html
+    assert 'class="stepper-step-number"' in html
+    assert 'class="stepper-step-text"' in html
     assert 'id="stepper"' in html
     assert "function openStep(" in js
     assert "openStep(Number(item.dataset.step))" in js
     assert 'document.querySelectorAll("#stepper li")' in js
-    assert 'event.key === "Enter"' in js
+    assert 'event.key === "Enter"' not in js
     assert "Connect with the setup token first." in js
     assert "Save the configuration first." in js
     assert "const saved = result.saved === true;" in js
@@ -936,8 +961,10 @@ def test_setup_stepper_steps_are_clickable():
     assert "resultBox.textContent = err.message;" not in js
     assert "function readOnlySaveNote(" in js
     assert "The running configuration is read-only, so saving is disabled." in js
-    assert 'item.setAttribute("aria-current", "step")' in js
-    assert ".stepper li:focus-visible" in css
+    assert 'button.setAttribute("aria-current", "step")' in js
+    assert 'button.removeAttribute("aria-current")' in js
+    assert ".stepper li:has(.stepper-step:focus-visible)" in css
+    assert ".stepper-step:focus-visible" in css
     assert "#continue-to-gateways" in css
     assert "margin-left: auto;" in css
 

@@ -673,6 +673,52 @@ def test_setup_api_error_contracts(
         assert "unexpected backend failure" not in response.text
 
 
+_PERMISSION_CASES = [
+    (
+        "post",
+        "/api/setup/configure",
+        "apply_setup_request",
+        {"gateways": []},
+        "configuration could not be saved (PermissionError)",
+    ),
+    (
+        "post",
+        "/api/setup/write-yaml",
+        "write_setup_yaml",
+        {"gateways": []},
+        "configuration could not be written (PermissionError)",
+    ),
+    (
+        "post",
+        "/api/setup/delete-config",
+        "delete_setup_config",
+        {},
+        "configuration file could not be deleted (PermissionError)",
+    ),
+    (
+        "post",
+        "/api/setup/import-env",
+        "env_import_activate",
+        {},
+        "environment configuration could not be written (PermissionError)",
+    ),
+]
+
+
+@pytest.mark.parametrize("method,path,service,body,expected", _PERMISSION_CASES)
+def test_setup_api_permission_errors_are_readable(
+    client, setup_api_headers, monkeypatch, method, path, service, body, expected
+):
+    def fail_permission(*args, **kwargs):
+        raise PermissionError("denied by filesystem")
+
+    monkeypatch.setattr(setup_api, service, fail_permission)
+    response = client.request(method, path, json=body, headers=setup_api_headers)
+    assert response.status_code == 500, response.text
+    assert expected in response.text
+    assert "denied by filesystem" not in response.text
+
+
 def test_setup_api_test_connection_matches_existing_gateway(
     client, setup_api_headers, monkeypatch
 ):

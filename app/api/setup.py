@@ -246,6 +246,14 @@ async def import_env_activate_endpoint(request: SetupEnvImportRequest):
         return env_import_activate(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "environment configuration could not be written "
+                f"({type(exc).__name__})"
+            ),
+        ) from exc
 
 
 @router.post("/v1r/key")
@@ -436,6 +444,11 @@ async def configure(request: SetupConfigureRequest) -> SetupConfigureResult:
         return apply_setup_request(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"configuration could not be saved ({type(exc).__name__})",
+        ) from exc
 
 
 @router.post("/write-yaml", response_model=SetupConfigureResult)
@@ -444,6 +457,11 @@ async def write_yaml(request: SetupConfigureRequest) -> SetupConfigureResult:
         return write_setup_yaml(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"configuration could not be written ({type(exc).__name__})",
+        ) from exc
 
 
 @router.post("/delete-config", response_model=SetupDeleteConfigResult)
@@ -452,3 +470,10 @@ async def delete_config_endpoint(request: SetupDeleteConfigRequest):
         return delete_setup_config(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "configuration file could not be deleted " f"({type(exc).__name__})"
+            ),
+        ) from exc

@@ -159,15 +159,12 @@ h3 {
 
 .stepper li {
     display: flex;
-    gap: 10px;
-    align-items: center;
     min-width: 0;
-    padding: 10px;
+    padding: 0;
     border: 1px solid var(--border-color);
     border-radius: 12px;
     background: var(--bg-card);
     color: var(--text-muted);
-    cursor: pointer;
     transition: all 0.3s ease;
 }
 
@@ -175,12 +172,35 @@ h3 {
     border-color: rgba(88, 166, 255, 0.4);
 }
 
-.stepper li:focus-visible {
+.stepper li:has(.stepper-step:focus-visible) {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
 }
 
-.stepper li > span {
+.stepper-step {
+    display: flex;
+    flex: 1 1 auto;
+    gap: 10px;
+    align-items: center;
+    min-width: 0;
+    width: 100%;
+    padding: 10px;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+}
+
+.stepper-step:focus-visible {
+    outline: none;
+}
+
+.stepper-step-number {
     display: grid;
     place-items: center;
     width: 28px;
@@ -190,6 +210,11 @@ h3 {
     border-radius: 50%;
     font-size: 0.8rem;
     font-weight: 700;
+}
+
+.stepper-step-text {
+    display: block;
+    min-width: 0;
 }
 
 .stepper strong,
@@ -218,12 +243,12 @@ h3 {
     border-color: rgba(63, 185, 80, 0.45);
 }
 
-.stepper li.active > span {
+.stepper li.active .stepper-step-number {
     background: var(--accent-blue);
     color: #07111f;
 }
 
-.stepper li.done > span {
+.stepper li.done .stepper-step-number {
     border-color: var(--accent-green);
     color: var(--accent-green);
 }
@@ -830,6 +855,10 @@ input[type="checkbox"]:checked::after {
 [data-step-panel="5"] > .setup-card {
     max-width: 820px;
     margin: 0 auto;
+}
+
+[data-step-panel="5"] > .setup-card > .button-row {
+    justify-content: space-between;
 }
 
 .notice {
@@ -1559,11 +1588,11 @@ input[type="checkbox"]:checked::after {
 }
 
 @media (max-width: 750px) {
-    .stepper div {
+    .stepper-step-text {
         display: none;
     }
 
-    .stepper li {
+    .stepper-step {
         justify-content: center;
     }
 }
@@ -1573,11 +1602,11 @@ input[type="checkbox"]:checked::after {
         gap: 6px;
     }
 
-    .stepper li {
+    .stepper-step {
         padding: 6px;
     }
 
-    .stepper li > span {
+    .stepper-step-number {
         width: 24px;
         height: 24px;
         flex-basis: 24px;

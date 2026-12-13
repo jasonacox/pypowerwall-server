@@ -1826,7 +1826,9 @@ def apply_setup_request(
                 malformed_existing = True
                 existing_doc = {}
             actual_revision = _revision(raw)
-            if request.expected_revision != actual_revision:
+            if request.expected_revision != actual_revision and not (
+                request.replace_malformed and malformed_existing
+            ):
                 raise ValueError("configuration changed; reload the setup page")
         elif request.expected_revision:
             raise ValueError("configuration changed; reload the setup page")

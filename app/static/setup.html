@@ -48,11 +48,21 @@
         </section>
 
         <ol class="stepper" id="stepper" aria-label="Setup progress">
-            <li data-step="1" class="active" role="button" tabindex="0" aria-label="Step 1: Access" aria-current="step"><span>1</span><div><strong>Access</strong><small>Token and state</small></div></li>
-            <li data-step="2" role="button" tabindex="0" aria-label="Step 2: Gateways"><span>2</span><div><strong>Gateways</strong><small>Connection and test</small></div></li>
-            <li data-step="3" role="button" tabindex="0" aria-label="Step 3: Settings"><span>3</span><div><strong>Settings</strong><small>Server and integrations</small></div></li>
-            <li data-step="4" role="button" tabindex="0" aria-label="Step 4: Review"><span>4</span><div><strong>Review</strong><small>Validate and confirm</small></div></li>
-            <li data-step="5" role="button" tabindex="0" aria-label="Step 5: Activate"><span>5</span><div><strong>Activate</strong><small>Save and restart</small></div></li>
+            <li data-step="1" class="active">
+                <button type="button" class="stepper-step" aria-current="step"><span class="stepper-step-number">1</span><span class="stepper-step-text"><strong>Access</strong><small>Token and state</small></span></button>
+            </li>
+            <li data-step="2">
+                <button type="button" class="stepper-step"><span class="stepper-step-number">2</span><span class="stepper-step-text"><strong>Gateways</strong><small>Connection and test</small></span></button>
+            </li>
+            <li data-step="3">
+                <button type="button" class="stepper-step"><span class="stepper-step-number">3</span><span class="stepper-step-text"><strong>Settings</strong><small>Server and integrations</small></span></button>
+            </li>
+            <li data-step="4">
+                <button type="button" class="stepper-step"><span class="stepper-step-number">4</span><span class="stepper-step-text"><strong>Review</strong><small>Validate and confirm</small></span></button>
+            </li>
+            <li data-step="5">
+                <button type="button" class="stepper-step"><span class="stepper-step-number">5</span><span class="stepper-step-text"><strong>Activate</strong><small>Save and restart</small></span></button>
+            </li>
         </ol>
 
         <div class="setup-alert" id="global-message" role="status" aria-live="polite" hidden></div>

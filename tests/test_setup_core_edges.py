@@ -1360,6 +1360,35 @@ def test_configure_replace_malformed_flag_for_file_changed_after_startup(core_en
     assert any("could not be parsed" in warning for warning in result.warnings)
 
 
+def test_configure_replace_malformed_accepts_stale_revision_for_malformed_file(
+    core_env,
+):
+    core_env.config_path.write_text("gateways: [", encoding="utf-8")
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_error = None
+    settings._config_revision = None
+
+    result = setup_core.apply_setup_request(
+        _request(expected_revision="stale-revision", replace_malformed=True)
+    )
+    assert result.saved is True
+    assert result.backup_path is not None
+    assert any("could not be parsed" in warning for warning in result.warnings)
+
+
+def test_configure_replace_malformed_keeps_stale_check_for_valid_file(core_env):
+    core_env.config_path.write_text("gateways: []\n", encoding="utf-8")
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_error = None
+
+    with pytest.raises(ValueError, match="configuration changed"):
+        setup_core.apply_setup_request(
+            _request(expected_revision="stale-revision", replace_malformed=True)
+        )
+
+
 def test_configure_persists_numeric_siteid(core_env):
     result = setup_core.apply_setup_request(_request(options={"siteid": "12345"}))
     assert result.saved is True

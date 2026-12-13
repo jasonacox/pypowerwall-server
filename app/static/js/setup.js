@@ -849,10 +849,13 @@
             const value = Number(item.dataset.step);
             item.classList.toggle("active", value === step);
             item.classList.toggle("done", value < step);
-            if (value === step) {
-                item.setAttribute("aria-current", "step");
-            } else {
-                item.removeAttribute("aria-current");
+            const button = item.querySelector(".stepper-step");
+            if (button) {
+                if (value === step) {
+                    button.setAttribute("aria-current", "step");
+                } else {
+                    button.removeAttribute("aria-current");
+                }
             }
         });
         if (step === 2 || step === 3) {
@@ -3630,9 +3633,12 @@
             box.textContent = result.yaml;
             $("activate-env").hidden = false;
             help.hidden = false;
+            const target =
+                (state.status && state.status.write_yaml_path) ||
+                result.target_path;
             help.textContent =
                 `Nothing has been written yet. The button above writes this ` +
-                `environment configuration to ${result.target_path}. ` +
+                `environment configuration to ${target}. ` +
                 `The server must be restarted afterwards.` +
                 (result.requires_removal
                     ? " Environment or CLI values still take precedence until you remove them."
@@ -3640,13 +3646,13 @@
             status.textContent = "";
             status.className = "hint migration-status";
         } catch (err) {
-            box.hidden = false;
-            box.textContent = err.message;
+            box.hidden = true;
+            box.textContent = "";
             $("activate-env").hidden = true;
             help.hidden = true;
             help.textContent = "";
-            status.textContent = "";
-            status.className = "hint migration-status";
+            status.textContent = err.message;
+            status.className = "hint migration-status error";
         }
     }
 
@@ -3703,7 +3709,7 @@
             status.textContent = result.notes.join(" ");
             status.className =
                 "hint migration-status " +
-                (result.requires_removal ? "error" : "success");
+                (result.requires_removal ? "warning" : "success");
         } catch (err) {
             if (
                 !replaceMalformed &&
@@ -3792,6 +3798,7 @@
         const container = $("scan-results");
         const status = $("scan-status");
         container.innerHTML = "";
+        status.className = "hint";
         status.textContent = result.message || "";
         (result.gateways || []).forEach((gateway) => {
             const button = document.createElement("button");
@@ -3827,6 +3834,7 @@
         const status = $("scan-status");
         const cidr = $("scan-cidr").value.trim();
         setV1rButtonBusy(button, true, "Scanning…");
+        status.className = "hint";
         status.textContent = "Scanning the private network…";
         $("scan-results").innerHTML = "";
         try {
@@ -3836,6 +3844,7 @@
             });
             renderScanResults(result);
         } catch (err) {
+            status.className = "hint error";
             status.textContent = err.message;
         } finally {
             setV1rButtonBusy(button, false);
@@ -3922,12 +3931,6 @@
         document.querySelectorAll("#stepper li").forEach((item) => {
             const open = () => openStep(Number(item.dataset.step));
             item.addEventListener("click", open);
-            item.addEventListener("keydown", (event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    open();
-                }
-            });
         });
     }
 
