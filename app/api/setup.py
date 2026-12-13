@@ -133,23 +133,24 @@ router = APIRouter(dependencies=[Depends(require_setup_auth)])
 
 @router.get("/status", response_model=SetupStatus)
 async def status() -> SetupStatus:
-    return get_setup_status()
+    return await run_in_threadpool(get_setup_status)
 
 
 @router.get("/schema")
 async def schema() -> Dict[str, Any]:
-    return get_setup_schema()
+    return await run_in_threadpool(get_setup_schema)
 
 
 @router.post("/validate", response_model=SetupValidationResult)
 async def validate(request: SetupConfigureRequest) -> SetupValidationResult:
-    result, _, _ = validate_setup_request(request, load_existing_config())
+    existing = await run_in_threadpool(load_existing_config)
+    result, _, _ = await run_in_threadpool(validate_setup_request, request, existing)
     return result
 
 
 @router.post("/auth/status")
 async def auth_status_endpoint(request: SetupAuthRequest):
-    return auth_status(request.mode, request.authpath)
+    return await run_in_threadpool(auth_status, request.mode, request.authpath)
 
 
 @router.post("/auth/tokens", response_model=SetupAuthTokensResult)
@@ -168,7 +169,7 @@ async def auth_tokens_endpoint(request: SetupAuthTokensRequest):
 @router.post("/auth/file", response_model=SetupAuthFileResult)
 async def auth_file_endpoint(request: SetupAuthFileRequest):
     try:
-        return import_auth_file(request)
+        return await run_in_threadpool(import_auth_file, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -181,7 +182,9 @@ async def auth_file_endpoint(request: SetupAuthFileRequest):
 @router.post("/auth/cloud/start", response_model=SetupCloudAuthStartResult)
 async def cloud_auth_start_endpoint(request: SetupCloudAuthStartRequest):
     try:
-        return cloud_auth_start(request.email, request.authpath, request.region)
+        return await run_in_threadpool(
+            cloud_auth_start, request.email, request.authpath, request.region
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -237,13 +240,13 @@ async def scan_endpoint(request: SetupScanRequest):
 
 @router.get("/import-env")
 async def import_env_endpoint():
-    return env_import_preview()
+    return await run_in_threadpool(env_import_preview)
 
 
 @router.post("/import-env", response_model=SetupEnvImportResult)
 async def import_env_activate_endpoint(request: SetupEnvImportRequest):
     try:
-        return env_import_activate(request)
+        return await run_in_threadpool(env_import_activate, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
@@ -271,7 +274,7 @@ async def v1r_key_endpoint(request: SetupKeyRequest):
 @router.post("/v1r/auth-file", response_model=SetupV1rAuthFileResult)
 async def v1r_auth_file_endpoint(request: SetupV1rAuthFileRequest):
     try:
-        return v1r_auth_file(request)
+        return await run_in_threadpool(v1r_auth_file, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -310,11 +313,12 @@ async def v1r_register_status_endpoint(request: SetupV1rStatusRequest):
 @router.post("/v1r/clients", response_model=SetupAuthorizedClientsResult)
 async def v1r_clients_endpoint(gateway: SetupGatewayInput, details: bool = False):
     try:
+        existing = await run_in_threadpool(load_existing_config)
         return await run_in_threadpool(
             v1r_authorized_clients,
             gateway,
             details,
-            load_existing_config(),
+            existing,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -328,10 +332,11 @@ async def v1r_clients_endpoint(gateway: SetupGatewayInput, details: bool = False
 @router.post("/v1r/clients/remove", response_model=SetupRemoveAuthorizedClientResult)
 async def v1r_clients_remove_endpoint(request: SetupRemoveAuthorizedClientRequest):
     try:
+        existing = await run_in_threadpool(load_existing_config)
         return await run_in_threadpool(
             v1r_remove_authorized_client,
             request,
-            load_existing_config(),
+            existing,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -345,10 +350,11 @@ async def v1r_clients_remove_endpoint(request: SetupRemoveAuthorizedClientReques
 @router.post("/network-status", response_model=SetupNetworkStatusResult)
 async def network_status_endpoint(gateway: SetupGatewayInput):
     try:
+        existing = await run_in_threadpool(load_existing_config)
         return await run_in_threadpool(
             gateway_network_status,
             gateway,
-            load_existing_config(),
+            existing,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -362,7 +368,7 @@ async def network_status_endpoint(gateway: SetupGatewayInput):
 @router.post("/fleetapi/key", response_model=SetupFleetKeyResult)
 async def fleetapi_key_endpoint(request: SetupFleetKeyRequest):
     try:
-        return fleet_generate_key(request)
+        return await run_in_threadpool(fleet_generate_key, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -414,7 +420,7 @@ async def fleetapi_site_endpoint(request: SetupFleetSiteRequest):
 @router.post("/test-connection", response_model=SetupDiagnosticResult)
 async def test_connection(gateway: SetupGatewayInput) -> SetupDiagnosticResult:
     try:
-        existing = load_existing_config()
+        existing = await run_in_threadpool(load_existing_config)
         lookup_id = gateway.original_id or gateway.id
         match = next(
             (
@@ -441,7 +447,7 @@ async def test_connection(gateway: SetupGatewayInput) -> SetupDiagnosticResult:
 @router.post("/configure", response_model=SetupConfigureResult)
 async def configure(request: SetupConfigureRequest) -> SetupConfigureResult:
     try:
-        return apply_setup_request(request)
+        return await run_in_threadpool(apply_setup_request, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
@@ -454,7 +460,7 @@ async def configure(request: SetupConfigureRequest) -> SetupConfigureResult:
 @router.post("/write-yaml", response_model=SetupConfigureResult)
 async def write_yaml(request: SetupConfigureRequest) -> SetupConfigureResult:
     try:
-        return write_setup_yaml(request)
+        return await run_in_threadpool(write_setup_yaml, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
@@ -467,7 +473,7 @@ async def write_yaml(request: SetupConfigureRequest) -> SetupConfigureResult:
 @router.post("/delete-config", response_model=SetupDeleteConfigResult)
 async def delete_config_endpoint(request: SetupDeleteConfigRequest):
     try:
-        return delete_setup_config(request)
+        return await run_in_threadpool(delete_setup_config, request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:

@@ -1241,6 +1241,31 @@ def test_apply_setup_returns_warnings(core_env):
     assert any("control token" in warning for warning in result.warnings)
 
 
+def test_apply_setup_persists_control_and_mqtt_settings(core_env):
+    options = {
+        "control_secret": "test-control-secret",
+        "mqtt_host": "192.0.2.10",
+        "mqtt_port": 1883,
+        "mqtt_username": "mqtt-user",
+        "mqtt_password": "mqtt-pass",
+        "mqtt_controls": 1,
+        "mqtt_topic_prefix": "pypowerwall-test",
+        "mqtt_ha_discovery": True,
+        "mqtt_tls": False,
+        "mqtt_qos": 1,
+        "mqtt_keepalive": 60,
+        "mqtt_retain": True,
+        "mqtt_client_id": "pypowerwall-test-client",
+        "battery_dispatch": False,
+    }
+    result = setup_core.apply_setup_request(_request(options=options))
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    settings_doc = doc["settings"]
+    for key, value in options.items():
+        assert settings_doc[key] == value
+
+
 def test_apply_setup_saves_with_missing_setting_dependencies(core_env):
     result = setup_core.apply_setup_request(
         _request(options={"battery_dispatch": True, "cloud_energy": True})

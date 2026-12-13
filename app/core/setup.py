@@ -3472,6 +3472,8 @@ def _fleet_write_config(path: Path, config: Dict[str, Any]) -> Path:
         with os.fdopen(temp_fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(config, indent=4))
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(temp_name, 0o600)
         os.replace(temp_name, config_file)
     except Exception:
@@ -3865,6 +3867,8 @@ def fleet_generate_key(request: SetupFleetKeyRequest) -> SetupFleetKeyResult:
             os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
         ) as handle:
             handle.write(private_pem)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(private_path, 0o600)
         created = True
     public_pem = private_key.public_key().public_bytes(
@@ -3951,6 +3955,8 @@ def _write_private_text(path: Path, content: str, newline: bool = True) -> None:
             handle.write(content)
             if newline and not content.endswith("\n"):
                 handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(temp_name, 0o600)
         os.replace(temp_name, path)
     except Exception:
@@ -3969,6 +3975,8 @@ def _write_private_bytes(path: Path, content: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(temp_name, 0o600)
         os.replace(temp_name, path)
     except Exception:
