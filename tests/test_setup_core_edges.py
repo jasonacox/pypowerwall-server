@@ -1067,6 +1067,41 @@ def test_validate_setup_request_preserves_secret_on_rename(core_env):
     assert configs[0].gw_pwd == "stored"
 
 
+def test_validate_setup_request_uses_runtime_gateway_secrets(core_env, monkeypatch):
+    key_path = core_env.authpath / "runtime-key.pem"
+    key_path.write_text("placeholder", encoding="utf-8")
+    runtime = GatewayConfig(
+        id="home",
+        host="192.168.91.1",
+        gw_pwd="runtime-gateway",
+        password="runtime-customer",
+        rsa_key_path=str(key_path),
+        email="owner@example.com",
+        authpath=str(core_env.authpath),
+        timezone="America/Los_Angeles",
+    )
+    monkeypatch.setattr(settings, "gateways", [runtime])
+
+    result, configs, _ = setup_core.validate_setup_request(
+        SetupConfigureRequest(
+            gateways=[
+                {
+                    "id": "home",
+                    "mode": "hybrid",
+                    "host": "192.168.91.1",
+                    "email": "owner@example.com",
+                    "authpath": str(core_env.authpath),
+                }
+            ]
+        ),
+        {},
+    )
+
+    assert result.valid is True
+    assert configs[0].gw_pwd == "runtime-gateway"
+    assert configs[0].password == "runtime-customer"
+
+
 def test_validate_setup_request_errors_and_warnings(core_env):
     result, configs, options = setup_core.validate_setup_request(
         SetupConfigureRequest(gateways=[]), {}

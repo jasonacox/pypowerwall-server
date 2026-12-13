@@ -542,6 +542,12 @@ def _validate_gateway(
     issues: List[SetupValidationIssue],
 ) -> Optional[GatewayConfig]:
     before = len(issues)
+    if not existing:
+        lookup_id = item.original_id or item.id
+        for runtime_config in settings.gateways:
+            if runtime_config.id == lookup_id:
+                existing = runtime_config.model_dump(exclude_none=True)
+                break
     if item.mode not in {"cloud", "fleetapi"}:
         _validate_host(item.host, issues)
     try:
