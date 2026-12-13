@@ -72,8 +72,16 @@ def test_setup_card_field_and_badge_metrics_match_the_console():
     )
     assert "background-attachment: fixed;" not in block("body {")
     assert "background-size: cover;" not in block("body {")
+    assert "background-color: #1a2332;" in block("body {")
+    assert "background-repeat: no-repeat;" in block("body {")
+    assert "background-size: 100% 3140px;" in block("body {")
     assert "min-height: 23px;" in block(".status-pill {")
     assert "line-height: 1;" in block(".status-pill {")
+    assert "min-height: 35px;" in block(".btn {")
+    assert "min-height: 35px;" in block(".control-btn {")
+    assert "min-height: 36px;" in block(".setup-card > h2,")
+    assert "margin-bottom: 0;" in block(".card-heading h2,")
+    assert "font-size: 0.75em;" in block(".gateway-index {")
     assert "min-height: 20px;" in block(".settings-group-badge {")
     assert "font-size: 1em;" in block(".settings-group-badge {")
     assert "min-height: 60px;" in block(".settings-group > summary {")
@@ -141,16 +149,23 @@ def test_setup_polish_matches_console_cross_links_footer_and_actions():
         start = css.index(selector)
         return css[start : css.index("}", start)]
 
-    assert 'class="nav-cross-link"' in html
+    assert 'class="nav-cross-link"' not in html
+    assert "nav-cross-link" not in css
     assert 'aria-label="Open Console cards (leaves Setup)"' in html
     assert 'aria-label="Open Console in kiosk mode (leaves Setup)"' in html
-    assert ".header-links a.nav-cross-link::after" in css
+    assert '<a href="{PROXY_BASE}/console" title="Open Console cards"' in html
+    assert (
+        '<a href="{PROXY_BASE}/console?kiosk=1" title="Open Console in kiosk mode"'
+        in html
+    )
     assert 'data-back="4"' in html
     assert "openStep(Number(button.dataset.back))" in js
     assert "Server: v{SERVER_VERSION} | PyPowerwall: v{PYPOWERWALL_VERSION}" in html
-    assert ">Setup</a>" in html
-    assert ">API Documentation</a>" in html
-    assert ">GitHub</a>" in html
+    assert '<a href="{PROXY_BASE}/setup" aria-current="page">Setup</a>' in html
+    footer = html[html.index('<footer class="setup-footer">') : html.index("</footer>")]
+    assert ">Setup</a>" not in footer
+    assert ">API Documentation</a>" in footer
+    assert ">GitHub</a>" in footer
     assert "text-align: center;" in block(".setup-footer {")
     assert "display: flex;" not in block(".setup-footer {")
     assert '"{PYPOWERWALL_VERSION}"' in main
@@ -169,10 +184,33 @@ def test_setup_polish_matches_console_cross_links_footer_and_actions():
     assert "border-radius: 10px;" in block(".authorized-clients {")
     assert "border-left: 3px solid rgba(88, 166, 255, 0.65)" not in css
     assert re.search(
-        r"@media \(max-width: 600px\) \{.*?\.setup-card \{\s*padding: 20px;",
+        r"@media \(max-width: 600px\) \{.*?\.setup-card \{\s*padding: 16px;",
         css,
         re.S,
     )
+    assert re.search(
+        r"@media \(max-width: 600px\) \{.*?\.section-heading > div:first-child "
+        r"\{\s*min-height: 0;",
+        css,
+        re.S,
+    )
+    assert re.search(
+        r"@media \(max-width: 900px\) \{.*?\.stepper small \{\s*display: none;",
+        css,
+        re.S,
+    )
+    assert re.search(
+        r"@media \(max-width: 750px\) \{.*?\.stepper div \{\s*display: none;",
+        css,
+        re.S,
+    )
+
+
+def test_setup_activate_links_to_console_only():
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
+    assert 'href="{PROXY_BASE}/console">Open Console</a>' in html
+    assert "Open History" not in html
 
 
 def test_setup_javascript_uses_local_token_storage_and_token_header():
@@ -731,9 +769,21 @@ def test_setup_warnings_and_read_only_notes_use_runtime_values():
     assert "state.status.can_write_yaml" in js
     assert "state.status.write_yaml_path" in js
     assert "async function writeYamlConfig(" in js
+    assert "function writeYamlDialog(" in js
+    assert 'writeYamlDialog("form values")' in js
+    assert 'writeYamlDialog("environment configuration")' in js
+    assert "Gateway passwords and control secrets are written to the YAML file." in js
+    assert (
+        "Environment variables still take precedence until you remove them and restart."
+        in js
+    )
+    assert "Write environment configuration?" not in js
+    assert "This writes gateway passwords" not in js
     assert 'api("/write-yaml"' in js
     assert 'id="write-yaml-config"' in html
     assert 'id="open-migration"' in html
+    assert 'class="btn btn-secondary" id="write-yaml-config"' in html
+    assert 'class="btn btn-secondary" id="open-migration"' in html
     assert (
         '$("write-yaml-config").addEventListener("click", () => writeYamlConfig());'
         in js
@@ -743,6 +793,23 @@ def test_setup_warnings_and_read_only_notes_use_runtime_values():
     assert '"Configuration written to "' in js
     assert "Save form to YAML" not in js
     assert "function openMigration()" in js
+
+
+def test_setup_migration_hints_keep_consistent_spacing():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
+
+    def block(selector):
+        start = css.index(selector)
+        return css[start : css.index("}", start)]
+
+    assert "margin-top: 16px;" in block(".migration-help {")
+    assert "margin-top: 16px;" in block(".migration-status {")
+    assert ".migration-status:empty" in css
+    assert 'status.className = "hint migration-status";' in js
+    assert '"hint migration-status error"' in js
+    assert '"hint migration-status "' in js
 
 
 def test_setup_headless_token_paste_controls_exist():
@@ -992,7 +1059,7 @@ def test_setup_setting_dependency_hints_exist():
     assert '" — optional"' in js
     assert 'const infoContext = dependency.level === "info";' in js
     assert '" — not enabled"' in js
-    assert '" — set"' in js
+    assert '" — not set"' in js
     assert "settings-group-badge" in js
     assert ".setting-dependency" in css
     assert ".settings-group-badge" in css
@@ -1014,6 +1081,7 @@ def test_setup_long_paths_wrap_inside_panels():
     assert "overflow-wrap: anywhere;" in block(".notice {")
     assert "overflow-wrap: anywhere;" in block(".setup-alert {")
     assert "min-width: 0;" in block(".v1r-registration-head > div {")
+    assert "flex: 1 1 320px;" in block(".v1r-registration-head > div {")
     assert "overflow-wrap: anywhere;" in block(".setting-dependency {")
     assert "overflow-wrap: anywhere;" in block(".diagnostic-step {")
 

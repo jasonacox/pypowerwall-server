@@ -2960,7 +2960,7 @@
                             ? " — open Settings"
                             : infoContext
                               ? " — not enabled"
-                              : " — set");
+                              : " — not set");
             chip.title = item.satisfied
                 ? item.label + " is set"
                 : item.optional
@@ -3272,17 +3272,29 @@
         }
     }
 
+    function writeYamlDialog(source) {
+        const path =
+            (state.status && state.status.write_yaml_path) ||
+            state.envTarget ||
+            "the YAML file";
+        return {
+            title: `Write ${source} to YAML?`,
+            body:
+                `Write the current ${source} to ${path}?\n\n` +
+                "Gateway passwords and control secrets are written to the YAML file.\n" +
+                "Environment variables still take precedence until you remove them and restart. " +
+                "The running configuration does not change yet.",
+        };
+    }
+
     async function writeYamlConfig(replaceMalformed = false) {
         if (!state.status || !state.status.can_write_yaml) return;
         if (!replaceMalformed) {
-            const confirmed = await confirmAction(
-                "Write form values to YAML?",
-                `Write the current form values to ${
-                    state.status.write_yaml_path || "the YAML file"
-                }?\n\nEnvironment variables still take precedence until you ` +
-                    "remove them and restart. The running configuration does not change yet.",
-                { mode: "caution", okLabel: "Write to YAML" }
-            );
+            const dialog = writeYamlDialog("form values");
+            const confirmed = await confirmAction(dialog.title, dialog.body, {
+                mode: "caution",
+                okLabel: "Write to YAML",
+            });
             if (!confirmed) return;
         }
         const button = $("write-yaml-config");
@@ -3626,7 +3638,7 @@
                     ? " Environment or CLI values still take precedence until you remove them."
                     : " A backup is created when the file already exists.");
             status.textContent = "";
-            status.className = "hint";
+            status.className = "hint migration-status";
         } catch (err) {
             box.hidden = false;
             box.textContent = err.message;
@@ -3634,6 +3646,7 @@
             help.hidden = true;
             help.textContent = "";
             status.textContent = "";
+            status.className = "hint migration-status";
         }
     }
 
@@ -3645,21 +3658,19 @@
         const help = $("env-import-help");
         if (!state.envTarget) return;
         if (!replaceMalformed) {
-            const confirmed = await confirmAction(
-                "Write environment configuration?",
-                `Write the current environment configuration to ${state.envTarget}?\n\n` +
-                    "This writes gateway passwords and control secrets to the YAML file. " +
-                    "Remove environment variables that should come from the file and restart the server afterward.",
-                { mode: "caution", okLabel: "Write to YAML" }
-            );
+            const dialog = writeYamlDialog("environment configuration");
+            const confirmed = await confirmAction(dialog.title, dialog.body, {
+                mode: "caution",
+                okLabel: "Write to YAML",
+            });
             if (!confirmed) {
                 status.textContent = "Migration cancelled.";
-                status.className = "hint";
+                status.className = "hint migration-status";
                 return;
             }
         }
         status.textContent = "Writing configuration…";
-        status.className = "hint";
+        status.className = "hint migration-status";
         try {
             const result = await api("/import-env", {
                 method: "POST",
@@ -3690,7 +3701,9 @@
             markDirty();
             renderStatus();
             status.textContent = result.notes.join(" ");
-            status.className = result.requires_removal ? "hint error" : "hint success";
+            status.className =
+                "hint migration-status " +
+                (result.requires_removal ? "error" : "success");
         } catch (err) {
             if (
                 !replaceMalformed &&
@@ -3706,7 +3719,7 @@
                 }
             }
             status.textContent = err.message;
-            status.className = "hint error";
+            status.className = "hint migration-status error";
         }
     }
 

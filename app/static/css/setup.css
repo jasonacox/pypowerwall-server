@@ -33,7 +33,14 @@ body {
     flex-direction: column;
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+    /* Same gradient as the Console. The Console's gradient spans its long
+       dashboard page; pinning the canvas to the Console's default page height
+       keeps the top of every setup step the same shade instead of stretching
+       the gradient over a short step. */
     background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #1a2332 100%);
+    background-color: #1a2332;
+    background-repeat: no-repeat;
+    background-size: 100% 3140px;
     min-height: 100vh;
     color: var(--text-primary);
 }
@@ -271,6 +278,7 @@ h3 {
 
 .setup-card > h2,
 .card-heading {
+    min-height: 36px;
     padding-bottom: 12px;
     margin-bottom: 16px;
     border-bottom: 1px solid var(--border-color);
@@ -295,7 +303,8 @@ h3 {
     justify-content: space-between;
 }
 
-.card-heading h2 {
+.card-heading h2,
+.card-heading h3 {
     margin-bottom: 0;
 }
 
@@ -525,6 +534,7 @@ select:focus {
     color: var(--text-secondary);
     border: 1px solid var(--border-color);
     border-radius: 6px;
+    min-height: 35px;
     padding: 8px 12px;
     cursor: pointer;
     /* Match the Console's Arial control buttons; leave the Console untouched. */
@@ -727,6 +737,7 @@ input[type="checkbox"]:checked::after {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    min-height: 35px;
     padding: 8px 12px;
     border: 1px solid var(--border-color);
     border-radius: 6px;
@@ -1102,7 +1113,7 @@ input[type="checkbox"]:checked::after {
 
 .gateway-index {
     color: var(--accent-blue);
-    font-size: 0.72rem;
+    font-size: 0.75em;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -1482,13 +1493,6 @@ input[type="checkbox"]:checked::after {
     color: var(--text-primary);
 }
 
-.header-links a.nav-cross-link::after {
-    content: " \2197";
-    font-size: 0.85em;
-    line-height: 1;
-    opacity: 0.75;
-}
-
 .setup-footer {
     margin-top: 40px;
     padding: 24px 0;
@@ -1549,10 +1553,12 @@ input[type="checkbox"]:checked::after {
         margin-top: 14px;
     }
 
-    .stepper {
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+    .stepper small {
+        display: none;
     }
+}
 
+@media (max-width: 750px) {
     .stepper div {
         display: none;
     }
@@ -1596,8 +1602,12 @@ input[type="checkbox"]:checked::after {
         padding: 0 16px;
     }
 
+    .section-heading > div:first-child {
+        min-height: 0;
+    }
+
     .setup-card {
-        padding: 20px;
+        padding: 16px;
     }
 
     .config-readonly-actions {
@@ -1724,6 +1734,7 @@ input[type="checkbox"]:checked::after {
 }
 
 .v1r-registration-head > div {
+    flex: 1 1 320px;
     min-width: 0;
 }
 

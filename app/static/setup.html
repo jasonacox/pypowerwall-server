@@ -23,8 +23,8 @@
                 <a href="{PROXY_BASE}/docs">API Docs</a>
                 <a href="{PROXY_BASE}/api/gateways">Gateways API</a>
                 <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
-                <a href="{PROXY_BASE}/console" class="nav-cross-link" title="Open Console cards" aria-label="Open Console cards (leaves Setup)">Cards</a>
-                <a href="{PROXY_BASE}/console?kiosk=1" class="nav-cross-link" title="Open Console in kiosk mode" aria-label="Open Console in kiosk mode (leaves Setup)">Kiosk</a>
+                <a href="{PROXY_BASE}/console" title="Open Console cards" aria-label="Open Console cards (leaves Setup)">Cards</a>
+                <a href="{PROXY_BASE}/console?kiosk=1" title="Open Console in kiosk mode" aria-label="Open Console in kiosk mode (leaves Setup)">Kiosk</a>
             </nav>
         </header>
 
@@ -32,8 +32,8 @@
         <div class="config-readonly-panel" id="config-readonly-panel" hidden>
             <div class="notice warning" id="config-readonly-warning" role="status" aria-live="polite"></div>
             <div class="config-readonly-actions" id="config-readonly-actions" hidden>
-                <button type="button" class="btn btn-small btn-secondary" id="write-yaml-config" hidden>Write to YAML</button>
-                <button type="button" class="btn btn-small btn-secondary" id="open-migration" hidden>Open migration</button>
+                <button type="button" class="btn btn-secondary" id="write-yaml-config" hidden>Write to YAML</button>
+                <button type="button" class="btn btn-secondary" id="open-migration" hidden>Open migration</button>
             </div>
         </div>
         <section class="setup-intro" id="setup-intro" aria-labelledby="setup-title">
@@ -494,7 +494,6 @@
                 <div class="button-row">
                     <button type="button" class="btn btn-secondary" data-back="4">Back</button>
                     <a class="btn btn-primary" href="{PROXY_BASE}/console">Open Console</a>
-                    <a class="btn btn-secondary" href="{PROXY_BASE}/history">Open History</a>
                 </div>
             </article>
         </section>
@@ -504,7 +503,6 @@
     <footer class="setup-footer">
         <p>
             Server: v{SERVER_VERSION} | PyPowerwall: v{PYPOWERWALL_VERSION} |
-            <a href="{PROXY_BASE}/setup">Setup</a> |
             <a href="{PROXY_BASE}/docs">API Documentation</a> |
             <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
         </p>
