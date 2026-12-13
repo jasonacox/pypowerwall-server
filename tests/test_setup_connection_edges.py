@@ -40,6 +40,31 @@ def conn_env(monkeypatch, tmp_path):
         settings.__pydantic_private__.update(old_private)
 
 
+def test_wait_for_gateway_manager_ready_waits_for_initialization(monkeypatch):
+    from app.core.gateway_manager import gateway_manager as manager
+
+    status = SimpleNamespace(error="Initializing...", online=False)
+    clock = {"now": 0.0}
+    sleeps = []
+
+    def monotonic():
+        return clock["now"]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock["now"] += seconds
+        status.error = None
+        status.online = True
+
+    monkeypatch.setattr(setup_core.time, "monotonic", monotonic)
+    monkeypatch.setattr(setup_core.time, "sleep", sleep)
+    monkeypatch.setattr(manager, "cache", {"home": status})
+
+    setup_core._wait_for_gateway_manager_ready("home")
+
+    assert sleeps == [0.1]
+
+
 class FakeSocket:
     def __enter__(self):
         return self

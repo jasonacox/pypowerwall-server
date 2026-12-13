@@ -2134,6 +2134,18 @@ def _test_tedapi_v1r(
         return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
 
 
+def _wait_for_gateway_manager_ready(gateway_id: str, timeout: float = 10.0) -> None:
+    """Wait for the startup gateway manager to finish its lazy connect."""
+    from app.core.gateway_manager import gateway_manager
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = gateway_manager.cache.get(gateway_id)
+        if status is None or status.error != "Initializing...":
+            return
+        time.sleep(0.1)
+
+
 def test_gateway_connection(
     item: SetupGatewayInput,
     existing: Optional[Dict[str, Any]] = None,
@@ -2410,6 +2422,8 @@ def test_gateway_connection(
             )
         )
         return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
+
+    _wait_for_gateway_manager_ready(config.id)
 
     if item.mode == "tedapi_v1r":
         with _gateway_action_lock(config):
