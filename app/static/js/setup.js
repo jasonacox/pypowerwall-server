@@ -1297,11 +1297,15 @@
         updateEffectiveModeNote(card);
     }
 
+    function setStatusElement(element, baseClass, text, kind) {
+        element.className = baseClass + (kind ? " " + kind : "");
+        element.textContent = text;
+    }
+
     function setCloudPhase(card, text, kind) {
         const phase = card.querySelector("[data-cloud-phase]");
         if (!phase) return;
-        phase.className = "status-pill" + (kind ? " " + kind : "");
-        phase.textContent = text;
+        setStatusElement(phase, "status-pill", text, kind);
     }
 
     async function startCloudAuth(card) {
@@ -1501,26 +1505,22 @@
 
     function setFleetAuthStatus(card, text, kind) {
         const box = card.querySelector(".fleet-auth-status");
-        box.className = "v1r-auth-status fleet-auth-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-auth-status fleet-auth-status", text || "", kind);
     }
 
     function setFleetCompleteStatus(card, text, kind) {
         const box = card.querySelector(".fleet-complete-status");
-        box.className = "v1r-auth-status fleet-complete-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-auth-status fleet-complete-status", text || "", kind);
     }
 
     function setFleetStatus(card, text, kind) {
         const box = card.querySelector(".fleet-status");
-        box.className = "v1r-register-status fleet-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-register-status fleet-status", text || "", kind);
     }
 
     function setFleetPhase(card, text, kind) {
         const pill = card.querySelector("[data-fleet-phase]");
-        pill.className = "status-pill" + (kind ? " " + kind : "");
-        pill.textContent = text;
+        setStatusElement(pill, "status-pill", text, kind);
     }
 
     async function generateFleetKey(card) {
@@ -1695,26 +1695,22 @@
 
     function setV1rStatus(card, text, kind) {
         const box = card.querySelector(".v1r-status");
-        box.className = "v1r-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-status", text || "", kind);
     }
 
     function setV1rAuthStatus(card, text, kind) {
         const box = card.querySelector(".v1r-auth-status");
-        box.className = "v1r-auth-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-auth-status", text || "", kind);
     }
 
     function setV1rRegisterStatus(card, text, kind) {
         const box = card.querySelector(".v1r-register-status");
-        box.className = "v1r-register-status" + (kind ? " " + kind : "");
-        box.textContent = text || "";
+        setStatusElement(box, "v1r-register-status", text || "", kind);
     }
 
     function setV1rPhase(card, text, kind) {
         const pill = card.querySelector("[data-v1r-phase]");
-        pill.className = "status-pill" + (kind ? " " + kind : "");
-        pill.textContent = text;
+        setStatusElement(pill, "status-pill", text, kind);
     }
 
     function setV1rButtonBusy(button, busy, label) {
@@ -2012,6 +2008,22 @@
         }
     }
 
+    function v1rStatusRequest(card) {
+        const authpath = card.querySelector('[data-field="authpath"]').value.trim();
+        const email = card.querySelector(".v1r-email").value.trim();
+        const siteid = card.querySelector('[data-field="siteid"]').value.trim();
+        const method = card.dataset.v1rMethod || "owner";
+        return api("/v1r/register/status", {
+            method: "POST",
+            body: JSON.stringify({
+                authpath: authpath || null,
+                email: email || null,
+                siteid: siteid,
+                method: method,
+            }),
+        });
+    }
+
     function startV1rPolling(card) {
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
@@ -2019,20 +2031,11 @@
         const tick = async () => {
             if (!document.body.contains(card) || remaining <= 0) return;
             remaining -= 1;
-            const authpath = card.querySelector('[data-field="authpath"]').value.trim();
-            const email = card.querySelector(".v1r-email").value.trim();
             const siteid = card.querySelector('[data-field="siteid"]').value.trim();
             if (!siteid) return;
+            const request = v1rStatusRequest(card);
             try {
-                const result = await api("/v1r/register/status", {
-                    method: "POST",
-                    body: JSON.stringify({
-                        authpath: authpath || null,
-                        email: email || null,
-                        siteid: siteid,
-                        method: card.dataset.v1rMethod || "owner",
-                    }),
-                });
+                const result = await request;
                 applyV1rResult(card, result);
                 if (result.verified || result.timed_out || result.removed || result.needs_site) {
                     return;
@@ -2066,25 +2069,14 @@
 
     async function pollV1rVerification(card, deadline, first) {
         if (!document.body.contains(card)) return;
-        const authpath = card.querySelector('[data-field="authpath"]').value.trim();
-        const email = card.querySelector(".v1r-email").value.trim();
-        const siteid = card.querySelector('[data-field="siteid"]').value.trim();
+        const request = v1rStatusRequest(card);
         const button = card.querySelector(".v1r-check");
-        const method = card.dataset.v1rMethod || "owner";
         if (first) {
             setV1rButtonBusy(button, true, "Checking…");
             setV1rStatus(card, "Checking key verification…", "");
         }
         try {
-            const result = await api("/v1r/register/status", {
-                method: "POST",
-                body: JSON.stringify({
-                    authpath: authpath || null,
-                    email: email || null,
-                    siteid: siteid,
-                    method,
-                }),
-            });
+            const result = await request;
             applyV1rResult(card, result);
             if (result.verified || result.timed_out || result.removed || result.needs_site) {
                 setV1rButtonBusy(button, false);

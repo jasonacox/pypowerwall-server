@@ -1,0 +1,271 @@
+// Exercise the setup status wrappers and v1r request/polling helpers.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const setupSource = fs.readFileSync(
+    path.join(__dirname, '../app/static/js/setup.js'),
+    'utf8'
+);
+
+const exposed = setupSource.replace(
+    /\}\)\(\);\s*$/,
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, v1rStatusRequest, startV1rPolling, pollV1rVerification, state };\n})();\n'
+);
+assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
+
+function harness() {
+    const fetchCalls = [];
+    const timers = [];
+    const context = {
+        window: { matchMedia: () => ({ matches: false }), scrollTo() {} },
+        document: {
+            addEventListener() {},
+            getElementById() { return null; },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            body: { contains() { return true; } },
+        },
+        localStorage: {
+            getItem() { return null; },
+            setItem() {},
+            removeItem() {},
+        },
+        sessionStorage: {
+            getItem() { return null; },
+            setItem() {},
+            removeItem() {},
+        },
+        fetch: async (url, opts) => {
+            fetchCalls.push({ url, opts });
+            return {
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify({ ok: true }),
+            };
+        },
+        setTimeout: (fn, delay) => {
+            timers.push({ fn, delay });
+            return timers.length;
+        },
+        clearTimeout() {},
+        console,
+    };
+    vm.createContext(context);
+    vm.runInContext(exposed, context, { filename: 'setup.js' });
+    return { api: context.__PWSetupTest, fetchCalls, timers };
+}
+
+function statusCard() {
+    const elements = {
+        '[data-cloud-phase]': { className: 'old', textContent: 'old' },
+        '.fleet-auth-status': { className: 'old', textContent: 'old' },
+        '.fleet-complete-status': { className: 'old', textContent: 'old' },
+        '.fleet-status': { className: 'old', textContent: 'old' },
+        '[data-fleet-phase]': { className: 'old', textContent: 'old' },
+        '.v1r-status': { className: 'old', textContent: 'old' },
+        '.v1r-auth-status': { className: 'old', textContent: 'old' },
+        '.v1r-register-status': { className: 'old', textContent: 'old' },
+        '[data-v1r-phase]': { className: 'old', textContent: 'old' },
+    };
+    return {
+        elements,
+        card: {
+            querySelector(selector) { return elements[selector] || null; },
+            dataset: { v1rMethod: 'fleet' },
+        },
+    };
+}
+
+function pollingCard(overrides = {}) {
+    const values = {
+        authpath: ' /data/auth ',
+        email: ' owner@example.com ',
+        siteid: ' 12345 ',
+        ...overrides,
+    };
+    const elements = {
+        '[data-field="authpath"]': { value: values.authpath },
+        '.v1r-email': { value: values.email },
+        '[data-field="siteid"]': { value: values.siteid },
+        '.v1r-sites': { innerHTML: '' },
+        '.v1r-proof': { hidden: true, textContent: '' },
+        '.v1r-check': {
+            hidden: false,
+            textContent: 'Check verification',
+            dataset: {},
+            disabled: false,
+        },
+        '.v1r-register-status': { className: '', textContent: '' },
+        '.v1r-status': { className: '', textContent: '' },
+        '[data-v1r-phase]': { className: '', textContent: '' },
+    };
+    return {
+        elements,
+        card: {
+            querySelector(selector) { return elements[selector] || null; },
+            dataset: { v1rMethod: 'fleet' },
+        },
+    };
+}
+
+test('setup status wrappers preserve their classes and text behavior', () => {
+    const { api } = harness();
+    const { card, elements } = statusCard();
+
+    api.setCloudPhase(card, 'Cloud ready', 'ok');
+    assert.equal(elements['[data-cloud-phase]'].className, 'status-pill ok');
+    assert.equal(elements['[data-cloud-phase]'].textContent, 'Cloud ready');
+
+    api.setFleetAuthStatus(card, 'Fleet auth', 'warning');
+    assert.equal(
+        elements['.fleet-auth-status'].className,
+        'v1r-auth-status fleet-auth-status warning'
+    );
+    assert.equal(elements['.fleet-auth-status'].textContent, 'Fleet auth');
+
+    api.setFleetCompleteStatus(card, '', 'error');
+    assert.equal(
+        elements['.fleet-complete-status'].className,
+        'v1r-auth-status fleet-complete-status error'
+    );
+    assert.equal(elements['.fleet-complete-status'].textContent, '');
+
+    api.setFleetStatus(card, 'Fleet status', 'success');
+    assert.equal(
+        elements['.fleet-status'].className,
+        'v1r-register-status fleet-status success'
+    );
+    assert.equal(elements['.fleet-status'].textContent, 'Fleet status');
+
+    api.setFleetPhase(card, undefined, '');
+    assert.equal(elements['[data-fleet-phase]'].className, 'status-pill');
+    assert.equal(elements['[data-fleet-phase]'].textContent, undefined);
+
+    api.setV1rStatus(card, 'V1r status', 'error');
+    assert.equal(elements['.v1r-status'].className, 'v1r-status error');
+    assert.equal(elements['.v1r-status'].textContent, 'V1r status');
+
+    api.setV1rAuthStatus(card, '', 'warning');
+    assert.equal(elements['.v1r-auth-status'].className, 'v1r-auth-status warning');
+    assert.equal(elements['.v1r-auth-status'].textContent, '');
+
+    api.setV1rRegisterStatus(card, 'Register status', 'success');
+    assert.equal(elements['.v1r-register-status'].className, 'v1r-register-status success');
+    assert.equal(elements['.v1r-register-status'].textContent, 'Register status');
+
+    api.setV1rPhase(card, 'Verified', 'ok');
+    assert.equal(elements['[data-v1r-phase]'].className, 'status-pill ok');
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Verified');
+
+    const missing = { querySelector() { return null; } };
+    assert.doesNotThrow(() => api.setCloudPhase(missing, 'ignored', 'ok'));
+    for (const wrapper of [
+        api.setFleetAuthStatus,
+        api.setFleetCompleteStatus,
+        api.setFleetStatus,
+        api.setFleetPhase,
+        api.setV1rStatus,
+        api.setV1rAuthStatus,
+        api.setV1rRegisterStatus,
+        api.setV1rPhase,
+    ]) {
+        assert.throws(
+            () => wrapper(missing, 'ignored', 'ok'),
+            (error) => error.name === 'TypeError' && /className/.test(error.message)
+        );
+    }
+});
+
+test('v1r status request keeps the existing payload and headers', async () => {
+    const { api, fetchCalls } = harness();
+    api.state.token = 'test-token';
+    const { card } = pollingCard();
+
+    const result = await api.v1rStatusRequest(card);
+
+    assert.equal(result.ok, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(fetchCalls[0].url, '/api/setup/v1r/register/status');
+    assert.equal(fetchCalls[0].opts.method, 'POST');
+    assert.equal(fetchCalls[0].opts.headers['X-PW-Setup-Token'], 'test-token');
+    assert.deepEqual(JSON.parse(fetchCalls[0].opts.body), {
+        authpath: '/data/auth',
+        email: 'owner@example.com',
+        siteid: '12345',
+        method: 'fleet',
+    });
+
+    const defaultCard = pollingCard();
+    defaultCard.card.dataset = {};
+    await api.v1rStatusRequest(defaultCard.card);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(JSON.parse(fetchCalls[1].opts.body).method, 'owner');
+});
+
+test('automatic v1r polling keeps three attempts at five seconds', async () => {
+    const { api, fetchCalls, timers } = harness();
+    const { card } = pollingCard();
+
+    api.startV1rPolling(card);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 5000);
+
+    await timers[0].fn();
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(timers.length, 2);
+    assert.equal(timers[1].delay, 5000);
+
+    await timers[1].fn();
+    assert.equal(fetchCalls.length, 3);
+    assert.equal(timers.length, 2);
+});
+
+test('automatic v1r polling does not request without a site id', async () => {
+    const { api, fetchCalls, timers } = harness();
+    const { card } = pollingCard({ siteid: '   ' });
+
+    api.startV1rPolling(card);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(timers.length, 0);
+});
+
+test('manual v1r polling keeps ten second retry and 120 second deadline', async () => {
+    const { api, fetchCalls, timers } = harness();
+    const { card, elements } = pollingCard();
+
+    await api.pollV1rVerification(card, Date.now() + 120000, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 10000);
+    assert.equal(elements['.v1r-check'].disabled, true);
+    assert.match(
+        elements['.v1r-status'].textContent,
+        /Waiting for verification/
+    );
+
+    timers.length = 0;
+    await api.pollV1rVerification(card, Date.now() - 1, false);
+    assert.equal(timers.length, 0);
+    assert.match(
+        elements['.v1r-status'].textContent,
+        /still pending after 120 seconds/
+    );
+    assert.equal(elements['.v1r-check'].disabled, false);
+});
+
+test('manual v1r polling still sends an empty site id like before', async () => {
+    const { api, fetchCalls } = harness();
+    const { card } = pollingCard({ siteid: '   ' });
+
+    await api.pollV1rVerification(card, Date.now() + 120000, true);
+
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(JSON.parse(fetchCalls[0].opts.body).siteid, '');
+});

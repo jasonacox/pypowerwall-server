@@ -3946,17 +3946,25 @@ def scan_gateways(request: SetupScanRequest) -> SetupScanResult:
     )
 
 
-def _write_private_text(path: Path, content: str, newline: bool = True) -> None:
+def _write_private_file(
+    path: Path, content: Any, *, binary: bool, newline: bool = True
+) -> None:
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-            if newline and not content.endswith("\n"):
-                handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        if binary:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(content)
+                if newline and not content.endswith("\n"):
+                    handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
         os.chmod(temp_name, 0o600)
         os.replace(temp_name, path)
     except Exception:
@@ -3965,26 +3973,15 @@ def _write_private_text(path: Path, content: str, newline: bool = True) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_private_text(path: Path, content: str, newline: bool = True) -> None:
+    _write_private_file(path, content, binary=False, newline=newline)
 
 
 def _write_private_bytes(path: Path, content: bytes) -> None:
     """Atomically restore private bytes without changing their line endings."""
-    fd, temp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temp_name, 0o600)
-        os.replace(temp_name, path)
-    except Exception:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-        raise
+    _write_private_file(path, content, binary=True)
 
 
 def _backup_file(path: Path) -> Optional[str]:

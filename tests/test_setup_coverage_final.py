@@ -1,6 +1,8 @@
 """Final small-branch tests for setup service cleanup and repair paths."""
 
 import json
+import stat
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,6 +212,53 @@ def test_write_private_text_cleanup_tolerates_unlink_failure(final_env, monkeypa
     monkeypatch.setattr(setup_core.os, "unlink", fail_unlink)
     with pytest.raises(OSError, match="replace failed"):
         setup_core._write_private_text(final_env.authpath / "file", "content")
+
+
+def test_write_private_text_preserves_newline_behavior(final_env):
+    path = final_env.authpath / "text"
+
+    setup_core._write_private_text(path, "line")
+    assert path.read_text(encoding="utf-8") == "line\n"
+
+    setup_core._write_private_text(path, "line\n")
+    assert path.read_text(encoding="utf-8") == "line\n"
+
+    setup_core._write_private_text(path, "line", newline=False)
+    assert path.read_text(encoding="utf-8") == "line"
+
+
+def test_write_private_bytes_preserves_binary_content(final_env):
+    path = final_env.authpath / "binary"
+    payload = b"\x00\r\n\xffdata"
+
+    setup_core._write_private_bytes(path, payload)
+
+    assert path.read_bytes() == payload
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_write_private_text_uses_owner_only_permissions(final_env):
+    path = final_env.authpath / "secret"
+
+    setup_core._write_private_text(path, "secret")
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_write_private_file_cleans_temp_on_write_failure(final_env, monkeypatch):
+    def fail_fsync(_fd):
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(setup_core.os, "fsync", fail_fsync)
+    path = final_env.authpath / "file"
+
+    with pytest.raises(OSError, match="fsync failed"):
+        setup_core._write_private_text(path, "content")
+
+    assert not path.exists()
+    assert not [
+        item for item in final_env.authpath.iterdir() if item.name.startswith(".file.")
+    ]
 
 
 def test_backup_file_ignores_chmod_failure(final_env, monkeypatch):
