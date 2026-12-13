@@ -50,6 +50,13 @@
   control, plus Cloud/FleetAPI/v1r auth panels on hybrid gateway cards.
 - Cloud Energy settings in the setup wizard, with labels, descriptions,
   minimum values and cloud-auth prerequisite warnings.
+- Contextual prerequisite hints in the setup Settings tab and on the affected
+  gateway cards for Battery dispatch, MQTT controls, Cloud Energy/read
+  fallback, WiFi-v1r fallback and Local-first. Gateway fields are focused
+  directly and settings requirements link back to the Settings tab; if the
+  needed gateway field is hidden in the selected connection mode, the hint
+  offers **choose mode** instead. Nothing is enabled automatically, the save is
+  never blocked, and Site ID hints stay optional.
 - Read-only gateway network status (Wi-Fi, Ethernet, cellular and signal
   strength) in the setup diagnostics; MAC, IPv4 and SSID are not requested.
 - Authorized-key management in the setup wizard: list the gateway keys and
@@ -74,6 +81,57 @@
   changes.
 
 **Fixed:**
+- **Setup wizard edit, save and verification safety** - editing a gateway or
+  setting now resets the saved state, and Activate only opens for the exact
+  saved snapshot. Back/Continue keep in-progress form values instead of
+  rebuilding the gateway and settings forms, including an intentionally empty
+  gateway list. A successful save refreshes the status source, state and error
+  fields, remembers the saved gateway IDs, and fills the effective site ID from
+  existing auth files. The stepper highlights the active step and remains
+  clickable, and the auth-panel fields have accessible names. Concurrent
+  read-only v1r actions are serialized per gateway, and edits made during an
+  in-flight save are kept for the next save. The v1r verification check is
+  read-only:
+  it reuses an existing RSA key and token without generating keys, refreshing
+  tokens or writing auth files. Stale RSA paths are validated only for
+  TEDAPI-v1r/hybrid modes. Site IDs must be numeric and are persisted in the
+  YAML settings block; the v1r login panel now offers a Tesla auth region.
+  A configuration file that becomes malformed after startup can be replaced
+  through the explicit `replace_malformed` save flag, and the environment
+  migration section is limited to env-managed setups or file setups with
+  environment overrides. The auth-file check no longer inspects the working
+  directory when no auth path is configured.
+- **Setup wizard save and warning regressions** - normal Save and Write to YAML
+  clicks no longer pass a DOM event as `replace_malformed` (which caused a 422
+  validation error and skipped the environment-migration confirmation). A
+  deleted configuration file no longer leaves a stale startup revision that
+  blocked the next save, the MQTT warning shows the configured topic prefix,
+  and read-only warnings distinguish environment-managed configuration from an
+  unwritable file.
+- **Setup UI polish** - Cards/Kiosk are marked as Console cross-links, Access
+  and status cards share a height, Gateways/Settings/Review headings share one
+  height, the read-only notice sits once above the wizard on every step, nested
+  auth panels and mobile card padding follow Console, the gateway-card accent
+  is removed and the footer shows the server version and Console/API/GitHub
+  links. Activate has a Back button,
+  gateway passwords can be cleared, the FleetAPI text uses `your-domain`
+  instead of a placeholder, authorized-key counts stay visible, and
+  credential-like gateway error text is redacted. The v1r connection test now
+  shares the per-gateway action lock, and malformed retries no longer repeat
+  the overwrite confirmation.
+- **Environment-managed YAML write** - the setup warning now explains that the
+  environment configuration must be migrated before saving, and offers
+  **Write to YAML** on the Gateways, Settings and Review steps. Writing merges
+  the current environment values with the form overrides, writes the YAML with
+  a backup, and keeps environment precedence until the variables are removed
+  and the server restarts. Status exposes `can_write_yaml` and `write_yaml_path`;
+  `POST /api/setup/write-yaml` performs the write.
+- **Setup wizard first-run and failure states** - a missing `PW_CONFIG` file is
+  treated as an unconfigured target instead of an unreadable file, so the wizard
+  can create it without a replace confirmation. The configuration state badge
+  now uses warning and error colors, save failures appear on the Review step
+  with the button restored, and prerequisite chips stack cleanly on narrow
+  screens.
 - **Cloud site binding recovers from a failed site lookup** - when the hybrid
   cloud connection starts and the Tesla site lookup fails (error or timeout),
   the server now retries it in the background, backing off from 60 seconds to

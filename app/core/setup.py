@@ -1,5 +1,6 @@
 """Setup wizard service: status, validation, and atomic configuration."""
 
+import atexit
 import base64
 import hashlib
 import hmac
@@ -7,6 +8,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -45,6 +47,8 @@ from app.models.setup import (
     SetupAuthTokensResult,
     SetupDeleteConfigRequest,
     SetupDeleteConfigResult,
+    SetupDependency,
+    SetupDependencyRequirement,
     SetupDiagnosticResult,
     SetupDiagnosticStep,
     SetupEnvImportRequest,
@@ -143,10 +147,22 @@ def _secret(value: Optional[SecretStr]) -> Optional[str]:
     return text or None
 
 
+_URI_USERINFO_RE = re.compile(r"(?i)\b(https?://)([^/\s:@]+):([^@\s/]+)@")
+_BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+")
+_CREDENTIAL_RE = re.compile(
+    r"(?i)\b([a-z0-9_]*(?:password|passwd|pwd|token|secret|api[_-]?key|"
+    r"authorization|cookie)[a-z0-9_]*)\b"
+    r"(\s*[:=]\s*)([^\s,;]+)"
+)
+
+
 def _masked_error(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
     text = " ".join(str(value).split())
+    text = _URI_USERINFO_RE.sub(r"\1***@", text)
+    text = _BEARER_RE.sub(r"\1 ***", text)
+    text = _CREDENTIAL_RE.sub(r"\1\2***", text)
     return text[:300]
 
 
@@ -193,6 +209,44 @@ def _effective_path() -> Optional[str]:
         return settings.config_path
     if settings.config_source == "none":
         return default_config_path()
+    return None
+
+
+def _effective_site_id(
+    configs: List[GatewayConfig], options: Optional[Dict[str, Any]] = None
+) -> Optional[str]:
+    """Resolve the site ID from options, auth paths or FleetAPI configs."""
+    options = options or {}
+    configured = str(options.get("siteid") or "").strip()
+    if configured.isdigit():
+        return configured
+    authpaths = [str(config.authpath) for config in configs if config.authpath]
+    global_authpath = options.get("pw_authpath") or settings.pw_authpath
+    if global_authpath:
+        authpaths.append(str(global_authpath))
+    seen = set()
+    for authpath in authpaths:
+        expanded = os.path.expanduser(authpath)
+        if expanded in seen:
+            continue
+        seen.add(expanded)
+        path = Path(expanded)
+        try:
+            site = (path / ".pypowerwall.site").read_text(encoding="utf-8").strip()
+        except OSError:
+            site = ""
+        if site.isdigit():
+            return site
+        try:
+            fleet = json.loads(
+                (path / ".pypowerwall.fleetapi").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            continue
+        if isinstance(fleet, dict) and fleet.get("site_id") is not None:
+            site = str(fleet["site_id"]).strip()
+            if site.isdigit():
+                return site
     return None
 
 
@@ -323,6 +377,13 @@ def get_setup_status() -> SetupStatus:
                 config_changed = True
                 current_config_error = None
 
+    reported_source = source
+    if source == "none" and path and Path(path).exists():
+        # The wizard can create the default file after startup. Report the
+        # pending source so the status card and delete action stay accurate
+        # before the restart.
+        reported_source = "default_file"
+
     state = "unconfigured"
     if source == "none":
         state = "unconfigured"
@@ -349,6 +410,13 @@ def get_setup_status() -> SetupStatus:
     can_write = bool(
         path and writable and source in {"none", "default_file", "pw_config"}
     )
+    can_write_yaml = False
+    write_yaml_path = None
+    if source in {"pw_gateways", "legacy_env"}:
+        candidate = os.path.abspath(default_config_path())
+        if _is_writable(candidate):
+            can_write_yaml = True
+            write_yaml_path = candidate
     setup_recommended = state in {
         "unconfigured",
         "invalid",
@@ -365,7 +433,7 @@ def get_setup_status() -> SetupStatus:
             masked_settings[name] = value
 
     settings_keys: List[str] = []
-    if path and source in {"default_file", "pw_config"}:
+    if path and reported_source in {"default_file", "pw_config"}:
         try:
             doc, _ = _read_doc(path)
             block = doc.get("settings")
@@ -386,9 +454,7 @@ def get_setup_status() -> SetupStatus:
             "The configuration file changed since startup; restart the "
             "server/container to activate it."
         )
-    if settings.control_secret:
-        warnings.append("The setup API uses PW_CONTROL_SECRET as the admin token.")
-    else:
+    if not settings.control_secret:
         warnings.append(
             "No PW_CONTROL_SECRET is set. Use the bootstrap token printed once "
             "in the server log. The bootstrap token is per process; set "
@@ -397,7 +463,7 @@ def get_setup_status() -> SetupStatus:
 
     return SetupStatus(
         state=state,
-        config_source=source,
+        config_source=reported_source,
         config_path=path,
         config_writable=writable,
         config_revision=settings.config_revision,
@@ -408,14 +474,24 @@ def get_setup_status() -> SetupStatus:
         gateway_count=len(settings.gateways),
         gateways=gateway_summaries,
         gateway_configs=[_editable_gateway(config) for config in settings.gateways],
+        effective_siteid=_effective_site_id(
+            settings.gateways,
+            {
+                "siteid": settings.siteid,
+                "pw_authpath": settings.pw_authpath,
+            },
+        ),
         setup_recommended=setup_recommended,
         can_write=can_write,
         can_test=bool(settings.gateways),
         restart_required=config_changed,
         control_enabled=bool(settings.control_secret),
-        settings_source=source,
+        settings_source=reported_source,
         settings_keys=settings_keys,
         settings=masked_settings,
+        env_migration_available=_env_migration_available(reported_source),
+        can_write_yaml=can_write_yaml,
+        write_yaml_path=write_yaml_path,
     )
 
 
@@ -601,7 +677,8 @@ def _validate_gateway(
                 message="Auth path is required for Cloud and FleetAPI modes.",
             )
         )
-    _validate_path("rsa_key_path", rsa_key, issues, must_exist=True)
+    if item.mode in {"tedapi_v1r", "hybrid", "hybrid_fleetapi"}:
+        _validate_path("rsa_key_path", rsa_key, issues, must_exist=True)
     _validate_path(
         "authpath",
         authpath,
@@ -757,7 +834,7 @@ def _authorized_clients_payload(
     payload = pw.authorized_clients(details=details, force=True)
     if not isinstance(payload, dict):
         raise ValueError(
-            "The gateway did not return authorized clients. This needs a "
+            "The gateway did not return authorized keys. This needs a "
             "TEDAPI or signed v1r connection."
         )
     clients = payload.get("clients")
@@ -776,6 +853,183 @@ def _authorized_clients_payload(
     return clients, payload.get("enable_line_switch_off")
 
 
+# The setup wizard opens its own read-only Powerwall connection for gateway
+# actions. A fresh v1r login costs a second or more, so the list and the
+# details toggle would otherwise pay that cost twice. Keep the read-only
+# client briefly so both calls share one login; every request still reads the
+# gateway with force=True. The key contains hashes of the credentials and is
+# never logged. Removal invalidates the entry.
+_AUTHORIZED_CLIENTS_CACHE_TTL = 30.0
+_AUTHORIZED_CLIENTS_CACHE_GUARD = threading.Lock()
+_AUTHORIZED_CLIENTS_CACHE: Dict[str, Tuple[float, Any, tempfile.TemporaryDirectory]] = (
+    {}
+)
+_AUTHORIZED_CLIENTS_CACHE_LOCKS: Dict[str, threading.Lock] = {}
+_GATEWAY_ACTION_LOCKS: Dict[str, Any] = {}
+_GATEWAY_ACTION_LOCKS_GUARD = threading.Lock()
+
+
+def _authorized_clients_cache_key(config: GatewayConfig) -> str:
+    def digest(value: Any) -> str:
+        text = "" if value is None else str(value)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    material = {
+        "id": config.id,
+        "host": config.host,
+        "port": config.port,
+        "gw_pwd": digest(config.gw_pwd),
+        "password": digest(config.password),
+        "rsa_key_path": config.rsa_key_path,
+        "wifi_host": config.wifi_host,
+        "email": config.email,
+        "authpath": config.authpath,
+        "timezone": config.timezone,
+    }
+    return hashlib.sha256(
+        json.dumps(material, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _close_setup_powerwall(
+    pw: Any, tempdir: Optional[tempfile.TemporaryDirectory]
+) -> None:
+    """Close a setup-only gateway session and its temporary cache."""
+    try:
+        close = getattr(getattr(pw, "tedapi", None), "close_session", None)
+        if callable(close):
+            close()
+    except Exception:
+        pass
+    if tempdir is not None:
+        try:
+            tempdir.cleanup()
+        except Exception:
+            pass
+
+
+def _authorized_clients_lock(key: str) -> threading.Lock:
+    with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+        return _AUTHORIZED_CLIENTS_CACHE_LOCKS.setdefault(key, threading.Lock())
+
+
+def _gateway_action_lock(config: GatewayConfig) -> Any:
+    key = _authorized_clients_cache_key(config)
+    with _GATEWAY_ACTION_LOCKS_GUARD:
+        return _GATEWAY_ACTION_LOCKS.setdefault(key, threading.RLock())
+
+
+def _prune_authorized_clients_cache_locked(
+    now: float,
+) -> List[Tuple[float, Any, tempfile.TemporaryDirectory]]:
+    expired = [
+        key
+        for key, (expires, _pw, _tempdir) in _AUTHORIZED_CLIENTS_CACHE.items()
+        if expires <= now
+        and not (
+            _AUTHORIZED_CLIENTS_CACHE_LOCKS.get(key)
+            and _AUTHORIZED_CLIENTS_CACHE_LOCKS[key].locked()
+        )
+    ]
+    removed = [_AUTHORIZED_CLIENTS_CACHE.pop(key) for key in expired]
+    for key in list(_AUTHORIZED_CLIENTS_CACHE_LOCKS):
+        lock = _AUTHORIZED_CLIENTS_CACHE_LOCKS[key]
+        if key not in _AUTHORIZED_CLIENTS_CACHE and not lock.locked():
+            _AUTHORIZED_CLIENTS_CACHE_LOCKS.pop(key, None)
+    return removed
+
+
+def _clear_authorized_clients_cache() -> None:
+    with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+        entries = list(_AUTHORIZED_CLIENTS_CACHE.values())
+        _AUTHORIZED_CLIENTS_CACHE.clear()
+        _AUTHORIZED_CLIENTS_CACHE_LOCKS.clear()
+    for _, pw, tempdir in entries:
+        _close_setup_powerwall(pw, tempdir)
+
+
+atexit.register(_clear_authorized_clients_cache)
+
+
+def _invalidate_authorized_clients_cache(config: GatewayConfig) -> None:
+    key = _authorized_clients_cache_key(config)
+    lock = _authorized_clients_lock(key)
+    with lock:
+        with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+            entry = _AUTHORIZED_CLIENTS_CACHE.pop(key, None)
+        if entry is not None:
+            _close_setup_powerwall(entry[1], entry[2])
+
+
+def _expire_authorized_clients_cache_entry(
+    key: str, entry: Tuple[float, Any, tempfile.TemporaryDirectory]
+) -> None:
+    lock = _authorized_clients_lock(key)
+    with lock:
+        with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+            if _AUTHORIZED_CLIENTS_CACHE.get(key) is not entry:
+                return
+            _AUTHORIZED_CLIENTS_CACHE.pop(key, None)
+        _close_setup_powerwall(entry[1], entry[2])
+
+
+def _read_authorized_clients(
+    config: GatewayConfig, details: bool
+) -> Tuple[List[Dict[str, Any]], Optional[bool]]:
+    with _gateway_action_lock(config):
+        return _read_authorized_clients_locked(config, details)
+
+
+def _read_authorized_clients_locked(
+    config: GatewayConfig, details: bool
+) -> Tuple[List[Dict[str, Any]], Optional[bool]]:
+    key = _authorized_clients_cache_key(config)
+    lock = _authorized_clients_lock(key)
+    with lock:
+        now = time.monotonic()
+        with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+            expired = _prune_authorized_clients_cache_locked(now)
+            entry = _AUTHORIZED_CLIENTS_CACHE.get(key)
+            stale = None
+            if entry is not None and entry[0] <= now:
+                stale = _AUTHORIZED_CLIENTS_CACHE.pop(key)
+                entry = None
+        for _, pw, tempdir in expired + ([stale] if stale else []):
+            _close_setup_powerwall(pw, tempdir)
+        if entry is not None:
+            try:
+                return _authorized_clients_payload(entry[1], details)
+            except Exception:
+                with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+                    removed = _AUTHORIZED_CLIENTS_CACHE.pop(key, None)
+                if removed is not None:
+                    _close_setup_powerwall(removed[1], removed[2])
+                raise
+        pw, tempdir = _open_gateway_powerwall(config)
+        entry = (
+            time.monotonic() + _AUTHORIZED_CLIENTS_CACHE_TTL,
+            pw,
+            tempdir,
+        )
+        with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+            _AUTHORIZED_CLIENTS_CACHE[key] = entry
+        timer = threading.Timer(
+            _AUTHORIZED_CLIENTS_CACHE_TTL,
+            _expire_authorized_clients_cache_entry,
+            args=(key, entry),
+        )
+        timer.daemon = True
+        timer.start()
+        try:
+            return _authorized_clients_payload(pw, details)
+        except Exception:
+            with _AUTHORIZED_CLIENTS_CACHE_GUARD:
+                removed = _AUTHORIZED_CLIENTS_CACHE.pop(key, None)
+            if removed is not None:
+                _close_setup_powerwall(removed[1], removed[2])
+            raise
+
+
 def v1r_authorized_clients(
     item: SetupGatewayInput,
     details: bool = False,
@@ -783,11 +1037,7 @@ def v1r_authorized_clients(
 ) -> SetupAuthorizedClientsResult:
     """List the gateway's paired keys. Read-only; works in TEDAPI and v1r."""
     config = _resolved_action_gateway(item, existing)
-    pw, tempdir = _open_gateway_powerwall(config)
-    try:
-        clients, line_switch = _authorized_clients_payload(pw, details)
-    finally:
-        tempdir.cleanup()
+    clients, line_switch = _read_authorized_clients(config, details)
     return SetupAuthorizedClientsResult(
         clients=clients,
         enable_line_switch_off=line_switch,
@@ -801,6 +1051,15 @@ def v1r_remove_authorized_client(
 ) -> SetupRemoveAuthorizedClientResult:
     """Remove exactly one authorized client; never bulk, never implicit self."""
     config = _resolved_action_gateway(request, existing)
+    with _gateway_action_lock(config):
+        return _v1r_remove_authorized_client_locked(request, config)
+
+
+def _v1r_remove_authorized_client_locked(
+    request: SetupRemoveAuthorizedClientRequest,
+    config: GatewayConfig,
+) -> SetupRemoveAuthorizedClientResult:
+    _invalidate_authorized_clients_cache(config)
     pw, tempdir = _open_gateway_powerwall(config)
     try:
         clients, _ = _authorized_clients_payload(pw, details=False)
@@ -812,10 +1071,10 @@ def v1r_remove_authorized_client(
             and str(client.get("fingerprint") or "").lower().startswith(prefix)
         ]
         if not matches:
-            raise ValueError("No authorized client matches that fingerprint prefix.")
+            raise ValueError("No authorized key matches that fingerprint prefix.")
         if len(matches) > 1:
             raise ValueError(
-                "That fingerprint prefix matches more than one authorized client; "
+                "That fingerprint prefix matches more than one authorized key; "
                 "use a longer prefix."
             )
         target = matches[0]
@@ -840,7 +1099,7 @@ def v1r_remove_authorized_client(
             # definite failure: the key may already be gone. Never encourage a
             # blind retry.
             message = (
-                "Authorized client removal returned success, but the fresh list "
+                "Authorized key removal returned success, but the fresh list "
                 "could not be read. Check the gateway before retrying."
                 if removed
                 else "Removal was not confirmed and the fresh list could not be "
@@ -848,12 +1107,12 @@ def v1r_remove_authorized_client(
             )
         else:
             message = (
-                "Authorized client removed."
+                "Authorized key removed."
                 if removed
                 else "The gateway did not confirm removal; re-check the list before retrying."
             )
     finally:
-        tempdir.cleanup()
+        _close_setup_powerwall(pw, tempdir)
     return SetupRemoveAuthorizedClientResult(
         clients=fresh,
         enable_line_switch_off=line_switch,
@@ -869,11 +1128,18 @@ def gateway_network_status(
 ) -> SetupNetworkStatusResult:
     """Read the gateway's Wi-Fi/Ethernet/cellular status; never details."""
     config = _resolved_action_gateway(item, existing)
+    with _gateway_action_lock(config):
+        return _gateway_network_status_locked(config)
+
+
+def _gateway_network_status_locked(
+    config: GatewayConfig,
+) -> SetupNetworkStatusResult:
     pw, tempdir = _open_gateway_powerwall(config)
     try:
         status = pw.network_status(details=False, force=True)
     finally:
-        tempdir.cleanup()
+        _close_setup_powerwall(pw, tempdir)
     if not isinstance(status, dict):
         return SetupNetworkStatusResult(
             available=False,
@@ -931,6 +1197,312 @@ def get_setup_schema() -> Dict[str, Any]:
         },
         "settings": fields,
     }
+
+
+def _setting_dependencies(
+    configs: List[GatewayConfig], options: Dict[str, Any]
+) -> List[SetupDependency]:
+    """Advisory prerequisites for the first wizard settings pass.
+
+    These are display hints, not save blockers. Every requirement points at
+    the settings field or gateway field the user has to complete.
+    """
+
+    def requirement(
+        key: str,
+        label: str,
+        satisfied: bool,
+        target: str = "settings",
+        field: Optional[str] = None,
+        gateway_id: Optional[str] = None,
+        optional: bool = False,
+    ) -> SetupDependencyRequirement:
+        return SetupDependencyRequirement(
+            key=key,
+            label=label,
+            satisfied=bool(satisfied),
+            target=target,
+            field=(
+                field if field is not None else (key if target == "settings" else None)
+            ),
+            gateway_id=gateway_id,
+            optional=optional,
+        )
+
+    def truthy(name: str) -> bool:
+        value = options.get(name)
+        if isinstance(value, str):
+            return value.strip().lower() not in {"", "0", "false", "no", "off"}
+        return bool(value)
+
+    def mqtt_controls() -> int:
+        try:
+            return int(options.get("mqtt_controls") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def is_cloud_capable(config: GatewayConfig) -> bool:
+        return bool(
+            config.cloud_mode
+            or config.fleetapi
+            or (
+                config.host
+                and config.email
+                and (config.authpath or options.get("pw_authpath"))
+            )
+        )
+
+    def is_v1r(config: GatewayConfig) -> bool:
+        return bool(config.rsa_key_path)
+
+    def is_wifi_v1r(config: GatewayConfig) -> bool:
+        return bool(config.rsa_key_path and config.wifi_host)
+
+    def is_v1r_or_hybrid(config: GatewayConfig) -> bool:
+        return _setup_mode(config) in {
+            "tedapi_v1r",
+            "hybrid",
+            "hybrid_tedapi",
+            "hybrid_fleetapi",
+        }
+
+    def gateway_id_for(predicate) -> Optional[str]:
+        for config in configs:
+            if predicate(config):
+                return config.id
+        return None
+
+    def gateway_id_or_first(predicate) -> Optional[str]:
+        return gateway_id_for(predicate) or (configs[0].id if configs else None)
+
+    def effective_site_id() -> Optional[str]:
+        return _effective_site_id(configs, options)
+
+    has_v1r = any(is_v1r(config) for config in configs)
+    has_wifi_v1r = any(is_wifi_v1r(config) for config in configs)
+    cloud_capable = any(is_cloud_capable(config) for config in configs)
+    has_v1r_or_hybrid = any(is_v1r_or_hybrid(config) for config in configs)
+    v1r_target = gateway_id_or_first(is_v1r)
+    cloud_config = next(
+        (config for config in configs if is_cloud_capable(config)),
+        configs[0] if configs else None,
+    )
+    cloud_target = cloud_config.id if cloud_config else None
+
+    def cloud_auth_field(config: Optional[GatewayConfig]) -> str:
+        if config is None:
+            return "mode"
+        if not config.email:
+            return "email"
+        if not config.authpath:
+            return "authpath"
+        return "mode"
+
+    cloud_field = "authpath" if cloud_capable else cloud_auth_field(cloud_config)
+    if has_wifi_v1r:
+        wifi_target = gateway_id_for(is_wifi_v1r)
+        wifi_field = "wifi_host"
+    elif has_v1r:
+        wifi_target = gateway_id_for(is_v1r)
+        wifi_field = "wifi_host"
+    else:
+        wifi_target = gateway_id_for(lambda config: bool(config.wifi_host)) or (
+            configs[0].id if configs else None
+        )
+        wifi_field = "rsa_key_path"
+    local_target = gateway_id_or_first(is_v1r_or_hybrid)
+    siteid = effective_site_id()
+
+    dependencies: List[SetupDependency] = []
+    control = requirement("control_secret", "Control secret", truthy("control_secret"))
+    v1r_gateway = requirement(
+        "v1r_gateway",
+        "TEDAPI v1r gateway",
+        has_v1r,
+        "gateways",
+        "rsa_key_path",
+        gateway_id=v1r_target,
+    )
+    cloud_auth = requirement(
+        "cloud_auth",
+        "Cloud/FleetAPI auth",
+        cloud_capable,
+        "gateways",
+        cloud_field,
+        gateway_id=cloud_target,
+    )
+
+    if truthy("battery_dispatch"):
+        dependencies.append(
+            SetupDependency(
+                setting="battery_dispatch",
+                label="Battery dispatch",
+                level="warning",
+                message=(
+                    "Battery dispatch needs a control token and a local "
+                    "TEDAPI v1r gateway."
+                ),
+                requirements=[control, v1r_gateway],
+            )
+        )
+
+    controls = mqtt_controls()
+    if controls:
+        requirements = [
+            control,
+            requirement("mqtt_host", "MQTT host", truthy("mqtt_host")),
+            requirement("mqtt_username", "MQTT username", truthy("mqtt_username")),
+            requirement("mqtt_password", "MQTT password", truthy("mqtt_password")),
+        ]
+        if controls & (16 | 32):
+            requirements.append(v1r_gateway)
+        if controls & 32:
+            requirements.append(
+                requirement(
+                    "battery_dispatch",
+                    "Battery dispatch",
+                    truthy("battery_dispatch"),
+                )
+            )
+        message = "MQTT controls need a control token and authenticated broker access."
+        extras = []
+        if controls & 16:
+            extras.append("Islanding")
+        if controls & 32:
+            extras.append("battery dispatch")
+        if extras:
+            joined = " and ".join(extras)
+            if len(extras) == 1:
+                joined = joined[:1].upper() + joined[1:]
+            message += (
+                " "
+                + joined
+                + (
+                    " also need a v1r gateway."
+                    if len(extras) > 1
+                    else " also needs a v1r gateway."
+                )
+            )
+        dependencies.append(
+            SetupDependency(
+                setting="mqtt_controls",
+                label="MQTT controls",
+                level="warning",
+                message=message,
+                requirements=requirements,
+            )
+        )
+
+    if truthy("cloud_energy"):
+        dependencies.append(
+            SetupDependency(
+                setting="cloud_energy",
+                label="Cloud lifetime energy",
+                level="warning",
+                message=(
+                    "Cloud lifetime energy needs Cloud/FleetAPI auth. A local "
+                    "gateway on a multi-site account also needs a Site ID."
+                ),
+                requirements=[cloud_auth],
+            )
+        )
+    if truthy("cloud_read_fallback"):
+        dependencies.append(
+            SetupDependency(
+                setting="cloud_read_fallback",
+                label="Cloud read fallback",
+                level="warning",
+                message=(
+                    "Cloud read fallback needs Cloud/FleetAPI auth, transport "
+                    "failover and, for multi-site accounts, a Site ID."
+                ),
+                requirements=[
+                    cloud_auth,
+                    requirement("failover", "Transport failover", truthy("failover")),
+                ],
+            )
+        )
+    if (
+        cloud_capable
+        and (truthy("cloud_energy") or truthy("cloud_read_fallback"))
+        and not siteid
+    ):
+        dependencies.append(
+            SetupDependency(
+                setting=(
+                    "cloud_energy" if truthy("cloud_energy") else "cloud_read_fallback"
+                ),
+                label="Site ID",
+                level="info",
+                message=(
+                    "A multi-site Tesla account needs an explicit Site ID; a "
+                    "single-site account works without one."
+                ),
+                requirements=[requirement("siteid", "Site ID", False, optional=True)],
+            )
+        )
+
+    if truthy("wifi_v1r_fallback"):
+        dependencies.append(
+            SetupDependency(
+                setting="wifi_v1r_fallback",
+                label="WiFi v1r fallback",
+                level="warning",
+                message="WiFi v1r fallback needs a v1r gateway with a WiFi host.",
+                requirements=[
+                    requirement(
+                        "v1r_wifi",
+                        "TEDAPI v1r gateway with WiFi host",
+                        has_wifi_v1r,
+                        "gateways",
+                        wifi_field,
+                        gateway_id=wifi_target,
+                    )
+                ],
+            )
+        )
+
+    if truthy("local_first"):
+        dependencies.append(
+            SetupDependency(
+                setting="local_first",
+                label="Local-first",
+                level="warning",
+                message="Local-first needs a v1r or hybrid gateway.",
+                requirements=[
+                    requirement(
+                        "v1r_hybrid",
+                        "v1r or hybrid gateway",
+                        has_v1r_or_hybrid,
+                        "gateways",
+                        "mode",
+                        gateway_id=local_target,
+                    )
+                ],
+            )
+        )
+
+    for name, label in (
+        ("cloud_energy_refresh", "Cloud energy refresh"),
+        ("cloud_energy_timeout", "Cloud energy timeout"),
+    ):
+        dependencies.append(
+            SetupDependency(
+                setting=name,
+                label=label,
+                level="info",
+                message="Only used when Cloud lifetime energy is enabled.",
+                requirements=[
+                    requirement(
+                        "cloud_energy",
+                        "Cloud lifetime energy",
+                        truthy("cloud_energy"),
+                    )
+                ],
+            )
+        )
+
+    return dependencies
 
 
 def validate_setup_request(
@@ -1112,10 +1684,13 @@ def validate_setup_request(
         )
         for config in configs
     )
-    if (
-        effective_options.get("cloud_read_fallback")
-        or effective_options.get("cloud_energy")
-    ) and not cloud_capable:
+    cloud_settings = []
+    if effective_options.get("cloud_read_fallback"):
+        cloud_settings.append("Cloud read fallback")
+    if effective_options.get("cloud_energy"):
+        cloud_settings.append("Cloud lifetime energy")
+    if cloud_settings and not cloud_capable:
+        subject = " and ".join(cloud_settings)
         issues.append(
             SetupValidationIssue(
                 field=(
@@ -1124,8 +1699,10 @@ def validate_setup_request(
                     else "options.cloud"
                 ),
                 message=(
-                    "Cloud read fallback and cloud energy require a Cloud, "
-                    "FleetAPI, or local gateway with Tesla email and auth path."
+                    subject
+                    + (" requires " if len(cloud_settings) == 1 else " require ")
+                    + "Cloud/FleetAPI auth or a local gateway with a Tesla "
+                    "email and auth path."
                 ),
                 severity="warning",
             )
@@ -1136,12 +1713,12 @@ def validate_setup_request(
         issues.append(
             SetupValidationIssue(
                 field="options.wifi_v1r_fallback",
-                message="WiFi v1r fallback requires a v1r gateway with wifi_host.",
+                message=("WiFi v1r fallback requires a v1r gateway with a WiFi host."),
                 severity="warning",
             )
         )
     if effective_options.get("local_first") and not (
-        modes & {"tedapi_v1r", "hybrid", "hybrid_tedapi"}
+        modes & {"tedapi_v1r", "hybrid", "hybrid_tedapi", "hybrid_fleetapi"}
     ):
         issues.append(
             SetupValidationIssue(
@@ -1163,8 +1740,14 @@ def validate_setup_request(
 
     errors = [issue for issue in issues if issue.severity == "error"]
     warnings = [issue for issue in issues if issue.severity == "warning"]
+    dependencies = _setting_dependencies(configs, effective_options)
     return (
-        SetupValidationResult(valid=not errors, errors=errors, warnings=warnings),
+        SetupValidationResult(
+            valid=not errors,
+            errors=errors,
+            warnings=warnings,
+            dependencies=dependencies,
+        ),
         configs,
         validated_options,
     )
@@ -1235,7 +1818,7 @@ def apply_setup_request(
             try:
                 existing_doc, _ = _read_doc(path)
             except Exception:
-                if not settings.config_error:
+                if not settings.config_error and not request.replace_malformed:
                     raise ValueError(
                         "existing configuration cannot be merged; repair the file "
                         "manually or reload after fixing it"
@@ -1316,6 +1899,124 @@ def apply_setup_request(
         )
 
 
+def write_setup_yaml(
+    request: SetupConfigureRequest,
+) -> SetupConfigureResult:
+    """Write form values to YAML while environment variables stay active.
+
+    The running configuration remains environment-managed. The written file is
+    complete (current environment values plus form overrides) so it becomes the
+    active configuration after the environment variables are removed and the
+    server is restarted.
+    """
+    if settings.config_source not in {"pw_gateways", "legacy_env"}:
+        raise ValueError(
+            "writing to YAML is only available for environment-managed configurations"
+        )
+    path = os.path.abspath(default_config_path())
+    if not _is_writable(path):
+        raise ValueError("YAML write target is not writable")
+
+    with _CONFIG_LOCK:
+        existing_doc: Dict[str, Any] = {}
+        malformed_existing = False
+        if Path(path).exists():
+            raw = Path(path).read_bytes()
+            if request.expected_revision and request.expected_revision != _revision(
+                raw
+            ):
+                raise ValueError("configuration changed; reload the setup page")
+            try:
+                existing_doc, _ = _read_doc(path)
+            except Exception:
+                if not request.replace_malformed:
+                    raise ValueError(
+                        "existing configuration cannot be merged; repair the file "
+                        "manually or reload after fixing it"
+                    )
+                malformed_existing = True
+                existing_doc = {}
+        elif request.expected_revision:
+            raise ValueError("configuration changed; reload the setup page")
+
+        runtime_gateways = [
+            config.model_dump(exclude_none=True) for config in settings.gateways
+        ]
+        validation_doc = (
+            {"gateways": runtime_gateways} if runtime_gateways else existing_doc
+        )
+        result, configs, options = validate_setup_request(request, validation_doc)
+        if not result.valid:
+            raise ValueError("; ".join(issue.message for issue in result.errors))
+
+        existing_entries = existing_doc.get("gateways", [])
+        if not isinstance(existing_entries, list):
+            existing_entries = []
+        existing_by_id = {
+            str(gw.get("id")): gw
+            for gw in existing_entries
+            if isinstance(gw, dict) and gw.get("id")
+        }
+        doc = dict(existing_doc)
+        doc["gateways"] = [
+            _gateway_dict_with_unknown(config, existing_by_id.get(config.id))
+            for config in configs
+        ]
+
+        current = _env_import_document()
+        server_doc = doc.get("server")
+        if not isinstance(server_doc, dict):
+            server_doc = {}
+        server_doc.update(current.get("server", {}))
+        server_doc.update(
+            {
+                target: options[name]
+                for name, target in _SERVER_OPTION_MAP.items()
+                if name in options
+            }
+        )
+        doc["server"] = server_doc
+
+        existing_options = doc.get("settings")
+        if not isinstance(existing_options, dict):
+            existing_options = {}
+        merged_options = dict(existing_options)
+        merged_options.update(current.get("settings", {}))
+        merged_options.update(
+            {
+                key: value
+                for key, value in options.items()
+                if key not in _SERVER_OPTION_MAP
+            }
+        )
+        if merged_options:
+            doc["settings"] = merged_options
+        else:
+            doc.pop("settings", None)
+
+        revision, backup = _write_atomic(path, doc)
+
+    warnings = [issue.message for issue in result.warnings]
+    warnings.append(
+        "Configuration written to YAML. Environment variables still take "
+        "precedence until they are removed and the server is restarted."
+    )
+    if malformed_existing:
+        warnings.append(
+            "The existing configuration file could not be parsed and was "
+            f"replaced; a backup was written to {backup}."
+        )
+    return SetupConfigureResult(
+        saved=True,
+        written=True,
+        restart_required=True,
+        config_path=path,
+        backup_path=backup,
+        revision=revision,
+        warnings=warnings,
+    )
+
+
 def delete_setup_config(
     request: SetupDeleteConfigRequest,
 ) -> SetupDeleteConfigResult:
@@ -1347,6 +2048,82 @@ def delete_setup_config(
         backup_path=backup,
         message=("Configuration file deleted; restart the server/container to apply."),
     )
+
+
+def _test_tedapi_v1r(
+    item: SetupGatewayInput,
+    steps: List[SetupDiagnosticStep],
+    warnings: List[str],
+) -> SetupDiagnosticResult:
+    """Run the signed v1r diagnostic; callers hold the gateway action lock."""
+    try:
+        from pypowerwall.tedapi.tedapi_v1r import TEDAPIv1r
+
+        secret = _secret(item.password)
+        if not secret and item.gw_pwd:
+            secret = _secret(item.gw_pwd)
+            secret = secret[-5:] if secret else None
+        if not secret:
+            raise ValueError("customer password is required for v1r")
+        v1r = TEDAPIv1r(
+            item.host,
+            secret,
+            item.rsa_key_path,
+            timeout=5,
+            poolmaxsize=5,
+        )
+        if not v1r.login():
+            steps.append(
+                SetupDiagnosticStep(
+                    key="auth",
+                    label="Authentication",
+                    status="failed",
+                    detail="v1r customer login failed",
+                )
+            )
+            return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
+        din = v1r.get_din()
+        if not din:
+            raise ValueError("v1r DIN request failed")
+        config = v1r.get_config_v1r(din)
+        if not isinstance(config, dict) or not config:
+            raise ValueError(
+                "signed v1r config request returned no data; the key may "
+                "be unregistered or v1r may be unsupported for this gateway"
+            )
+        steps.append(
+            SetupDiagnosticStep(
+                key="auth",
+                label="Authentication",
+                status="success",
+                detail=f"DIN {din} accepted; v1r key fingerprint verified",
+            )
+        )
+        steps.append(
+            SetupDiagnosticStep(
+                key="data",
+                label="Gateway data",
+                status="success",
+                detail="Signed v1r config received",
+            )
+        )
+        return SetupDiagnosticResult(
+            ok=True,
+            steps=steps,
+            detected_mode="TEDAPI v1r",
+            detected_type=item.type,
+            warnings=warnings,
+        )
+    except Exception as exc:
+        steps.append(
+            SetupDiagnosticStep(
+                key="auth",
+                label="Authentication and data",
+                status="failed",
+                detail=_diagnostic_detail(exc),
+            )
+        )
+        return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
 
 
 def test_gateway_connection(
@@ -1627,76 +2404,13 @@ def test_gateway_connection(
         return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
 
     if item.mode == "tedapi_v1r":
-        try:
-            from pypowerwall.tedapi.tedapi_v1r import TEDAPIv1r
-
-            secret = _secret(item.password)
-            if not secret and item.gw_pwd:
-                secret = _secret(item.gw_pwd)
-                secret = secret[-5:] if secret else None
-            if not secret:
-                raise ValueError("customer password is required for v1r")
-            v1r = TEDAPIv1r(
-                item.host,
-                secret,
-                item.rsa_key_path,
-                timeout=5,
-                poolmaxsize=5,
-            )
-            if not v1r.login():
-                steps.append(
-                    SetupDiagnosticStep(
-                        key="auth",
-                        label="Authentication",
-                        status="failed",
-                        detail="v1r customer login failed",
-                    )
-                )
-                return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
-            din = v1r.get_din()
-            if not din:
-                raise ValueError("v1r DIN request failed")
-            config = v1r.get_config_v1r(din)
-            if not isinstance(config, dict) or not config:
-                raise ValueError(
-                    "signed v1r config request returned no data; the key may "
-                    "be unregistered or v1r may be unsupported for this gateway"
-                )
-            steps.append(
-                SetupDiagnosticStep(
-                    key="auth",
-                    label="Authentication",
-                    status="success",
-                    detail=f"DIN {din} accepted; v1r key fingerprint verified",
-                )
-            )
-            steps.append(
-                SetupDiagnosticStep(
-                    key="data",
-                    label="Gateway data",
-                    status="success",
-                    detail="Signed v1r config received",
-                )
-            )
-            return SetupDiagnosticResult(
-                ok=True,
-                steps=steps,
-                detected_mode="TEDAPI v1r",
-                detected_type=item.type,
-                warnings=warnings,
-            )
-        except Exception as exc:
-            steps.append(
-                SetupDiagnosticStep(
-                    key="auth",
-                    label="Authentication and data",
-                    status="failed",
-                    detail=_diagnostic_detail(exc),
-                )
-            )
-            return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
+        with _gateway_action_lock(config):
+            return _test_tedapi_v1r(item, steps, warnings)
     cachefile = None
     tempdir = None
+    pw = None
+    action_lock = _gateway_action_lock(config)
+    action_lock.acquire()
     try:
         tempdir = tempfile.TemporaryDirectory(prefix="pws-setup-")
         cachefile = os.path.join(tempdir.name, ".powerwall")
@@ -1786,20 +2500,24 @@ def test_gateway_connection(
         )
         return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
     finally:
-        if tempdir is not None:
-            tempdir.cleanup()
+        _close_setup_powerwall(pw, tempdir)
+        action_lock.release()
 
 
 def auth_status(mode: str, authpath: Optional[str] = None) -> Dict[str, Any]:
     """Report external Tesla auth files without reading token contents."""
     fleet = mode == "fleetapi"
-    path = Path(os.path.expanduser(authpath or settings.pw_authpath or ""))
+    configured_path = authpath or settings.pw_authpath
     names = {
         "auth": ".pypowerwall.auth",
         "site": ".pypowerwall.site",
         "fleetapi": ".pypowerwall.fleetapi",
     }
-    files = {key: (path / name).is_file() for key, name in names.items()}
+    files = {key: False for key in names}
+    resolved_path: Optional[Path] = None
+    if configured_path:
+        resolved_path = Path(os.path.expanduser(configured_path))
+        files = {key: (resolved_path / name).is_file() for key, name in names.items()}
     ready = (
         files["fleetapi"]
         if fleet
@@ -1814,9 +2532,15 @@ def auth_status(mode: str, authpath: Optional[str] = None) -> Dict[str, Any]:
         "Run the command in the server container or host with the auth path mounted.",
         "The wizard verifies the files but never refreshes Tesla tokens.",
     ]
+    if resolved_path is None:
+        notes.insert(
+            0,
+            "No auth path is configured; set Auth path or PW_AUTH_PATH before "
+            "checking Tesla auth files.",
+        )
     return {
         "mode": "fleetapi" if fleet else "cloud",
-        "authpath": str(path) if authpath or settings.pw_authpath else None,
+        "authpath": str(resolved_path) if resolved_path is not None else None,
         "files": files,
         "ready": ready,
         "command": command,
@@ -1824,7 +2548,7 @@ def auth_status(mode: str, authpath: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
-def _v1r_path(authpath: Optional[str] = None) -> Path:
+def _v1r_path(authpath: Optional[str] = None, create: bool = True) -> Path:
     raw = authpath or settings.pw_authpath
     root = (
         Path(os.path.expanduser(raw))
@@ -1833,7 +2557,8 @@ def _v1r_path(authpath: Optional[str] = None) -> Path:
     )
     if root.exists() and not root.is_dir():
         raise ValueError("authpath is not a directory")
-    root.mkdir(parents=True, exist_ok=True)
+    if create:
+        root.mkdir(parents=True, exist_ok=True)
     return root
 
 
@@ -1848,6 +2573,31 @@ def _v1r_key_material(root: Path) -> Tuple[bytes, str, Path, Path]:
         root / "tedapi_rsa_private.pem",
         root / "tedapi_rsa_public.der",
     )
+
+
+def _v1r_existing_key_material(root: Path) -> Tuple[bytes, str, Path, Path]:
+    """Read the existing v1r key without generating or writing anything."""
+    from cryptography.hazmat.primitives import serialization
+
+    private_key_path = root / "tedapi_rsa_private.pem"
+    public_key_path = root / "tedapi_rsa_public.der"
+    if not private_key_path.is_file():
+        raise ValueError(
+            "no v1r RSA key found; generate a key before checking verification"
+        )
+    try:
+        private_key = serialization.load_pem_private_key(
+            private_key_path.read_bytes(),
+            password=None,
+        )
+        public_der = private_key.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.PKCS1,
+        )
+    except Exception as exc:
+        raise ValueError("the v1r RSA key could not be read") from exc
+    fingerprint = hashlib.sha256(public_der).hexdigest()
+    return public_der, fingerprint, private_key_path, public_key_path
 
 
 def v1r_key(authpath: Optional[str] = None) -> Dict[str, Any]:
@@ -1908,7 +2658,11 @@ def _v1r_refresh_auth(root: Path, email: Optional[str] = None) -> Tuple[str, str
     return str(new_data["access_token"]), str(account_email)
 
 
-def _v1r_auth_token(root: Path, email: Optional[str] = None) -> Tuple[str, str]:
+def _v1r_auth_token(
+    root: Path,
+    email: Optional[str] = None,
+    allow_refresh: bool = True,
+) -> Tuple[str, str]:
     """Return the code-exchange Owner API access token and its account email."""
     auth_file = root / ".pypowerwall.auth"
     if not auth_file.is_file():
@@ -1932,6 +2686,11 @@ def _v1r_auth_token(root: Path, email: Optional[str] = None) -> Tuple[str, str]:
     token = sso.get("access_token")
     expires_at = int(sso.get("expires_at") or 0)
     if not token or (expires_at and expires_at <= int(time.time()) + 30):
+        if not allow_refresh:
+            raise ValueError(
+                "the Tesla access token has expired; sign in again before "
+                "checking verification"
+            )
         return _v1r_refresh_auth(root, account_email)
     return str(token), str(account_email)
 
@@ -2194,18 +2953,29 @@ def v1r_register(request: SetupV1rRegisterRequest) -> SetupV1rResult:
 
 
 def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
-    """Check the gateway's verification state for the canonical v1r key."""
+    """Check the gateway's verification state for the canonical v1r key.
+
+    This endpoint is read-only: it uses the existing key and token without
+    generating keys, refreshing tokens, or writing auth files.
+    """
     from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
 
-    root = _v1r_path(request.authpath)
-    public_der, fingerprint, private_key_path, public_key_path = _v1r_key_material(root)
     siteid = (request.siteid or "").strip()
     if not siteid.isdigit():
         raise ValueError("a numeric Tesla siteid is required")
+    root = _v1r_path(request.authpath, create=False)
+    public_der, fingerprint, private_key_path, public_key_path = (
+        _v1r_existing_key_material(root)
+    )
     payload = _v1r_status_payload()
     if request.method == "fleetapi":
         state = _check_key_state(
-            _fleet_v1r_command(root, siteid, payload),
+            _fleet_v1r_command(
+                root,
+                siteid,
+                payload,
+                allow_refresh=False,
+            ),
             pubkey_der=public_der,
         )
         return _v1r_result(
@@ -2217,21 +2987,13 @@ def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
             email=None,
             state=state,
         )
-    token, email = _v1r_auth_token(root, request.email)
+    token, email = _v1r_auth_token(root, request.email, allow_refresh=False)
     code, response = api_call(
         f"{OWNER_API_BASE}/api/1/energy_sites/{siteid}/command",
         method="POST",
         data=payload,
         token=token,
     )
-    if code in (401, 403):
-        token, email = _v1r_refresh_auth(root, email)
-        code, response = api_call(
-            f"{OWNER_API_BASE}/api/1/energy_sites/{siteid}/command",
-            method="POST",
-            data=payload,
-            token=token,
-        )
     if code in (401, 403):
         raise ValueError(
             "Tesla rejected the access token; sign in again and retry the "
@@ -2500,6 +3262,18 @@ def _env_import_requires_removal() -> bool:
     )
 
 
+def _env_migration_available(source: Optional[str] = None) -> bool:
+    """Env migration is for env-managed setups, not a plain setup file."""
+    active_source = settings.config_source if source is None else source
+    if active_source == "none":
+        path = _effective_path()
+        if path and Path(path).exists():
+            active_source = "default_file"
+    if active_source in {"default_file", "pw_config"}:
+        return bool(_environment_override_names())
+    return True
+
+
 def _env_import_precedence_notes() -> List[str]:
     notes: List[str] = []
     overrides = _environment_override_names()
@@ -2539,6 +3313,11 @@ def _env_import_document() -> Dict[str, Any]:
 
 def env_import_preview() -> Dict[str, Any]:
     """Return a masked YAML preview for migrating env config to PW_CONFIG."""
+    if not _env_migration_available():
+        raise ValueError(
+            "no environment-managed configuration to migrate; the setup file "
+            "is already the active configuration source"
+        )
     doc = _env_import_document()
     for gateway in doc["gateways"]:
         for key in ("gw_pwd", "password"):
@@ -2569,6 +3348,11 @@ def env_import_preview() -> Dict[str, Any]:
 
 def env_import_activate(request: SetupEnvImportRequest) -> SetupEnvImportResult:
     """Write the effective environment configuration to the setup YAML file."""
+    if not _env_migration_available():
+        raise ValueError(
+            "no environment-managed configuration to migrate; the setup file "
+            "is already the active configuration source"
+        )
     source = settings.config_source
     requires_removal = _env_import_requires_removal()
     path = _effective_path() or default_config_path()
@@ -2582,7 +3366,7 @@ def env_import_activate(request: SetupEnvImportRequest) -> SetupEnvImportResult:
             try:
                 existing_doc, _ = _read_doc(path)
             except Exception:
-                if not settings.config_error:
+                if not settings.config_error and not request.replace_malformed:
                     raise ValueError(
                         "existing configuration cannot be merged; repair the file manually"
                     )
@@ -3098,11 +3882,11 @@ def fleet_generate_key(request: SetupFleetKeyRequest) -> SetupFleetKeyResult:
         public_key_pem=public_pem.decode("ascii"),
         message=(
             "FleetAPI key pair created. Host the public key at "
-            "https://{DOMAIN}/.well-known/appspecific/com.tesla.3p.public-key.pem "
+            "https://your-domain/.well-known/appspecific/com.tesla.3p.public-key.pem "
             "and keep the private key on the server."
             if created
             else "Existing FleetAPI key reused. Host its public key at "
-            "https://{DOMAIN}/.well-known/appspecific/com.tesla.3p.public-key.pem."
+            "https://your-domain/.well-known/appspecific/com.tesla.3p.public-key.pem."
         ),
     )
 
@@ -3512,6 +4296,7 @@ def _fleet_v1r_command(
     root: Path,
     siteid: str,
     payload: Dict[str, Any],
+    allow_refresh: bool = True,
 ) -> Any:
     from pypowerwall.fleetapi.fleetapi import _http2_request
 
@@ -3520,6 +4305,10 @@ def _fleet_v1r_command(
         raise ValueError("a numeric Tesla siteid is required")
     config = _fleet_read_config(root)
     if not config.get("access_token"):
+        if not allow_refresh:
+            raise ValueError(
+                "the FleetAPI access token is missing; run Fleet API setup again"
+            )
         config = _fleet_v1r_refresh(root, config)
 
     def request():
@@ -3538,6 +4327,8 @@ def _fleet_v1r_command(
     if response is None:
         raise ValueError("no response from Tesla FleetAPI")
     if response.status_code in (401, 403):
+        if not allow_refresh:
+            raise ValueError("Tesla rejected the FleetAPI access token; sign in again")
         config = _fleet_v1r_refresh(root, config)
         response = request()
         if response is None:

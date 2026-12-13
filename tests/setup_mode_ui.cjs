@@ -12,15 +12,35 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { updateModeFields, collectGateway };\n})();\n'
+    'globalThis.__PWSetupTest = { updateModeFields, collectGateway, effectiveModeNote, markDirty, openStep, selectV1rSiteId, rememberSavedGatewayIds, state, formSnapshot, buildRequest, readOnlySaveNote, settingWarningHtml };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
+const elements = {
+    'global-message': { hidden: true, textContent: '', className: '' },
+    'save-status': { hidden: false, textContent: '', className: '' },
+    'save-result': { hidden: false, textContent: '', className: '' },
+    'config-readonly-panel': {
+        hidden: false,
+        scrollIntoView() {
+            this.scrolled = true;
+        },
+    },
+    'status-warnings': {
+        hidden: false,
+        scrollIntoView() {
+            this.scrolled = true;
+        },
+    },
+};
+
 const context = {
-    window: {},
+    window: { scrollTo() {} },
     document: {
         addEventListener() {},
-        getElementById() { return null; },
+        getElementById(id) { return elements[id] || null; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
     },
     localStorage: {
         getItem() { return null; },
@@ -38,7 +58,20 @@ const context = {
 vm.createContext(context);
 vm.runInContext(exposed, context, { filename: 'setup.js' });
 
-const { updateModeFields, collectGateway } = context.__PWSetupTest;
+const {
+    updateModeFields,
+    collectGateway,
+    effectiveModeNote,
+    markDirty,
+    openStep,
+    selectV1rSiteId,
+    rememberSavedGatewayIds,
+    state,
+    formSnapshot,
+    buildRequest,
+    readOnlySaveNote,
+    settingWarningHtml,
+} = context.__PWSetupTest;
 
 function field(value = '') {
     const node = {
@@ -116,6 +149,36 @@ test('local hides email/authpath and does not send them', () => {
     assert.equal(data.host, '192.168.91.1');
 });
 
+test('v1r plus cloud auth notes the saved Hybrid mode', () => {
+    assert.equal(
+        effectiveModeNote(
+            'tedapi_v1r',
+            'owner@example.com',
+            '/auth',
+            '/keys/tedapi.pem'
+        ),
+        'Saved as Hybrid: local TEDAPI v1r reads + Tesla Cloud control.'
+    );
+});
+
+test('effective mode note requires local credentials and cloud auth', () => {
+    assert.equal(effectiveModeNote('tedapi_v1r', 'owner@example.com', '/auth', ''), '');
+    assert.equal(effectiveModeNote('tedapi_v1r', '', '/auth', '/keys/tedapi.pem'), '');
+    assert.equal(effectiveModeNote('tedapi_v1r', 'owner@example.com', '', '/keys/tedapi.pem'), '');
+    assert.equal(effectiveModeNote('hybrid', 'owner@example.com', '/auth', '/keys/tedapi.pem'), '');
+});
+
+test('TEDAPI and Basic LAN cloud auth notes name their local source', () => {
+    assert.equal(
+        effectiveModeNote('tedapi', 'owner@example.com', '/auth', 'gateway-password'),
+        'Saved as Hybrid: local TEDAPI reads + Tesla Cloud control.'
+    );
+    assert.equal(
+        effectiveModeNote('basic_lan', 'owner@example.com', '/auth', 'customer-password'),
+        'Saved as Hybrid: local Basic LAN reads + Tesla Cloud control.'
+    );
+});
+
 for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r', 'hybrid_tedapi']) {
     test(`${mode} keeps email/authpath available for hybrid cloud control`, () => {
         const { card, modeFields } = makeCard(mode);
@@ -173,3 +236,177 @@ for (const [mode, visible] of Object.entries(tedapiDiagnosticsVisibility)) {
         assert.equal(elements['[data-authorized-clients]'].hidden, !visible);
     });
 }
+
+test('editing after save marks the configuration dirty', () => {
+    state.status = { config_file_revision: 'rev-1' };
+    state.saved = true;
+    state.savedSnapshot = formSnapshot();
+    elements['save-status'].textContent = 'Saved';
+    elements['save-status'].className = 'status-pill ok';
+
+    markDirty();
+
+    assert.equal(state.saved, false);
+    assert.equal(state.savedSnapshot, null);
+    assert.equal(elements['save-status'].textContent, 'Not saved');
+    assert.equal(elements['save-status'].className, 'status-pill');
+});
+
+test('a missing config file sends no stale startup revision', () => {
+    const previous = state.status;
+    try {
+        state.status = {
+            config_file_revision: null,
+            config_revision: 'startup-rev',
+        };
+        assert.equal(buildRequest().expected_revision, null);
+
+        state.status = {
+            config_file_revision: 'current-rev',
+            config_revision: 'startup-rev',
+        };
+        assert.equal(buildRequest().expected_revision, 'current-rev');
+
+        state.status = null;
+        assert.equal(buildRequest().expected_revision, null);
+    } finally {
+        state.status = previous;
+    }
+});
+
+test('read-only notes name the actual write blocker', () => {
+    const previous = state.status;
+    try {
+        state.status = {
+            can_write: true,
+            config_source: 'default_file',
+            config_writable: true,
+        };
+        assert.equal(readOnlySaveNote(), '');
+
+        state.status = {
+            can_write: false,
+            config_source: 'legacy_env',
+            config_writable: true,
+        };
+        assert.match(readOnlySaveNote(), /environment variables or PW_GATEWAYS/);
+
+        state.status = {
+            can_write: false,
+            config_source: 'default_file',
+            config_writable: false,
+        };
+        assert.match(readOnlySaveNote(), /not writable by the server/);
+    } finally {
+        state.status = previous;
+    }
+});
+
+test('MQTT controls warning shows and escapes the configured prefix', () => {
+    const previous = state.initialSettings;
+    try {
+        state.initialSettings = { mqtt_topic_prefix: 'solar<&' };
+        const html = settingWarningHtml('mqtt_controls');
+        assert.ok(!html.includes('{MQTT_TOPIC_PREFIX}'));
+        assert.ok(html.includes('solar&lt;&amp;/+/control/+/set'));
+
+        state.initialSettings = {};
+        assert.ok(
+            settingWarningHtml('mqtt_controls').includes(
+                'pypowerwall/+/control/+/set'
+            )
+        );
+    } finally {
+        state.initialSettings = previous;
+    }
+});
+
+test('Activate on a read-only configuration scrolls instead of duplicating the warning', () => {
+    const previous = {
+        status: state.status,
+        saved: state.saved,
+        step: state.step,
+    };
+    const panel = elements['config-readonly-panel'];
+    panel.hidden = false;
+    panel.scrolled = false;
+    state.status = { can_write: false };
+    state.saved = false;
+    state.step = 4;
+    elements['global-message'].textContent = 'duplicate';
+    elements['global-message'].hidden = false;
+    elements['global-message'].className = 'setup-alert warning';
+
+    try {
+        openStep(5);
+
+        assert.equal(state.step, 4);
+        assert.equal(panel.scrolled, true);
+        assert.equal(elements['global-message'].textContent, '');
+        assert.equal(elements['global-message'].hidden, true);
+        assert.equal(elements['global-message'].className, 'setup-alert');
+    } finally {
+        state.status = previous.status;
+        state.saved = previous.saved;
+        state.step = previous.step;
+        panel.hidden = false;
+        panel.scrolled = false;
+    }
+});
+
+test('Activate is blocked when the saved snapshot no longer matches', () => {
+    state.status = { config_file_revision: 'rev-1' };
+    state.step = 1;
+    state.saved = true;
+    state.savedSnapshot = 'different-snapshot';
+    elements['global-message'].textContent = '';
+
+    openStep(5);
+
+    assert.equal(state.saved, false);
+    assert.equal(state.step, 1);
+    assert.match(elements['global-message'].textContent, /changed since it was saved/);
+});
+
+test('v1r site selection syncs both fields and marks the form dirty', () => {
+    const cardSite = { value: '', dataset: {} };
+    const settingSite = { value: '111', dataset: {} };
+    const original = context.document.querySelectorAll;
+    context.document.querySelectorAll = (selector) =>
+        selector.includes('siteid') ? [cardSite, settingSite] : [];
+    state.saved = true;
+    state.savedSnapshot = 'saved';
+    state.validated = true;
+    elements['save-status'].textContent = 'Saved';
+    elements['save-status'].className = 'status-pill ok';
+
+    try {
+        selectV1rSiteId('222');
+    } finally {
+        context.document.querySelectorAll = original;
+    }
+
+    assert.equal(cardSite.value, '222');
+    assert.equal(settingSite.value, '222');
+    assert.equal(state.saved, false);
+    assert.equal(state.savedSnapshot, null);
+    assert.equal(state.validated, false);
+});
+
+test('saved gateway IDs become the next original IDs', () => {
+    const card = {
+        dataset: { originalId: 'old-id' },
+        querySelector(selector) {
+            return selector === '[data-field="id"]' ? { value: 'new-id' } : null;
+        },
+    };
+    const original = context.document.querySelectorAll;
+    context.document.querySelectorAll = (selector) =>
+        selector === '.gateway-card' ? [card] : [];
+    try {
+        rememberSavedGatewayIds([{ id: 'new-id' }]);
+    } finally {
+        context.document.querySelectorAll = original;
+    }
+    assert.equal(card.dataset.originalId, 'new-id');
+});

@@ -2,7 +2,14 @@
 
 import pytest
 
-from app.models.setup import SetupGatewayInput
+from app.models.setup import (
+    SetupCloudAuthCompleteRequest,
+    SetupCloudSiteRequest,
+    SetupFleetSiteRequest,
+    SetupGatewayInput,
+    SetupV1rRegisterRequest,
+    SetupV1rStatusRequest,
+)
 
 
 def _gateway(**overrides):
@@ -32,6 +39,51 @@ def test_gateway_type_is_normalized_and_validated():
     assert _gateway(type="POWERWALL").type == "powerwall"
     with pytest.raises(ValueError, match="powerwall.*inverter"):
         _gateway(type="meter")
+
+
+def test_site_id_fields_are_numeric_and_trimmed():
+    assert SetupV1rRegisterRequest(siteid=" 123 ").siteid == "123"
+    assert SetupV1rStatusRequest(siteid="123").siteid == "123"
+    assert SetupFleetSiteRequest(siteid="123").siteid == "123"
+    assert (
+        SetupCloudSiteRequest(
+            email="owner@example.com", authpath="/auth", siteid="123"
+        ).siteid
+        == "123"
+    )
+    assert (
+        SetupCloudAuthCompleteRequest(
+            callback_url="https://x/?code=a&state=b", siteid="123"
+        ).siteid
+        == "123"
+    )
+
+    for model, kwargs in (
+        (SetupV1rRegisterRequest, {"siteid": "not-a-site"}),
+        (SetupV1rStatusRequest, {"siteid": "not-a-site"}),
+        (SetupFleetSiteRequest, {"siteid": "not-a-site"}),
+        (
+            SetupCloudSiteRequest,
+            {"email": "owner@example.com", "authpath": "/auth", "siteid": "x"},
+        ),
+        (
+            SetupCloudAuthCompleteRequest,
+            {"callback_url": "https://x/?code=a&state=b", "siteid": "x"},
+        ),
+    ):
+        with pytest.raises(ValueError, match="numeric"):
+            model(**kwargs)
+
+    for model, kwargs in (
+        (SetupV1rStatusRequest, {"siteid": ""}),
+        (SetupFleetSiteRequest, {"siteid": "   "}),
+        (
+            SetupCloudSiteRequest,
+            {"email": "owner@example.com", "authpath": "/auth", "siteid": ""},
+        ),
+    ):
+        with pytest.raises(ValueError, match="required and must be numeric"):
+            model(**kwargs)
 
 
 def test_gateway_email_normalization_and_validation():

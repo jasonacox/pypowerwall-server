@@ -559,6 +559,8 @@ class Settings(BaseSettings):
         if v is None:
             return None
         text = str(v).strip()
+        if text and not text.isdigit():
+            raise ValueError("PW_SITEID must be numeric")
         return text or None
 
     @field_validator("*", mode="before")
@@ -768,6 +770,8 @@ class Settings(BaseSettings):
             if value is None:
                 return None
             text = str(value).strip()
+            if text and not text.isdigit():
+                raise ValueError("siteid must be numeric")
             return text or None
         if (
             name == "https_mode"
@@ -872,6 +876,14 @@ class Settings(BaseSettings):
             import yaml
 
             doc = yaml.safe_load(raw)
+        except FileNotFoundError:
+            # A missing file is the normal first-run state for a new
+            # PW_CONFIG path; the setup wizard will create it on save.
+            logger.info(
+                f"Config file {config_path} does not exist yet - "
+                "no gateways configured"
+            )
+            return True
         except Exception as e:
             self._config_error = f"Unable to read config file ({type(e).__name__})"
             logger.error(

@@ -58,7 +58,12 @@ def _gateway(**overrides):
     return GatewayConfig(**values)
 
 
-def _request(gateways=None, options=None, expected_revision=None):
+def _request(
+    gateways=None,
+    options=None,
+    expected_revision=None,
+    replace_malformed=False,
+):
     return SetupConfigureRequest(
         gateways=gateways
         or [
@@ -71,6 +76,7 @@ def _request(gateways=None, options=None, expected_revision=None):
         ],
         options=options or {},
         expected_revision=expected_revision,
+        replace_malformed=replace_malformed,
     )
 
 
@@ -82,6 +88,7 @@ def test_env_import_preview_without_target_file(core_env):
 
 def test_env_import_preview_reads_existing_revision(core_env):
     core_env.config_path.write_text("gateways: []\n", encoding="utf-8")
+    settings._config_source = "legacy_env"
     preview = setup_core.env_import_preview()
     assert preview["revision"] == setup_core._revision(
         core_env.config_path.read_bytes()
@@ -90,12 +97,29 @@ def test_env_import_preview_reads_existing_revision(core_env):
 
 def test_env_import_activate_rejects_unmergeable_file(core_env):
     core_env.config_path.write_text("gateways: [", encoding="utf-8")
+    settings._config_source = "legacy_env"
     settings._config_error = None
     revision = setup_core._revision(core_env.config_path.read_bytes())
     with pytest.raises(ValueError, match="cannot be merged"):
         setup_core.env_import_activate(
             SetupEnvImportRequest(expected_revision=revision)
         )
+
+
+def test_env_import_replace_malformed_flag_allows_repair(core_env):
+    core_env.config_path.write_text("gateways: [", encoding="utf-8")
+    settings._config_source = "legacy_env"
+    settings._config_error = None
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result = setup_core.env_import_activate(
+        SetupEnvImportRequest(
+            expected_revision=revision,
+            replace_malformed=True,
+        )
+    )
+    assert result.saved is True
+    assert result.backup_path is not None
+    assert any("could not be parsed" in note for note in result.notes)
 
 
 def test_delete_setup_config_creates_backup(core_env):
@@ -132,6 +156,22 @@ def test_delete_setup_config_guards_managed_and_changed_files(core_env):
         setup_core.delete_setup_config(SetupDeleteConfigRequest())
 
 
+def test_configure_after_delete_creates_a_new_file(core_env):
+    core_env.config_path.write_text("gateways: []\n", encoding="utf-8")
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_revision = setup_core._revision(core_env.config_path.read_bytes())
+    setup_core.delete_setup_config(
+        SetupDeleteConfigRequest(expected_revision=settings._config_revision)
+    )
+    assert not core_env.config_path.exists()
+
+    result = setup_core.apply_setup_request(_request(expected_revision=None))
+    assert result.saved is True
+    assert core_env.config_path.exists()
+    assert "home" in core_env.config_path.read_text(encoding="utf-8")
+
+
 def test_env_import_activate_requires_current_revision(core_env):
     with pytest.raises(ValueError, match="changed"):
         setup_core.env_import_activate(SetupEnvImportRequest(expected_revision="stale"))
@@ -139,6 +179,7 @@ def test_env_import_activate_requires_current_revision(core_env):
 
 def test_env_import_activate_repairs_malformed_file(core_env):
     core_env.config_path.write_text("gateways: [", encoding="utf-8")
+    settings._config_source = "legacy_env"
     settings._config_error = "invalid"
     revision = setup_core._revision(core_env.config_path.read_bytes())
     result = setup_core.env_import_activate(
@@ -170,6 +211,7 @@ def test_env_import_activate_merges_mapping_blocks(core_env, monkeypatch):
         ),
         encoding="utf-8",
     )
+    settings._config_source = "legacy_env"
     monkeypatch.setattr(
         setup_core,
         "_env_import_document",
@@ -200,6 +242,7 @@ def test_env_import_activate_replaces_non_mapping_blocks(core_env, monkeypatch):
         ),
         encoding="utf-8",
     )
+    settings._config_source = "legacy_env"
     monkeypatch.setattr(
         setup_core,
         "_env_import_document",
@@ -266,6 +309,19 @@ def test_error_helpers_and_read_doc(tmp_path):
     assert setup_core._masked_error(None) is None
     assert setup_core._masked_error("  one\n two  ") == "one two"
     assert len(setup_core._masked_error("x" * 500)) == 300
+    masked = setup_core._masked_error(
+        "password=secret token: abc refresh_token=refresh-value "
+        "https://user:pass@example.com/x Authorization: Bearer xyz"
+    )
+    assert "secret" not in masked
+    assert "abc" not in masked
+    assert "refresh-value" not in masked
+    assert "user:pass" not in masked
+    assert "xyz" not in masked
+    assert "password=***" in masked
+    assert "token: ***" in masked
+    assert "refresh_token=***" in masked
+    assert "https://***@example.com/x" in masked
 
     empty = tmp_path / "empty.yaml"
     empty.write_text("", encoding="utf-8")
@@ -450,6 +506,18 @@ def test_editable_gateway_never_contains_secrets():
     assert data["email"] == "owner@example.com"
 
 
+def test_missing_config_path_is_unconfigured_not_invalid(core_env):
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_error = None
+    settings._config_revision = None
+    settings.gateways = []
+    status = setup_core.get_setup_status()
+    assert status.state == "unconfigured"
+    assert status.config_error is None
+    assert status.can_write is True
+
+
 def test_status_states_and_gateway_summary(core_env, monkeypatch):
     from app.core.gateway_manager import gateway_manager
 
@@ -531,7 +599,7 @@ def test_status_masks_secrets_and_reads_settings_keys(core_env, monkeypatch):
     assert status.settings["mqtt_password"] == "***"
     assert status.settings_keys == ["failover", "mqtt_ha_discovery"]
     assert status.control_enabled is True
-    assert any("PW_CONTROL_SECRET" in warning for warning in status.warnings)
+    assert not any("uses PW_CONTROL_SECRET" in warning for warning in status.warnings)
 
 
 def test_status_survives_malformed_settings_block(core_env):
@@ -558,6 +626,8 @@ def test_status_reports_pending_restart_after_save(core_env):
     status = setup_core.get_setup_status()
     assert status.state == "restart_required"
     assert status.restart_required is True
+    assert status.config_source == "default_file"
+    assert status.env_migration_available is False
     assert any("changed since startup" in warning for warning in status.warnings)
 
 
@@ -1171,6 +1241,14 @@ def test_apply_setup_returns_warnings(core_env):
     assert any("control token" in warning for warning in result.warnings)
 
 
+def test_apply_setup_saves_with_missing_setting_dependencies(core_env):
+    result = setup_core.apply_setup_request(
+        _request(options={"battery_dispatch": True, "cloud_energy": True})
+    )
+    assert result.saved is True
+    assert any("Battery dispatch" in warning for warning in result.warnings)
+
+
 def test_auth_status_paths_and_readiness(core_env):
     outside = setup_core.auth_status("cloud", str(Path.cwd() / "README.md"))
     assert outside["ready"] is False
@@ -1197,6 +1275,177 @@ def test_auth_status_accepts_global_siteid(core_env, monkeypatch):
     monkeypatch.setattr(settings, "siteid", "123")
     ready = setup_core.auth_status("cloud", str(core_env.authpath))
     assert ready["ready"] is True
+
+
+def test_gateway_action_lock_is_stable_and_reentrant(core_env):
+    config = _gateway()
+    first = setup_core._gateway_action_lock(config)
+    second = setup_core._gateway_action_lock(config)
+    assert first is second
+    with first:
+        with second:
+            pass
+
+
+def test_status_reports_effective_siteid_from_auth_file(core_env, monkeypatch):
+    monkeypatch.setattr(settings, "siteid", None)
+    (core_env.authpath / ".pypowerwall.site").write_text("12345", encoding="utf-8")
+    status = setup_core.get_setup_status()
+    assert status.effective_siteid == "12345"
+
+
+def test_auth_status_without_path_does_not_inspect_cwd(core_env, monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "pw_authpath", None)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".pypowerwall.auth").write_text("{}", encoding="utf-8")
+    (tmp_path / ".pypowerwall.site").write_text("123", encoding="utf-8")
+
+    result = setup_core.auth_status("cloud")
+
+    assert result["authpath"] is None
+    assert result["ready"] is False
+    assert all(value is False for value in result["files"].values())
+    assert any("No auth path" in note for note in result["notes"])
+
+
+def test_validation_ignores_stale_rsa_key_outside_v1r_modes(core_env, monkeypatch):
+    monkeypatch.setattr(
+        settings, "pw_rsa_key_path", str(core_env.authpath / "missing.pem")
+    )
+    issues = []
+    local = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="lan",
+            mode="local",
+            host="192.168.91.1",
+            password="secret",
+        ),
+        {},
+        issues,
+    )
+    assert local is not None
+    assert not any(issue.field == "rsa_key_path" for issue in issues)
+
+    issues = []
+    v1r = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="v1r",
+            mode="tedapi_v1r",
+            host="192.168.91.1",
+            gw_pwd="secret",
+        ),
+        {},
+        issues,
+    )
+    assert v1r is None
+    assert any(issue.field == "rsa_key_path" for issue in issues)
+
+
+def test_configure_replace_malformed_flag_for_file_changed_after_startup(core_env):
+    core_env.config_path.write_text("gateways: [", encoding="utf-8")
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_error = None
+    settings._config_revision = None
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+
+    with pytest.raises(ValueError, match="cannot be merged"):
+        setup_core.apply_setup_request(_request(expected_revision=revision))
+
+    result = setup_core.apply_setup_request(
+        _request(expected_revision=revision, replace_malformed=True)
+    )
+    assert result.saved is True
+    assert result.backup_path is not None
+    assert any("could not be parsed" in warning for warning in result.warnings)
+
+
+def test_configure_persists_numeric_siteid(core_env):
+    result = setup_core.apply_setup_request(_request(options={"siteid": "12345"}))
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    assert doc["settings"]["siteid"] == "12345"
+
+
+def test_configure_rejects_non_numeric_siteid(core_env):
+    result, _, _ = setup_core.validate_setup_request(
+        _request(options={"siteid": "not-a-site"})
+    )
+    assert result.valid is False
+    assert any("siteid" in issue.field for issue in result.errors)
+
+
+def test_write_setup_yaml_writes_complete_env_config(core_env):
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings._config_error = None
+    settings._config_revision = None
+    settings._config_warnings = []
+    settings._config_partial = False
+    settings.gateways = [_gateway()]
+    settings.control_secret = "written-control"
+
+    status = setup_core.get_setup_status()
+    assert status.can_write_yaml is True
+    assert status.write_yaml_path == str(core_env.config_path)
+
+    result = setup_core.write_setup_yaml(
+        _request(
+            gateways=[{"id": "home", "mode": "tedapi", "host": "192.168.91.1"}],
+            options={"cache_ttl": 99},
+        )
+    )
+    assert result.saved is True
+    assert result.written is True
+    assert any("written" in warning.lower() for warning in result.warnings)
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    assert doc["gateways"][0]["gw_pwd"] == "secret"
+    assert doc["settings"]["cache_ttl"] == 99
+    assert doc["settings"]["control_secret"] == "written-control"
+
+
+def test_write_setup_yaml_replaces_malformed_target(core_env):
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings._config_error = None
+    settings._config_revision = None
+    settings.gateways = [_gateway()]
+    core_env.config_path.write_text("gateways: [broken\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="cannot be merged"):
+        setup_core.write_setup_yaml(
+            _request(
+                gateways=[{"id": "home", "mode": "tedapi", "host": "192.168.91.1"}]
+            )
+        )
+
+    result = setup_core.write_setup_yaml(
+        _request(
+            gateways=[{"id": "home", "mode": "tedapi", "host": "192.168.91.1"}],
+            replace_malformed=True,
+        )
+    )
+    assert result.written is True
+    assert result.backup_path is not None
+    assert any("could not be parsed" in warning for warning in result.warnings)
+
+
+def test_write_setup_yaml_requires_env_managed_source(core_env):
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    with pytest.raises(ValueError, match="environment-managed"):
+        setup_core.write_setup_yaml(_request())
+
+
+def test_env_migration_is_unavailable_for_file_managed_setups(core_env, monkeypatch):
+    monkeypatch.setattr(setup_core, "_environment_override_names", lambda: [])
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    assert setup_core.get_setup_status().env_migration_available is False
+    with pytest.raises(ValueError, match="no environment-managed"):
+        setup_core.env_import_preview()
+    with pytest.raises(ValueError, match="no environment-managed"):
+        setup_core.env_import_activate(SetupEnvImportRequest())
 
 
 def test_v1r_result_state_messages(core_env):

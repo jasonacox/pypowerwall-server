@@ -6,7 +6,7 @@
     <title>PyPowerwall Server Setup</title>
     {PROXY_BASE_SCRIPT}
     <link rel="stylesheet" href="{PROXY_BASE}/static/css/page.css?v={SERVER_VERSION}">
-    <link rel="stylesheet" href="{PROXY_BASE}/static/css/setup.css?v={SERVER_VERSION}">
+    <link rel="stylesheet" href="{PROXY_BASE}/static/css/setup.css?v={SETUP_ASSET_VERSION}">
 </head>
 <body>
     <div class="container">
@@ -23,29 +23,36 @@
                 <a href="{PROXY_BASE}/docs">API Docs</a>
                 <a href="{PROXY_BASE}/api/gateways">Gateways API</a>
                 <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
-                <a href="{PROXY_BASE}/console" title="Open Console cards">Cards</a>
-                <a href="{PROXY_BASE}/console?kiosk=1" title="Open Console in kiosk mode">Kiosk</a>
+                <a href="{PROXY_BASE}/console" class="nav-cross-link" title="Open Console cards" aria-label="Open Console cards (leaves Setup)">Cards</a>
+                <a href="{PROXY_BASE}/console?kiosk=1" class="nav-cross-link" title="Open Console in kiosk mode" aria-label="Open Console in kiosk mode (leaves Setup)">Kiosk</a>
             </nav>
         </header>
 
         <main class="setup-shell">
+        <div class="config-readonly-panel" id="config-readonly-panel" hidden>
+            <div class="notice warning" id="config-readonly-warning" role="status" aria-live="polite"></div>
+            <div class="config-readonly-actions" id="config-readonly-actions" hidden>
+                <button type="button" class="btn btn-small btn-secondary" id="write-yaml-config" hidden>Write to YAML</button>
+                <button type="button" class="btn btn-small btn-secondary" id="open-migration" hidden>Open migration</button>
+            </div>
+        </div>
         <section class="setup-intro" id="setup-intro" aria-labelledby="setup-title">
             <div>
-                <h1 id="setup-title">Set up PyPowerwall Server</h1>
-                <p class="lede">New installations can be configured from the browser at <code>/setup</code>. The wizard guides you through gateway access, integrations, and server settings, then saves a persistent configuration. All supported gateway modes, multi-gateway and hybrid setups are available; existing YAML and environment-variable setups remain supported.</p>
+                <h2 id="setup-title">Set up PyPowerwall Server</h2>
+                <p class="lede">New installations and existing setups can be configured from the browser at <code>/setup</code>. The wizard guides you through gateway access, integrations, and server settings, then saves a persistent configuration. All supported gateway modes, multi-gateway and hybrid setups are available; existing YAML and environment-variable setups remain supported.</p>
             </div>
             <div class="setup-security-note">
-                <strong>Setup API access</strong>
+                <strong>Admin token</strong>
                 <span>The setup API uses <code>PW_CONTROL_SECRET</code> as its admin token. If <code>PW_CONTROL_SECRET</code> is not set, use the temporary setup token printed in the server startup log. Search for <code>Setup wizard access token</code>. The token is only valid until the server restarts.</span>
             </div>
         </section>
 
         <ol class="stepper" id="stepper" aria-label="Setup progress">
-            <li data-step="1" class="active"><span>1</span><div><strong>Access</strong><small>Token and state</small></div></li>
-            <li data-step="2"><span>2</span><div><strong>Gateways</strong><small>Connection and test</small></div></li>
-            <li data-step="3"><span>3</span><div><strong>Settings</strong><small>Server and integrations</small></div></li>
-            <li data-step="4"><span>4</span><div><strong>Review</strong><small>Validate and confirm</small></div></li>
-            <li data-step="5"><span>5</span><div><strong>Activate</strong><small>Save and restart</small></div></li>
+            <li data-step="1" class="active" role="button" tabindex="0" aria-label="Step 1: Access" aria-current="step"><span>1</span><div><strong>Access</strong><small>Token and state</small></div></li>
+            <li data-step="2" role="button" tabindex="0" aria-label="Step 2: Gateways"><span>2</span><div><strong>Gateways</strong><small>Connection and test</small></div></li>
+            <li data-step="3" role="button" tabindex="0" aria-label="Step 3: Settings"><span>3</span><div><strong>Settings</strong><small>Server and integrations</small></div></li>
+            <li data-step="4" role="button" tabindex="0" aria-label="Step 4: Review"><span>4</span><div><strong>Review</strong><small>Validate and confirm</small></div></li>
+            <li data-step="5" role="button" tabindex="0" aria-label="Step 5: Activate"><span>5</span><div><strong>Activate</strong><small>Save and restart</small></div></li>
         </ol>
 
         <div class="setup-alert" id="global-message" role="status" aria-live="polite" hidden></div>
@@ -55,14 +62,14 @@
                 <article class="setup-card">
                     <h2 id="step-access-title">Setup API access</h2>
                     <p>Enter the <code>PW_CONTROL_SECRET</code> value. If no control secret is configured, use the temporary setup token from the server startup log.</p>
-                    <form id="token-form" class="setup-form" autocomplete="off" data-info-field>
+                    <form id="token-form" class="setup-form field" autocomplete="off" data-info-field>
                         <label for="setup-token">Control or setup token</label>
                         <div class="field-row">
                             <input id="setup-token" name="setup-token" type="password" autocomplete="current-password" spellcheck="false" data-secret-label="token" required>
                             <button type="submit" class="btn btn-primary">Connect</button>
                         </div>
                         <label class="control-remember"><input type="checkbox" id="setup-remember"> Remember my token on this device</label>
-                        <p class="hint">Docker: <code>docker logs pypowerwall-server</code> and look for “Setup wizard access token”.</p>
+                        <p class="hint">Docker: <code>docker logs pypowerwall-server</code> and look for <code>Setup wizard access token</code>.</p>
                     </form>
                 </article>
 
@@ -78,17 +85,17 @@
                         <div><dt>Write access</dt><dd id="status-writable">—</dd></div>
                     </dl>
                     <div class="notice warning" id="status-warnings" hidden></div>
-                        <div class="button-row">
+                    <div class="button-row">
                         <button type="button" class="btn btn-secondary" id="refresh-status">Refresh</button>
-                        <button type="button" class="btn btn-primary" id="continue-to-gateways">Continue</button>
                         <button type="button" class="btn btn-danger" id="delete-config" hidden>Delete configuration file</button>
+                        <button type="button" class="btn btn-primary" id="continue-to-gateways">Continue</button>
                     </div>
-                    <section class="migration-section" aria-labelledby="migration-title">
+                    <section class="migration-section" id="migration-section" aria-labelledby="migration-title">
                         <h3 id="migration-title">Environment configuration migration</h3>
-                        <p class="hint">For installations currently configured through <code>PW_GATEWAYS</code>, legacy <code>PW_*</code> gateway variables, or other environment settings. Preview the effective configuration, then write it to the managed YAML file. Environment values still take precedence until they are removed.</p>
+                        <p class="hint">For installations configured through <code>PW_GATEWAYS</code>, legacy <code>PW_*</code> gateway variables, or other environment settings. Preview the effective configuration, then write it to the managed YAML file. Environment values still take precedence until they are removed. On a fresh install this can seed the default file.</p>
                         <div class="button-row migration-actions">
-                            <button type="button" class="btn btn-secondary" id="preview-env">Preview environment configuration</button>
-                            <button type="button" class="btn btn-secondary" id="activate-env" hidden>Write environment configuration to YAML</button>
+                            <button type="button" class="btn btn-secondary" id="preview-env">Preview environment</button>
+                            <button type="button" class="btn btn-secondary" id="activate-env" hidden>Write to YAML</button>
                         </div>
                         <div id="env-import-help" class="hint migration-help" hidden></div>
                         <div id="env-import-status" class="hint migration-status" aria-live="polite"></div>
@@ -113,7 +120,7 @@
                 <div class="scan-output-body" id="scan-output-body">
                     <div class="scan-field">
                         <div class="scan-bar">
-                            <input id="scan-cidr" type="text" placeholder="Private CIDR (optional), e.g. 192.168.1.0/24">
+                            <input id="scan-cidr" type="text" aria-label="Private CIDR (optional)" placeholder="Private CIDR (optional), e.g. 192.168.1.0/24">
                             <button type="button" class="btn btn-secondary" id="scan-gateways">Scan network</button>
                         </div>
                         <p class="hint">In Docker bridge mode, enter your LAN CIDR. Auto-detect only sees the container network.</p>
@@ -122,7 +129,6 @@
                     </div>
                 </div>
             </div>
-            <div class="notice" id="gateway-source-warning" hidden></div>
             <div id="gateway-list" class="gateway-list"></div>
             <template id="gateway-template">
                 <article class="setup-card gateway-card">
@@ -147,17 +153,18 @@
                         <div class="field">
                             <label>Connection mode</label>
                             <select data-field="mode">
+                                <option value="basic_lan">Basic LAN</option>
+                                <option value="local">Local</option>
                                 <option value="tedapi">TEDAPI</option>
                                 <option value="tedapi_v1r">TEDAPI v1r</option>
-                                <option value="local">Local</option>
-                                <option value="basic_lan">Basic LAN</option>
+                                <option value="hybrid">Hybrid</option>
+                                <option value="hybrid_fleetapi">Hybrid FleetAPI</option>
                                 <option value="hybrid_tedapi">Hybrid TEDAPI</option>
                                 <option value="cloud">Cloud</option>
                                 <option value="fleetapi">FleetAPI</option>
-                                <option value="hybrid">Hybrid</option>
-                                <option value="hybrid_fleetapi">Hybrid FleetAPI</option>
                             </select>
                             <span class="hint" data-mode-description></span>
+                            <div class="mode-effective" data-mode-effective hidden></div>
                         </div>
                         <div class="field">
                             <label>Device type</label>
@@ -184,7 +191,7 @@
                         </div>
                         <div class="field">
                             <label>Site ID <span class="optional">(optional)</span></label>
-                            <input data-field="siteid" type="text" inputmode="numeric" placeholder="123456789">
+                            <input data-field="siteid" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="123456789">
                             <span class="hint">Tesla site ID for the Cloud/FleetAPI/v1r sign-in panels; the selected site is saved to <code>.pypowerwall.site</code>.</span>
                         </div>
                         <div class="field" data-mode-field="gw_pwd">
@@ -224,7 +231,8 @@
                         <button type="button" class="btn btn-secondary generate-key" hidden>Generate v1r key</button>
                         <button type="button" class="btn btn-secondary check-auth" hidden>Check auth files</button>
                     </div>
-                    <div class="auth-help hint" data-mode-help hidden></div>
+                    <div class="connection-diagnostics" aria-live="polite"></div>
+                    <div class="hint" data-mode-help hidden></div>
                     <div class="v1r-registration" data-v1r-registration hidden>
                         <div class="v1r-registration-head">
                             <div>
@@ -237,18 +245,23 @@
                         <section class="v1r-step">
                             <div class="v1r-step-title"><span>1</span>Sign in to Tesla</div>
                             <p class="hint">Use the same Tesla Owner API login (no developer app is required). Use the account that owns this Powerwall.</p>
+                            <span class="v1r-field-label">Tesla auth region</span>
+                            <select class="v1r-region" aria-label="Tesla auth region">
+                                <option value="us">United States / Global</option>
+                                <option value="cn">China</option>
+                            </select>
                             <span class="v1r-field-label">Tesla account email</span>
                             <div class="field-row">
-                                <input class="v1r-email" type="email" placeholder="user@example.com" autocomplete="email">
+                                <input class="v1r-email" type="email" placeholder="user@example.com" autocomplete="email" aria-label="Tesla account email">
                                 <button type="button" class="btn btn-secondary v1r-login">Start Tesla login</button>
                             </div>
                             <div class="v1r-login-result" hidden>
                                 <p class="v1r-login-help">After authorizing, Tesla redirects to a <code>tesla://</code> URL. The page may show a 404 error; this is expected. Copy the full URL from your browser's address bar and paste it below.</p>
-                                <a class="btn btn-primary v1r-login-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Tesla login</a>
+                                <a class="btn btn-secondary v1r-login-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Tesla login</a>
                                 <span class="v1r-field-label">Callback URL</span>
                                 <div class="field-row">
-                                    <input class="v1r-callback" type="text" placeholder="Paste the full tesla://auth/callback URL">
-                                    <button type="button" class="btn btn-primary v1r-complete">Complete Tesla login</button>
+                                    <input class="v1r-callback" type="text" placeholder="Paste the full tesla://auth/callback URL" aria-label="Tesla callback URL">
+                                    <button type="button" class="btn btn-secondary v1r-complete">Complete Tesla login</button>
                                 </div>
                             </div>
                             <div class="v1r-existing-auth">
@@ -260,7 +273,7 @@
                                     <span class="v1r-auth-file-name" data-v1r-file-name>No file selected</span>
                                 </div>
                                 <div class="button-row">
-                                    <button type="button" class="btn btn-primary v1r-auth-upload" disabled>Upload auth file</button>
+                                    <button type="button" class="btn btn-secondary v1r-auth-upload" disabled>Import auth file</button>
                                 </div>
                             </div>
                             <div class="v1r-auth-status" aria-live="polite"></div>
@@ -268,7 +281,7 @@
 
                         <section class="v1r-step">
                             <div class="v1r-step-title"><span>2</span>Select site and register key</div>
-                            <p class="hint">If the account has several energy sites, choose the one for this gateway. Register with the Owner API login from step 1, or with the saved FleetAPI configuration from the Fleet API setup panel.</p>
+                            <p class="hint">If the account has several energy sites, choose the one for this gateway. Register with the Owner API login from step 1, or with the saved FleetAPI configuration from the FleetAPI setup panel.</p>
                             <div class="v1r-sites" aria-live="polite"></div>
                             <div class="v1r-register-status" aria-live="polite"></div>
                             <div class="button-row">
@@ -279,7 +292,7 @@
 
                         <section class="v1r-step">
                             <div class="v1r-step-title"><span>3</span>Confirm on the Powerwall</div>
-                            <p class="hint">After registration, the physical proof instructions appear here. The key is ready only when the gateway reports VERIFIED.</p>
+                            <p class="hint">After registration, the physical proof instructions appear here. The key is ready only when the gateway reports <code>VERIFIED</code>.</p>
                             <div class="v1r-status" aria-live="polite"></div>
                             <div class="notice warning v1r-proof" hidden></div>
                             <div class="button-row">
@@ -291,7 +304,7 @@
                         <div class="v1r-registration-head">
                             <div>
                                 <div class="v1r-registration-title">Authorized gateway keys</div>
-                                <p class="hint">Keys paired with this gateway (Tesla app, vehicles and v1r clients). Listing is read-only. Removal is available over signed v1r only and cannot be undone; the key this server uses is protected.</p>
+                                <p class="hint">Keys paired with this gateway (Tesla app, vehicles and other v1r clients). Listing is read-only. Removal is available over signed v1r only and cannot be undone; the key this server uses is protected.</p>
                             </div>
                             <span class="status-pill" data-authorized-clients-phase>Not loaded</span>
                         </div>
@@ -300,14 +313,14 @@
                         </div>
                         <label class="control-remember"><input type="checkbox" class="authorized-clients-details"> Show descriptions and public keys</label>
                         <div class="authorized-clients-status" aria-live="polite"></div>
-                        <div class="authorized-clients-list"></div>
+                        <div class="authorized-clients-list"><div class="hint">Refresh to read the gateway's authorized keys.</div></div>
                         <div class="notice warning" data-authorized-clients-warning hidden></div>
                     </div>
                     <div class="v1r-registration" data-fleet-registration hidden>
                         <div class="v1r-registration-head">
                             <div>
-                                <div class="v1r-registration-title">Fleet API setup</div>
-                                <p class="hint">Uses the official Tesla Fleet API. You need an approved Tesla developer app and its public key hosted at <code>https://{DOMAIN}/.well-known/appspecific/com.tesla.3p.public-key.pem</code>.</p>
+                                <div class="v1r-registration-title">FleetAPI setup</div>
+                                <p class="hint">Uses the official Tesla FleetAPI. You need an approved Tesla developer app and its public key hosted at <code>https://your-domain/.well-known/appspecific/com.tesla.3p.public-key.pem</code>.</p>
                             </div>
                             <span class="status-pill" data-fleet-phase>Not started</span>
                         </div>
@@ -315,12 +328,12 @@
                             <div class="v1r-step-title"><span>1</span>Register app and public key</div>
                             <p class="hint">Create the app and PEM key with the pypowerwall tools, upload the public key, then enter the approved app credentials here. The server verifies the public-key URL and registers the partner account before Tesla login.</p>
                             <div class="fleet-fields">
-                                <div><span class="v1r-field-label">Client ID</span><input class="fleet-client-id" type="text" autocomplete="off" placeholder="Tesla developer Client ID"></div>
-                                <div><span class="v1r-field-label">Client Secret</span><input class="fleet-client-secret" type="password" autocomplete="new-password" placeholder="Tesla developer Client Secret"></div>
-                                <div><span class="v1r-field-label">Domain</span><input class="fleet-domain" type="text" autocomplete="off" placeholder="example.com"></div>
-                                <div><span class="v1r-field-label">Redirect URI</span><input class="fleet-redirect" type="text" autocomplete="off" placeholder="https://example.com/access"></div>
+                                <div><span class="v1r-field-label">Client ID</span><input class="fleet-client-id" type="text" autocomplete="off" placeholder="Tesla developer Client ID" aria-label="Tesla developer Client ID"></div>
+                                <div><span class="v1r-field-label">Client Secret</span><input class="fleet-client-secret" type="password" autocomplete="new-password" placeholder="Tesla developer Client Secret" aria-label="Tesla developer Client Secret"></div>
+                                <div><span class="v1r-field-label">Domain</span><input class="fleet-domain" type="text" autocomplete="off" placeholder="example.com" aria-label="FleetAPI domain"></div>
+                                <div><span class="v1r-field-label">Redirect URI</span><input class="fleet-redirect" type="text" autocomplete="off" placeholder="https://example.com/access" aria-label="FleetAPI redirect URI"></div>
                                 <div><span class="v1r-field-label">Region</span>
-                                    <select class="fleet-region">
+                                    <select class="fleet-region" aria-label="Tesla FleetAPI region">
                                         <option value="na">North America, Asia-Pacific</option>
                                         <option value="eu">Europe, Middle East, Africa</option>
                                         <option value="cn">China</option>
@@ -347,7 +360,7 @@
                                     <span class="v1r-auth-file-name" data-fleet-file-name>No file selected</span>
                                 </div>
                                 <div class="button-row">
-                                    <button type="button" class="btn btn-primary fleet-auth-upload" disabled>Import FleetAPI config</button>
+                                    <button type="button" class="btn btn-secondary fleet-auth-upload" disabled>Import FleetAPI config</button>
                                 </div>
                             </div>
                             <div class="v1r-auth-status fleet-auth-status" aria-live="polite"></div>
@@ -357,11 +370,11 @@
                             <p class="hint">Use the Tesla account that owns this Powerwall.</p>
                             <div class="fleet-login-result" hidden>
                                 <p class="v1r-login-help">After authorizing, Tesla redirects to your Redirect URI. Copy the full URL from the browser's address bar; the page may show a 404 error.</p>
-                                <a class="btn btn-primary fleet-login-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Tesla login</a>
+                                <a class="btn btn-secondary fleet-login-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Tesla login</a>
                                 <span class="v1r-field-label">Callback URL</span>
                                 <div class="field-row">
                                     <input class="fleet-callback" type="text" placeholder="Paste the full callback URL">
-                                    <button type="button" class="btn btn-primary fleet-complete">Complete login</button>
+                                    <button type="button" class="btn btn-secondary fleet-complete">Complete Tesla login</button>
                                 </div>
                             </div>
                             <div class="v1r-auth-status fleet-complete-status" aria-live="polite"></div>
@@ -374,20 +387,32 @@
                         </section>
                     </div>
                     <div class="cloud-auth" data-cloud-auth hidden>
+                        <div class="v1r-registration-head">
+                            <div>
+                                <div class="v1r-registration-title">Cloud login</div>
+                                <p class="hint">Use the Tesla account that owns this Powerwall. The login creates the Cloud auth files.</p>
+                            </div>
+                            <span class="status-pill" data-cloud-phase>Not started</span>
+                        </div>
+                        <div class="cloud-messages" aria-live="polite"></div>
+                        <span class="v1r-field-label">Tesla auth region</span>
                         <div class="field-row">
                             <select class="cloud-region" aria-label="Tesla auth region">
                                 <option value="us">United States / Global</option>
                                 <option value="cn">China</option>
                             </select>
-                            <button type="button" class="btn btn-secondary cloud-start">Start Tesla login</button>
+                            <button type="button" class="btn btn-primary cloud-start">Start Tesla login</button>
                         </div>
                         <div class="button-row">
                             <button type="button" class="btn btn-secondary cloud-use-existing">Use existing Cloud auth</button>
                         </div>
                         <div class="cloud-link hint" aria-live="polite"></div>
-                        <div class="field-row">
-                            <input class="cloud-callback" type="text" placeholder="Paste the tesla://auth/callback URL">
-                            <button type="button" class="btn btn-secondary cloud-complete">Complete login</button>
+                        <div class="cloud-login-result" hidden>
+                            <span class="v1r-field-label">Callback URL</span>
+                            <div class="field-row">
+                                <input class="cloud-callback" type="text" placeholder="Paste the tesla://auth/callback URL" aria-label="Tesla callback URL">
+                                <button type="button" class="btn btn-secondary cloud-complete">Complete Tesla login</button>
+                            </div>
                         </div>
                         <div class="cloud-sites" aria-live="polite"></div>
                         <div class="v1r-existing-auth">
@@ -399,14 +424,20 @@
                                 <span class="v1r-auth-file-name" data-cloud-file-name>No file selected</span>
                             </div>
                             <div class="button-row">
-                                <button type="button" class="btn btn-primary cloud-auth-upload" disabled>Import Cloud auth file</button>
+                                <button type="button" class="btn btn-secondary cloud-auth-upload" disabled>Import Cloud auth file</button>
                             </div>
                             <div class="v1r-auth-status cloud-import-status" aria-live="polite"></div>
                             <div class="v1r-subtitle">Or paste tokens from a headless login</div>
-                            <p class="hint">On a computer with a browser, run <code>python -m pypowerwall authtoken</code> and copy both tokens. This uses the Email from the gateway form above and saves <code>.pypowerwall.auth</code>.</p>
-                            <div class="field-row">
-                                <input class="cloud-refresh-token" type="password" placeholder="Refresh Token (RT)" aria-label="Refresh Token (RT)" autocomplete="off">
-                                <input class="cloud-access-token" type="password" placeholder="Access Token (AT, optional)" aria-label="Access Token (AT, optional)" autocomplete="off">
+                            <p class="hint">On a computer with a browser, run <code>python -m pypowerwall authtoken</code> and copy both tokens. This uses the Tesla account email from the gateway form above and saves <code>.pypowerwall.auth</code>.</p>
+                            <div class="cloud-token-grid">
+                                <label class="cloud-token-field">
+                                    <span class="v1r-field-label">Refresh Token (RT)</span>
+                                    <input class="cloud-refresh-token" type="password" placeholder="Paste the Refresh Token" aria-label="Refresh Token (RT)" autocomplete="off">
+                                </label>
+                                <label class="cloud-token-field">
+                                    <span class="v1r-field-label">Access Token (AT, optional)</span>
+                                    <input class="cloud-access-token" type="password" placeholder="Paste the Access Token (optional)" aria-label="Access Token (AT, optional)" autocomplete="off">
+                                </label>
                             </div>
                             <div class="button-row">
                                 <button type="button" class="btn btn-secondary cloud-token-import">Save pasted tokens</button>
@@ -414,7 +445,6 @@
                             <div class="v1r-auth-status cloud-token-status" aria-live="polite"></div>
                         </div>
                     </div>
-                    <div class="diagnostics" aria-live="polite"></div>
                 </article>
             </template>
             <div class="button-row step-actions">
@@ -447,7 +477,7 @@
             <pre id="review-json" class="review-json" aria-label="Configuration preview"></pre>
             <div class="button-row step-actions review-actions">
                 <button type="button" class="btn btn-secondary" data-back="3">Back</button>
-                <button type="button" class="btn btn-primary" id="validate-config">Validate</button>
+                <button type="button" class="btn btn-secondary" id="validate-config">Validate</button>
                 <button type="button" class="btn btn-primary" id="save-config" disabled>Save configuration</button>
             </div>
         </section>
@@ -462,19 +492,25 @@
                 <p>Restart the container/process to activate it. Until then, the running process keeps its current settings.</p>
                 <pre class="command">docker compose restart pypowerwall-server</pre>
                 <div class="button-row">
+                    <button type="button" class="btn btn-secondary" data-back="4">Back</button>
                     <a class="btn btn-primary" href="{PROXY_BASE}/console">Open Console</a>
                     <a class="btn btn-secondary" href="{PROXY_BASE}/history">Open History</a>
                 </div>
             </article>
         </section>
 
-        <footer class="setup-footer">
-            <span>PyPowerwall Server &middot; Restart the container/process to activate the new configuration.</span>
-        </footer>
         </main>
     </div>
+    <footer class="setup-footer">
+        <p>
+            Server: v{SERVER_VERSION} | PyPowerwall: v{PYPOWERWALL_VERSION} |
+            <a href="{PROXY_BASE}/setup">Setup</a> |
+            <a href="{PROXY_BASE}/docs">API Documentation</a> |
+            <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
+        </p>
+    </footer>
     <datalist id="timezone-options"></datalist>
-    <dialog class="confirm-dialog" id="setup-info-dialog" aria-labelledby="setup-info-title">
+    <dialog class="confirm-dialog" id="setup-info-dialog" aria-labelledby="setup-info-title" aria-describedby="setup-info-body">
         <div class="confirm-dialog-header">
             <span class="confirm-dialog-icon" id="setup-info-icon"></span>
             <div class="confirm-dialog-title" id="setup-info-title"></div>
@@ -485,6 +521,6 @@
             <button type="button" class="control-btn confirm-proceed" id="setup-info-ok">Got it</button>
         </div>
     </dialog>
-    <script src="{PROXY_BASE}/static/js/setup.js?v={SERVER_VERSION}"></script>
+    <script src="{PROXY_BASE}/static/js/setup.js?v={SETUP_ASSET_VERSION}"></script>
 </body>
 </html>

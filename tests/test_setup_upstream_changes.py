@@ -1,5 +1,8 @@
 """Cloud Energy, authorized-client and network-status setup integration."""
 
+import json
+import socket
+
 import pypowerwall
 import pytest
 
@@ -140,6 +143,14 @@ def test_cloud_energy_accepts_hybrid_fleetapi(tmp_path):
     assert not [
         issue for issue in result.warnings if issue.field == "options.cloud_energy"
     ]
+
+
+class _ClosableTedapi:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def close_session(self):
+        self.calls.append(("close",))
 
 
 class _FakePowerwall:
@@ -324,6 +335,454 @@ def test_remove_rejects_an_ambiguous_prefix(monkeypatch, v1r_gateway):
     assert not [call for call in fake.calls if call[0] == "remove"]
 
 
+def test_authorized_clients_reuse_one_read_only_connection(monkeypatch, v1r_gateway):
+    payload = {
+        "clients": [
+            {
+                "fingerprint": "a" * 64,
+                "current_key": True,
+                "description": "private name",
+            }
+        ],
+        "enable_line_switch_off": False,
+    }
+    created = []
+
+    def factory(**kwargs):
+        fake = _FakePowerwall(payload=payload)
+        created.append(fake)
+        return fake
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
+
+    first = setup_core.v1r_authorized_clients(v1r_gateway, details=False)
+    second = setup_core.v1r_authorized_clients(v1r_gateway, details=True)
+
+    assert len(created) == 1
+    assert created[0].calls == [("list", False, True), ("list", True, True)]
+    assert "description" not in first.clients[0]
+    assert second.clients[0]["description"] == "private name"
+
+
+def test_authorized_clients_cache_expires(monkeypatch, v1r_gateway):
+    created = []
+
+    def factory(**kwargs):
+        fake = _FakePowerwall()
+        created.append(fake)
+        return fake
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
+    monkeypatch.setattr(setup_core, "_AUTHORIZED_CLIENTS_CACHE_TTL", 0.0)
+
+    setup_core.v1r_authorized_clients(v1r_gateway, details=False)
+    setup_core.v1r_authorized_clients(v1r_gateway, details=False)
+
+    assert len(created) == 2
+
+
+def test_authorized_clients_cache_is_invalidated_by_removal(monkeypatch, v1r_gateway):
+    payload = {
+        "clients": [
+            {"fingerprint": "a" * 64, "current_key": True},
+            {"fingerprint": "b" * 64, "current_key": False},
+        ],
+        "enable_line_switch_off": False,
+    }
+    created = []
+
+    def factory(**kwargs):
+        fake = _FakePowerwall(payload=payload)
+        created.append(fake)
+        return fake
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
+
+    setup_core.v1r_authorized_clients(v1r_gateway, details=False)
+    setup_core.v1r_remove_authorized_client(
+        SetupRemoveAuthorizedClientRequest(
+            **v1r_gateway.model_dump(exclude_none=True),
+            public_key="b" * 8,
+        )
+    )
+    setup_core.v1r_authorized_clients(v1r_gateway, details=False)
+
+    assert len(created) == 3
+
+
+def test_setting_dependencies_describe_control_mqtt_and_cloud(v1r_gateway, tmp_path):
+    result, _, _ = _validate(
+        [v1r_gateway.model_dump(exclude_none=True)],
+        {
+            "battery_dispatch": True,
+            "mqtt_controls": 63,
+            "cloud_energy": True,
+            "cloud_read_fallback": True,
+            "wifi_v1r_fallback": True,
+            "local_first": True,
+            "failover": True,
+        },
+    )
+    dependencies = {item.setting: item for item in result.dependencies}
+    assert result.valid is True
+
+    battery = {item.key: item for item in dependencies["battery_dispatch"].requirements}
+    assert battery["control_secret"].satisfied is False
+    assert battery["v1r_gateway"].satisfied is True
+
+    mqtt = {item.key: item for item in dependencies["mqtt_controls"].requirements}
+    assert mqtt["v1r_gateway"].satisfied is True
+    assert mqtt["battery_dispatch"].satisfied is True
+    assert mqtt["mqtt_host"].satisfied is False
+    assert mqtt["mqtt_username"].satisfied is False
+    assert mqtt["mqtt_password"].satisfied is False
+
+    cloud = {item.key: item for item in dependencies["cloud_energy"].requirements}
+    assert cloud["cloud_auth"].satisfied is False
+
+    fallback = {
+        item.key: item for item in dependencies["cloud_read_fallback"].requirements
+    }
+    assert fallback["cloud_auth"].satisfied is False
+    assert fallback["failover"].satisfied is True
+
+    wifi = {item.key: item for item in dependencies["wifi_v1r_fallback"].requirements}
+    assert wifi["v1r_wifi"].satisfied is False
+
+    local = {item.key: item for item in dependencies["local_first"].requirements}
+    assert local["v1r_hybrid"].satisfied is True
+
+    assert dependencies["cloud_energy_refresh"].level == "info"
+    assert dependencies["cloud_energy_timeout"].level == "info"
+
+
+def test_mqtt_control_bits_only_require_v1r_for_islanding_and_dispatch(v1r_gateway):
+    result, _, _ = _validate(
+        [v1r_gateway.model_dump(exclude_none=True)],
+        {"mqtt_controls": 1},
+    )
+    mqtt = next(item for item in result.dependencies if item.setting == "mqtt_controls")
+    keys = {item.key for item in mqtt.requirements}
+    assert "v1r_gateway" not in keys
+    assert "battery_dispatch" not in keys
+    assert {"control_secret", "mqtt_host", "mqtt_username", "mqtt_password"} <= keys
+
+
+def test_cloud_auth_dependency_targets_the_missing_credential():
+    gateway = {
+        "id": "home",
+        "mode": "tedapi",
+        "host": "192.168.91.1",
+        "gw_pwd": "secret",
+    }
+    result, _, _ = _validate([gateway], {"cloud_energy": True})
+    cloud = next(item for item in result.dependencies if item.setting == "cloud_energy")
+    assert {item.key: item for item in cloud.requirements}["cloud_auth"].field == (
+        "email"
+    )
+
+    result, _, _ = _validate(
+        [{**gateway, "email": "owner@example.com"}], {"cloud_energy": True}
+    )
+    cloud = next(item for item in result.dependencies if item.setting == "cloud_energy")
+    assert {item.key: item for item in cloud.requirements}["cloud_auth"].field == (
+        "authpath"
+    )
+
+
+def test_wifi_fallback_dependency_targets_the_missing_part(v1r_gateway):
+    result, _, _ = _validate(
+        [
+            {
+                "id": "home",
+                "mode": "tedapi",
+                "host": "192.168.91.1",
+                "gw_pwd": "secret",
+            }
+        ],
+        {"wifi_v1r_fallback": True},
+    )
+    wifi = next(
+        item for item in result.dependencies if item.setting == "wifi_v1r_fallback"
+    )
+    assert {item.key: item for item in wifi.requirements}["v1r_wifi"].field == (
+        "rsa_key_path"
+    )
+
+    result, _, _ = _validate(
+        [v1r_gateway.model_dump(exclude_none=True)], {"wifi_v1r_fallback": True}
+    )
+    wifi = next(
+        item for item in result.dependencies if item.setting == "wifi_v1r_fallback"
+    )
+    assert {item.key: item for item in wifi.requirements}["v1r_wifi"].field == (
+        "wifi_host"
+    )
+
+
+def test_cloud_and_wifi_warnings_name_the_enabled_setting():
+    gateway = {
+        "id": "home",
+        "mode": "tedapi",
+        "host": "192.168.91.1",
+        "gw_pwd": "secret",
+    }
+
+    result, _, _ = _validate([gateway], {"cloud_read_fallback": True})
+    warning = next(item for item in result.warnings if item.field == "options.cloud")
+    assert warning.message == (
+        "Cloud read fallback requires Cloud/FleetAPI auth or a local gateway "
+        "with a Tesla email and auth path."
+    )
+
+    result, _, _ = _validate(
+        [gateway],
+        {"cloud_read_fallback": True, "cloud_energy": True},
+    )
+    warning = next(
+        item for item in result.warnings if item.field == "options.cloud_energy"
+    )
+    assert warning.message == (
+        "Cloud read fallback and Cloud lifetime energy require Cloud/FleetAPI "
+        "auth or a local gateway with a Tesla email and auth path."
+    )
+
+    result, _, _ = _validate([gateway], {"wifi_v1r_fallback": True})
+    warning = next(
+        item for item in result.warnings if item.field == "options.wifi_v1r_fallback"
+    )
+    assert warning.message == (
+        "WiFi v1r fallback requires a v1r gateway with a WiFi host."
+    )
+
+
+def test_setting_dependencies_accept_cloud_auth(tmp_path):
+    result, _, _ = _validate(
+        [
+            {
+                "id": "cloud",
+                "mode": "cloud",
+                "email": "owner@example.com",
+                "authpath": str(tmp_path),
+            }
+        ],
+        {"cloud_energy": True},
+    )
+    cloud = next(item for item in result.dependencies if item.setting == "cloud_energy")
+    assert {item.key: item for item in cloud.requirements}["cloud_auth"].satisfied
+
+
+def test_setting_dependencies_target_the_matching_gateway(tmp_path):
+    key = tmp_path / "key.pem"
+    key.write_text("fake-key", encoding="utf-8")
+    result, _, _ = _validate(
+        [
+            {
+                "id": "cloud",
+                "mode": "cloud",
+                "email": "owner@example.com",
+                "authpath": str(tmp_path),
+            },
+            {
+                "id": "local",
+                "mode": "tedapi_v1r",
+                "host": "192.168.91.1",
+                "gw_pwd": "gateway-secret",
+                "rsa_key_path": str(key),
+                "wifi_host": "192.168.91.2",
+            },
+        ],
+        {
+            "battery_dispatch": True,
+            "mqtt_controls": 16,
+            "cloud_energy": True,
+            "wifi_v1r_fallback": True,
+            "local_first": True,
+        },
+    )
+    dependencies = {item.setting: item for item in result.dependencies}
+
+    def requirement(setting, key):
+        return next(
+            item for item in dependencies[setting].requirements if item.key == key
+        )
+
+    cloud_energy = next(
+        item
+        for item in result.dependencies
+        if item.setting == "cloud_energy" and item.label == "Cloud lifetime energy"
+    )
+    assert requirement("battery_dispatch", "v1r_gateway").gateway_id == "local"
+    assert requirement("mqtt_controls", "v1r_gateway").gateway_id == "local"
+    assert {item.key: item for item in cloud_energy.requirements}[
+        "cloud_auth"
+    ].gateway_id == "cloud"
+    assert requirement("wifi_v1r_fallback", "v1r_wifi").gateway_id == "local"
+    assert requirement("local_first", "v1r_hybrid").gateway_id == "local"
+
+
+def test_setting_dependencies_without_gateways_have_no_gateway_target():
+    result, _, _ = _validate([], {"battery_dispatch": True})
+    battery = next(
+        item for item in result.dependencies if item.setting == "battery_dispatch"
+    )
+    v1r = next(item for item in battery.requirements if item.key == "v1r_gateway")
+    assert v1r.gateway_id is None
+
+
+@pytest.mark.parametrize(
+    "mask,expected,unexpected",
+    [
+        (16, "Islanding also needs a v1r gateway.", "Battery dispatch"),
+        (32, "Battery dispatch also needs a v1r gateway.", "Islanding"),
+        (
+            48,
+            "Islanding and battery dispatch also need a v1r gateway.",
+            None,
+        ),
+    ],
+)
+def test_mqtt_dependency_message_matches_enabled_bits(
+    v1r_gateway, mask, expected, unexpected
+):
+    result, _, _ = _validate(
+        [v1r_gateway.model_dump(exclude_none=True)],
+        {"mqtt_controls": mask},
+    )
+    mqtt = next(item for item in result.dependencies if item.setting == "mqtt_controls")
+    assert expected in mqtt.message
+    if unexpected:
+        assert unexpected not in mqtt.message
+
+
+def test_site_id_hint_is_optional_and_uses_auth_files(tmp_path):
+    gateway = {
+        "id": "cloud",
+        "mode": "cloud",
+        "email": "owner@example.com",
+        "authpath": str(tmp_path),
+    }
+    result, _, _ = _validate([gateway], {"cloud_energy": True})
+    site = next(item for item in result.dependencies if item.label == "Site ID")
+    requirement = site.requirements[0]
+    assert requirement.optional is True
+    assert requirement.satisfied is False
+
+    (tmp_path / ".pypowerwall.site").write_text("12345", encoding="utf-8")
+    result, _, _ = _validate([gateway], {"cloud_energy": True})
+    assert not any(item.label == "Site ID" for item in result.dependencies)
+
+
+def test_site_id_hint_accepts_the_global_siteid(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "siteid", "12345", raising=False)
+    result, _, _ = _validate(
+        [
+            {
+                "id": "cloud",
+                "mode": "cloud",
+                "email": "owner@example.com",
+                "authpath": str(tmp_path),
+            }
+        ],
+        {"cloud_energy": True},
+    )
+    assert not any(item.label == "Site ID" for item in result.dependencies)
+
+
+def test_site_id_hint_uses_the_global_auth_path(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "pw_authpath", str(tmp_path), raising=False)
+    (tmp_path / ".pypowerwall.site").write_text("12345", encoding="utf-8")
+    result, _, _ = _validate(
+        [
+            {
+                "id": "home",
+                "mode": "tedapi",
+                "host": "192.168.91.1",
+                "gw_pwd": "secret",
+                "email": "owner@example.com",
+            }
+        ],
+        {"cloud_energy": True},
+    )
+    assert not any(item.label == "Site ID" for item in result.dependencies)
+
+
+def test_site_id_hint_uses_the_fleetapi_site(tmp_path):
+    (tmp_path / ".pypowerwall.fleetapi").write_text(
+        json.dumps({"site_id": 67890}), encoding="utf-8"
+    )
+    result, _, _ = _validate(
+        [
+            {
+                "id": "cloud",
+                "mode": "fleetapi",
+                "email": "owner@example.com",
+                "authpath": str(tmp_path),
+            }
+        ],
+        {"cloud_energy": True},
+    )
+    assert not any(item.label == "Site ID" for item in result.dependencies)
+
+
+def test_setting_dependencies_use_environment_defaults(monkeypatch, tmp_path):
+    key = tmp_path / "key.pem"
+    key.write_text("fake-key", encoding="utf-8")
+    monkeypatch.setattr(settings, "control_secret", "env-token", raising=False)
+    monkeypatch.setattr(settings, "pw_rsa_key_path", str(key), raising=False)
+    monkeypatch.setattr(settings, "pw_wifi_host", "192.168.91.2", raising=False)
+    monkeypatch.setattr(settings, "mqtt_host", "broker.local", raising=False)
+    monkeypatch.setattr(settings, "mqtt_username", "mqtt-user", raising=False)
+    monkeypatch.setattr(settings, "mqtt_password", "mqtt-pass", raising=False)
+    result, _, _ = _validate(
+        [
+            {
+                "id": "home",
+                "mode": "tedapi_v1r",
+                "host": "192.168.91.1",
+                "gw_pwd": "gateway-secret",
+            }
+        ],
+        {
+            "battery_dispatch": True,
+            "mqtt_controls": 1,
+            "wifi_v1r_fallback": True,
+        },
+    )
+    dependencies = {item.setting: item for item in result.dependencies}
+
+    battery = {item.key: item for item in dependencies["battery_dispatch"].requirements}
+    assert battery["control_secret"].satisfied is True
+    assert battery["v1r_gateway"].satisfied is True
+
+    mqtt = {item.key: item for item in dependencies["mqtt_controls"].requirements}
+    assert mqtt["control_secret"].satisfied is True
+    assert mqtt["mqtt_host"].satisfied is True
+    assert mqtt["mqtt_username"].satisfied is True
+    assert mqtt["mqtt_password"].satisfied is True
+
+    wifi = {item.key: item for item in dependencies["wifi_v1r_fallback"].requirements}
+    assert wifi["v1r_wifi"].satisfied is True
+
+
+def test_setting_dependencies_use_environment_cloud_auth(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "pw_email", "owner@example.com", raising=False)
+    monkeypatch.setattr(settings, "pw_authpath", str(tmp_path), raising=False)
+    result, _, _ = _validate(
+        [
+            {
+                "id": "home",
+                "mode": "tedapi",
+                "host": "192.168.91.1",
+                "gw_pwd": "gateway-secret",
+            }
+        ],
+        {"cloud_energy": True},
+    )
+    cloud = next(item for item in result.dependencies if item.setting == "cloud_energy")
+    assert {item.key: item for item in cloud.requirements}["cloud_auth"].satisfied
+
+
 def test_network_status_is_read_only_and_never_requests_details(
     monkeypatch, v1r_gateway
 ):
@@ -354,6 +813,57 @@ def test_network_status_unavailable_is_not_an_error(monkeypatch, v1r_gateway):
 
     assert result.available is False
     assert "did not return network status" in result.message
+
+
+def test_network_status_closes_the_setup_session(monkeypatch, v1r_gateway):
+    fake = _FakePowerwall(status={"wifi": {"enabled": True}})
+    fake.tedapi = _ClosableTedapi(fake.calls)
+    monkeypatch.setattr(pypowerwall, "Powerwall", lambda **kwargs: fake)
+
+    setup_core.gateway_network_status(v1r_gateway)
+
+    assert ("close",) in fake.calls
+
+
+def test_connection_test_closes_the_setup_session(monkeypatch):
+    fake = _FakePowerwall()
+    fake.tedapi = _ClosableTedapi(fake.calls)
+    fake.is_connected = lambda: True
+    fake.poll = lambda *args, **kwargs: {"site": {}}
+    fake.version = lambda: "26.42.2"
+    fake.site_name = lambda: "Home"
+    monkeypatch.setattr(pypowerwall, "Powerwall", lambda **kwargs: fake)
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+        ],
+    )
+
+    class _Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        socket, "create_connection", lambda *args, **kwargs: _Connection()
+    )
+
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="home",
+            mode="tedapi",
+            host="127.0.0.1",
+            gw_pwd="secret",
+        ),
+        {},
+    )
+
+    assert result.ok is True
+    assert ("close",) in fake.calls
 
 
 def test_authorized_clients_endpoint_requires_setup_token(client):

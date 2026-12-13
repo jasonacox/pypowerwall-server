@@ -39,15 +39,15 @@ The mode is chosen per gateway from the settings it has:
 
 | Mode | Settings | Notes |
 |------|----------|-------|
-| TEDAPI | `PW_HOST` + `PW_GW_PWD` | Local data over the gateway WiFi (normally `192.168.91.1`). Read-only unless hybrid. |
-| TEDAPI v1r | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` | Local data over the wired LAN with a registered RSA key. Can write settings and island locally. |
-| Local | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Powerwall 2 local API, like the proxy's local mode. Detected on connect: the gateway answers `/api/status`. |
-| Hybrid TEDAPI | `PW_HOST` + `PW_PASSWORD` + `PW_GW_PWD` | Local customer login plus embedded TEDAPI; normally at the gateway WiFi address. |
 | Basic LAN | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Powerwall 3 wired LAN, detected on connect when `/api/status` isn't served (re-checked after 5 minutes, then doubling up to 6 hours). Core metrics only: aggregates, battery level, grid status. |
-| Cloud | `PW_EMAIL` without `PW_HOST`, or `.pypowerwall.auth` in `PW_AUTH_PATH` (its account fills a missing `PW_EMAIL`) | Tesla cloud. Run `pypowerwall-server --setup` once to create the auth files. |
-| FleetAPI | `.pypowerwall.fleetapi` in `PW_AUTH_PATH` without `PW_HOST` (picked before Cloud, as the proxy does), or `fleetapi: true` on a gateway in `PW_GATEWAYS` or the config file | Tesla Fleet API. |
+| Local | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Powerwall 2 local API, like the proxy's local mode. Detected on connect: the gateway answers `/api/status`. Read-only; use Hybrid for cloud control. |
+| TEDAPI | `PW_HOST` + `PW_GW_PWD` | Local data over the gateway WiFi (normally `192.168.91.1`). Read-only unless hybrid. |
+| TEDAPI v1r | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` (or `PW_PASSWORD`) | Local data over the wired LAN with a registered RSA key. With `PW_CONTROL_SECRET`, can write settings and island locally. |
 | Hybrid | Any local mode plus `PW_EMAIL`, and `PW_CONTROL_SECRET` or `PW_CLOUD_HYBRID=yes` | Reads stay local; control writes use a Tesla cloud connection, which also fills values the local API lacks (Basic LAN mode and reserve). Grid charging/export read locally in TEDAPI/v1r mode; v1r also writes them. |
-| Hybrid FleetAPI | Any local mode plus `PW_EMAIL` + `PW_AUTH_PATH` holding `.pypowerwall.fleetapi`, or `fleetapi: true` with a local `host` in `PW_GATEWAYS`/the config file | Reads stay local; control writes use Tesla Fleet API. |
+| Hybrid FleetAPI | Any local mode plus `PW_EMAIL` + `PW_AUTH_PATH` holding `.pypowerwall.fleetapi`, or `fleetapi: true` with a local `host` in `PW_GATEWAYS`/the config file | Reads stay local; control writes use Tesla Fleet API with `PW_CONTROL_SECRET`. |
+| Hybrid TEDAPI | `PW_HOST` + `PW_PASSWORD` + `PW_GW_PWD` | Local customer login plus embedded TEDAPI; normally at the gateway WiFi address. Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for cloud control. |
+| Cloud | `PW_EMAIL` without `PW_HOST`, or `.pypowerwall.auth` in `PW_AUTH_PATH` (its account fills a missing `PW_EMAIL`) | Tesla cloud. Run `pypowerwall-server --setup` once to create the auth files. Control writes with `PW_CONTROL_SECRET`. |
+| FleetAPI | `.pypowerwall.fleetapi` in `PW_AUTH_PATH` without `PW_HOST` (picked before Cloud, as the proxy does), or `fleetapi: true` on a gateway in `PW_GATEWAYS` or the config file | Tesla Fleet API. Control writes with `PW_CONTROL_SECRET`. |
 
 In the tables, **Local** means TEDAPI, TEDAPI v1r, the Powerwall 2 local API and Basic LAN.
 
@@ -61,9 +61,11 @@ The server uses the first of these that is set:
    `Settings` field names (for example `failover`, `mqtt_host`,
    `timeseries_retention`). Values in this block apply only when the matching
    environment/CLI value is not set, so the documented CLI > ENV > file
-   precedence is preserved. The setup wizard writes this format. If the file is
-   set but unreadable, no gateways are configured (the server never falls back
-   to another source). See [gateways.yaml.example](gateways.yaml.example).
+   precedence is preserved. The setup wizard writes this format. A missing
+   `PW_CONFIG` file is treated as an empty, unconfigured target so the wizard can
+   create it; if the file exists but is unreadable, no gateways are configured
+   (the server never falls back to another source). See
+   [gateways.yaml.example](gateways.yaml.example).
 2. **`PW_GATEWAYS`:** a JSON array of gateway objects. Invalid entries are
    skipped and logged; invalid JSON configures no gateways.
 3. **Single gateway:** `PW_HOST`, `PW_GW_PWD`, `PW_PASSWORD`,
@@ -139,7 +141,7 @@ PW_GATEWAYS='[
 | `PW_WIFI_HOST` | none | v1r | ✓ | Gateway WiFi address used for follower Powerwalls and as the fallback when the wired LAN fails (single-gateway form). |
 | `PW_EMAIL` | none | Cloud, Hybrid | ✓ | Tesla account email (single-gateway form). |
 | `PW_AUTH_PATH` | none | Cloud, Hybrid | ✓ | Directory with the Tesla auth files (single-gateway form). Also the default auth directory for the hybrid cloud connection. |
-| `PW_SITEID` | none | Cloud, FleetAPI, Hybrid, Local | ✓ | Tesla energy site id on accounts with several sites; picks the site for Cloud and FleetAPI gateways and the site the hybrid cloud connection controls. |
+| `PW_SITEID` | none | Cloud, FleetAPI, Hybrid, Local | ✓ | Numeric Tesla energy site id on accounts with several sites; picks the site for Cloud and FleetAPI gateways and the site the hybrid cloud connection controls. |
 | `PW_TIMEZONE` | `America/Los_Angeles` | All | ✓ | Gateway time zone (single-gateway form). |
 | `PW_FAILOVER` | `yes` | All | ✓ | pypowerwall transport failover. `no` pins the configured transports: the v1r leader stays on the wired LAN, failed requests are not rerouted, and a local connection never falls back to Cloud or FleetAPI. |
 | `PW_FLEETAPI_HTTP` | unset | FleetAPI | ✓ | `1.1` forces HTTP/1.1 for all Tesla FleetAPI requests (default: HTTP/2), including a hybrid cloud connection that uses FleetAPI. Escape hatch for intermittent HTTP/2 connection-reuse errors (`COMPRESSION_ERROR`, h2 state errors) on some sites; reported in `/stats` under `config`. |
@@ -491,8 +493,8 @@ The bootstrap token is a 43-character URL-safe random string and changes when
 the process restarts. It is **process-local**: multi-worker or multi-instance
 deployments must set `PW_CONTROL_SECRET`, otherwise each process has a different
 token. Send it as `Authorization: Bearer <token>` or
-`X-PW-Setup-Token: <token>`. Setup writes are atomic and require a restart to
-activate.
+`X-PW-Setup-Token: <token>`. Configuration saves are atomic and require a
+restart to activate.
 
 Cloud and FleetAPI OAuth login state is **process-local** too: the
 `/api/setup/auth/cloud/start` and `/api/setup/fleetapi/start` endpoints store
@@ -511,24 +513,24 @@ mount is sufficient when those files are stored under `/data`.
 
 | Method | Path | Auth | Response |
 |--------|------|------|----------|
-| GET | `/api/setup/status` | setup | Masked setup state, config source, writable path, revision, gateway status and `setup_recommended`. |
+| GET | `/api/setup/status` | setup | Masked setup state, config source/path, writable/revision state, `can_write`/`can_test`, `can_write_yaml`/`write_yaml_path` for environment-managed setups, gateway status, `effective_siteid`, `restart_required`, `control_enabled`, writable settings keys, `setup_recommended` and `env_migration_available`. |
 | GET | `/api/setup/schema` | setup | Supported connection modes, writable settings fields with defaults, and the server's sorted IANA time zones. |
-| POST | `/api/setup/validate` | setup | Validate a full gateway/options snapshot without writing. |
+| POST | `/api/setup/validate` | setup | Validate a full gateway/options snapshot without writing. Also returns advisory setting dependencies for Battery dispatch, MQTT controls, Cloud Energy/read fallback, WiFi-v1r fallback and Local-first, with the target setting or gateway field/ID and optional Site ID hints. Hidden gateway fields fall back to the Connection mode target. |
 | POST | `/api/setup/test-connection` | setup | DNS/TCP/auth/data check for one gateway. It makes read-only gateway calls; Cloud/FleetAPI token refresh may update the auth cache. |
-| POST | `/api/setup/auth/status` | setup | Report Cloud/FleetAPI auth files and the existing CLI command. |
+| POST | `/api/setup/auth/status` | setup | Report Cloud/FleetAPI auth files and the existing CLI command. Without an auth path it reports `ready=false` and does not inspect the working directory. |
 | POST | `/api/setup/auth/file` | setup | Validate and import a browser-selected Cloud `.pypowerwall.auth` or FleetAPI `.pypowerwall.fleetapi` file into the selected auth path. |
 | POST | `/api/setup/auth/tokens` | setup | Save a Refresh Token and optional Access Token from a headless Tesla login as `.pypowerwall.auth`. |
 | POST | `/api/setup/scan` | setup | Scan a private IPv4 network (`/24` or smaller) for Tesla gateways. |
-| GET | `/api/setup/import-env` | setup | Masked YAML preview of the effective environment/`PW_GATEWAYS` configuration, target path and file revision. |
-| POST | `/api/setup/import-env` | setup | Write the effective configuration to the managed YAML file with a backup and revision check; environment values still take precedence until removed. |
+| GET | `/api/setup/import-env` | setup | Masked YAML preview of the effective environment/`PW_GATEWAYS` configuration, target path and file revision. Available for env-managed setups; file-managed setups need environment/CLI overrides. |
+| POST | `/api/setup/import-env` | setup | Write the effective configuration to the managed YAML file with a backup and revision check; environment values still take precedence until removed. Refused when no environment-managed source exists. `replace_malformed=true` replaces a file that became unreadable after preview. |
 | POST | `/api/setup/auth/cloud/start` | setup | Build a Tesla PKCE login URL using pypowerwall's existing auth helper; `region` is `us` or `cn`. |
 | POST | `/api/setup/auth/cloud/use` | setup | Reuse an existing Cloud auth file, connect to Tesla Cloud and select its site. |
-| POST | `/api/setup/auth/cloud/complete` | setup | Exchange the pasted callback URL, save auth files and select a site if unambiguous. |
+| POST | `/api/setup/auth/cloud/complete` | setup | Exchange the pasted callback URL, save auth files and use the optional numeric `siteid` (or select a site if unambiguous). |
 | POST | `/api/setup/auth/cloud/site` | setup | Persist a site selection after a multi-site login. |
 | POST | `/api/setup/v1r/key` | setup | Explicitly generate or inspect the canonical v1r RSA key. |
 | POST | `/api/setup/v1r/auth-file` | setup | Validate and import a browser-selected `.pypowerwall.auth` file into the selected auth path with owner-only permissions. |
 | POST | `/api/setup/v1r/register` | setup | Register the canonical public key using the Owner API login or the saved FleetAPI config; returns the site list if a site must be selected, otherwise the key state and physical-proof guidance. |
-| POST | `/api/setup/v1r/register/status` | setup | Check the gateway's verification state for the canonical v1r key and return the physical-proof guidance while it is pending. |
+| POST | `/api/setup/v1r/register/status` | setup | Read-only verification check for an existing canonical v1r key. It does not generate a key, refresh a token or write auth files; a missing key or expired token returns an error. |
 | POST | `/api/setup/v1r/clients` | setup | List the gateway's authorized keys; `?details=true` adds descriptions, identifiers and public keys. Read-only; needs TEDAPI/v1r. |
 | POST | `/api/setup/v1r/clients/remove` | setup | Remove one authorized key by fingerprint prefix over signed v1r; refuses the current server key unless explicitly allowed. |
 | POST | `/api/setup/network-status` | setup | Read-only Wi-Fi/Ethernet/cellular status and signal strength; MAC, IPv4 and SSID are not requested. |
@@ -536,7 +538,8 @@ mount is sufficient when those files are stored under `/data`.
 | POST | `/api/setup/fleetapi/start` | setup | Verify the FleetAPI public-key URL, register the partner account, save the app configuration and return the Tesla login URL. |
 | POST | `/api/setup/fleetapi/complete` | setup | Exchange the FleetAPI callback code, save `.pypowerwall.fleetapi`, list the account's energy sites and select the only site when unambiguous. |
 | POST | `/api/setup/fleetapi/site` | setup | Verify and persist the selected FleetAPI energy site. |
-| POST | `/api/setup/configure` | setup | Validate and atomically save the snapshot; returns `restart_required`. |
+| POST | `/api/setup/configure` | setup | Validate and atomically save the snapshot; returns `restart_required`. Set `replace_malformed=true` to replace an existing file that is unreadable, including one that became malformed after startup; a backup is written. |
+| POST | `/api/setup/write-yaml` | setup | Write form values to the default YAML while environment-managed: merges the current environment configuration with the form overrides, writes a backup, and returns `written=true`. Environment values still take precedence until they are removed and the server restarts. `replace_malformed=true` replaces an unreadable target. |
 | POST | `/api/setup/delete-config` | setup | Delete the default wizard config file with a `.bak` backup; refuses `PW_CONFIG` and environment-managed configurations. |
 
 ### Aggregates (all gateways)

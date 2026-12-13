@@ -295,6 +295,27 @@ _SUCCESS_CASES = [
             revision="rev",
         ),
     ),
+    (
+        "post",
+        "/api/setup/write-yaml",
+        "write_setup_yaml",
+        {
+            "gateways": [
+                {
+                    "id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.1",
+                    "gw_pwd": "secret",
+                }
+            ]
+        },
+        SetupConfigureResult(
+            saved=True,
+            written=True,
+            config_path="/data/gateways.yaml",
+            revision="rev",
+        ),
+    ),
 ]
 
 

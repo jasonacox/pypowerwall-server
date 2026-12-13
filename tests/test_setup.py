@@ -582,6 +582,16 @@ def _fake_v1r_register_module(monkeypatch, sites, register_state=1, status_state
         "generate_rsa_key",
         lambda path: (None, b"public-der"),
     )
+    monkeypatch.setattr(
+        setup_core,
+        "_v1r_existing_key_material",
+        lambda root: (
+            b"public-der",
+            hashlib.sha256(b"public-der").hexdigest(),
+            root / "tedapi_rsa_private.pem",
+            root / "tedapi_rsa_public.der",
+        ),
+    )
 
     def fake_api_call(url, method="GET", data=None, headers=None, token=None):
         calls.append({"url": url, "method": method, "data": data, "token": token})

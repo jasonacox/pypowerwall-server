@@ -41,6 +41,7 @@ def _reset_singleton_state():
     event loop, and backoff/poll bookkeeping bleeds between tests unless
     cleared here.
     """
+    setup_module._clear_authorized_clients_cache()
     gateway_manager.gateways.clear()
     gateway_manager.connections.clear()
     gateway_manager.cache.clear()

@@ -54,12 +54,14 @@ Routing Structure:
     The @app.get("/") route does NOT conflict with router.get("/") 
     because routers use prefixes or have no "/" route defined.
 """
+import hashlib
 import logging
 import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import pypowerwall
 from fastapi import FastAPI, HTTPException, Request, Response, Header
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -686,9 +688,21 @@ async def setup_page():
     if not setup_path.exists():
         raise HTTPException(status_code=404, detail="Setup UI not found")
     content = setup_path.read_text(encoding="utf-8")
+    try:
+        setup_asset_version = hashlib.sha256(
+            (static_path / "js" / "setup.js").read_bytes()
+            + (static_path / "css" / "setup.css").read_bytes()
+        ).hexdigest()[:12]
+    except OSError:
+        setup_asset_version = SERVER_VERSION
     content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
     content = content.replace("{PROXY_BASE}", _proxy_base)
     content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    content = content.replace("{SETUP_ASSET_VERSION}", setup_asset_version)
+    content = content.replace(
+        "{PYPOWERWALL_VERSION}",
+        getattr(pypowerwall, "__version__", "unknown"),
+    )
     return HTMLResponse(
         content=content,
         headers={

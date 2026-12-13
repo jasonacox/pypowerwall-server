@@ -1,5 +1,6 @@
 """v1r registration and status edge paths without Tesla credentials."""
 
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -89,6 +90,26 @@ def _fleet(root, **overrides):
 
 def _site(siteid="123"):
     return SetupV1rSite(siteid=siteid, name="Home")
+
+
+def _write_key(root):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    (root / "tedapi_rsa_private.pem").write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    public_der = private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.PKCS1,
+    )
+    (root / "tedapi_rsa_public.der").write_bytes(public_der)
+    return public_der
 
 
 def test_v1r_sites_no_sites_response(v1r_env, monkeypatch):
@@ -295,44 +316,101 @@ def test_v1r_status_rejects_invalid_siteid(v1r_env):
 
 
 def test_v1r_status_fleet_mode(v1r_env, monkeypatch):
-    monkeypatch.setattr(
-        setup_core, "_fleet_v1r_command", lambda root, siteid, payload: {"ok": True}
-    )
+    _write_key(v1r_env)
+    calls = []
+
+    def fake_command(root, siteid, payload, allow_refresh=True):
+        calls.append(allow_refresh)
+        return {"ok": True}
+
+    monkeypatch.setattr(setup_core, "_fleet_v1r_command", fake_command)
     result = setup_core.v1r_registration_status(
         SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123", method="fleetapi")
     )
     assert result.siteid == "123"
     assert result.verified is False
+    assert calls == [False]
 
 
-def test_v1r_status_refreshes_and_handles_errors(v1r_env, monkeypatch):
-    _auth(v1r_env)
-    monkeypatch.setattr(
-        setup_core,
-        "_v1r_auth_token",
-        lambda root, email=None: ("old-token", "owner@example.com"),
-    )
-    monkeypatch.setattr(
-        setup_core,
-        "_v1r_refresh_auth",
-        lambda root, email=None: ("new-token", "owner@example.com"),
-    )
+def test_v1r_status_reads_existing_key_without_generating(v1r_env, monkeypatch):
+    public_der = _write_key(v1r_env)
     import pypowerwall.v1r_register as register_module
 
-    responses = [(401, {}), (200, {"ok": True})]
-    monkeypatch.setattr(register_module, "api_call", lambda *a, **k: responses.pop(0))
-    result = setup_core.v1r_registration_status(
-        SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123")
-    )
-    assert result.siteid == "123"
+    def fail_generate(path):
+        raise AssertionError("status must not generate an RSA key")
 
-    monkeypatch.setattr(register_module, "api_call", lambda *a, **k: (403, {}))
+    monkeypatch.setattr(register_module, "generate_rsa_key", fail_generate)
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_v1r_command",
+        lambda root, siteid, payload, allow_refresh=True: {"ok": True},
+    )
+
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123", method="fleetapi")
+    )
+
+    assert result.siteid == "123"
+    assert result.private_key_path.endswith("tedapi_rsa_private.pem")
+    assert result.fingerprint == hashlib.sha256(public_der).hexdigest()
+
+
+def test_v1r_status_without_key_does_not_create_one(v1r_env, monkeypatch):
+    import pypowerwall.v1r_register as register_module
+
+    def fail_generate(path):
+        raise AssertionError("status must not generate an RSA key")
+
+    monkeypatch.setattr(register_module, "generate_rsa_key", fail_generate)
+
+    with pytest.raises(ValueError, match="no v1r RSA key"):
+        setup_core.v1r_registration_status(
+            SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123")
+        )
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+    assert not (v1r_env / "tedapi_rsa_public.der").exists()
+
+
+def test_v1r_status_is_read_only_and_handles_errors(v1r_env, monkeypatch):
+    _write_key(v1r_env)
+    _auth(v1r_env)
+    token_calls = []
+
+    def fake_token(root, email=None, allow_refresh=True):
+        token_calls.append(allow_refresh)
+        return "old-token", "owner@example.com"
+
+    monkeypatch.setattr(setup_core, "_v1r_auth_token", fake_token)
+
+    def fail_refresh(root, email=None):
+        raise AssertionError("status must not refresh auth tokens")
+
+    monkeypatch.setattr(setup_core, "_v1r_refresh_auth", fail_refresh)
+    import pypowerwall.v1r_register as register_module
+
+    monkeypatch.setattr(register_module, "api_call", lambda *a, **k: (401, {}))
     with pytest.raises(ValueError, match="rejected the access token"):
         setup_core.v1r_registration_status(
             SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123")
         )
+
     monkeypatch.setattr(register_module, "api_call", lambda *a, **k: (500, {}))
     with pytest.raises(ValueError, match="status check failed"):
+        setup_core.v1r_registration_status(
+            SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123")
+        )
+    assert token_calls == [False, False]
+
+
+def test_v1r_status_expired_token_does_not_refresh(v1r_env, monkeypatch):
+    _write_key(v1r_env)
+    _auth(v1r_env, expires_at=time.time() - 10)
+
+    def fail_refresh(root, email=None):
+        raise AssertionError("status must not refresh auth tokens")
+
+    monkeypatch.setattr(setup_core, "_v1r_refresh_auth", fail_refresh)
+    with pytest.raises(ValueError, match="expired"):
         setup_core.v1r_registration_status(
             SetupV1rStatusRequest(authpath=str(v1r_env), siteid="123")
         )

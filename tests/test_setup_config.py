@@ -3,7 +3,9 @@
 import textwrap
 from pathlib import Path
 
+import pytest
 import yaml
+from pydantic import ValidationError
 
 from app import config as config_module
 from app.config import Settings
@@ -123,6 +125,13 @@ def test_settings_siteid_accepts_integer(tmp_path, monkeypatch):
     assert loaded.siteid == "123"
 
 
+def test_settings_siteid_rejects_non_numeric_values(monkeypatch):
+    _clear_gateway_env(monkeypatch)
+    monkeypatch.setenv("PW_SITEID", "not-a-site")
+    with pytest.raises(ValidationError, match="PW_SITEID must be numeric"):
+        Settings()
+
+
 def test_default_file_precedes_auth_file_autodetection(tmp_path, monkeypatch):
     default_path = tmp_path / "default" / "gateways.yaml"
     default_path.parent.mkdir()
@@ -178,7 +187,7 @@ def test_pw_config_missing_does_not_fall_back(tmp_path, monkeypatch):
     loaded = Settings()
     assert loaded.config_source == "pw_config"
     assert loaded.gateways == []
-    assert loaded.config_error
+    assert loaded.config_error is None
 
 
 def test_pw_gateways_prevents_default_file(tmp_path, monkeypatch):

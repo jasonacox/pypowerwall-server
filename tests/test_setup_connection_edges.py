@@ -343,6 +343,50 @@ def test_v1r_test_connection_uses_gateway_password_suffix(conn_env, monkeypatch)
     assert "login failed" in result.steps[-1].detail
 
 
+def test_v1r_test_connection_uses_gateway_action_lock(conn_env, monkeypatch):
+    key = conn_env / "tedapi.pem"
+    key.write_text("fake", encoding="utf-8")
+    _local_socket(monkeypatch)
+
+    class FakeV1r:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def login(self):
+            return False
+
+    class TrackingLock:
+        def __init__(self):
+            self.entered = 0
+            self.exited = 0
+
+        def __enter__(self):
+            self.entered += 1
+            return self
+
+        def __exit__(self, *exc_info):
+            self.exited += 1
+            return False
+
+    import pypowerwall.tedapi.tedapi_v1r as v1r_module
+
+    lock = TrackingLock()
+    monkeypatch.setattr(v1r_module, "TEDAPIv1r", FakeV1r)
+    monkeypatch.setattr(setup_core, "_gateway_action_lock", lambda config: lock)
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="v1r",
+            mode="tedapi_v1r",
+            host="192.168.91.1",
+            password="customer",
+            rsa_key_path=str(key),
+        )
+    )
+    assert result.ok is False
+    assert lock.entered == 1
+    assert lock.exited == 1
+
+
 def test_v1r_test_connection_din_failure(conn_env, monkeypatch):
     key = conn_env / "tedapi.pem"
     key.write_text("fake", encoding="utf-8")

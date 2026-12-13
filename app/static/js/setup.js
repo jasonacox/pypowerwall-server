@@ -12,6 +12,13 @@
         step: 1,
         initialSettings: {},
         validated: false,
+        saved: false,
+        savedSnapshot: null,
+        gatewaysRendered: false,
+        settingsRendered: false,
+        dependencies: [],
+        dependencySeq: 0,
+        dependencyTimer: null,
         envRevision: null,
         envTarget: null,
     };
@@ -38,6 +45,116 @@
         box.className = "setup-alert " + (kind || "");
     }
 
+    function markDirty() {
+        state.validated = false;
+        const saveButton = $("save-config");
+        if (saveButton) saveButton.disabled = true;
+        if (!state.saved) return;
+        state.saved = false;
+        state.savedSnapshot = null;
+        const pill = $("save-status");
+        if (pill) {
+            pill.textContent = "Not saved";
+            pill.className = "status-pill";
+        }
+        const result = $("save-result");
+        if (result) {
+            result.className = "notice";
+            result.textContent = "";
+        }
+    }
+
+    function formSnapshot() {
+        const gatewayFields = Array.from(
+            document.querySelectorAll(".gateway-card")
+        ).map((card) =>
+            Array.from(card.querySelectorAll("[data-field]")).map((input) => [
+                input.dataset.field,
+                input.type === "checkbox" ? input.checked : input.value,
+                input.dataset.secretCleared === "true" ? "cleared" : "",
+            ])
+        );
+        const settings = Array.from(
+            document.querySelectorAll("[data-setting]")
+        ).map((input) => [
+            input.dataset.setting,
+            input.type === "checkbox" ? input.checked : input.value,
+            input.dataset.secretCleared === "true" ? "cleared" : "",
+        ]);
+        return JSON.stringify({ gateways: gatewayFields, settings });
+    }
+
+    function configurationChangedSinceSave() {
+        if (!state.saved || !state.savedSnapshot) return true;
+        return formSnapshot() !== state.savedSnapshot;
+    }
+
+    function rememberSavedGatewayIds(gateways) {
+        const savedIds = (gateways || []).map((gateway) =>
+            gateway && gateway.id ? String(gateway.id) : ""
+        );
+        document.querySelectorAll(".gateway-card").forEach((card, index) => {
+            const input = card.querySelector('[data-field="id"]');
+            const id = savedIds[index] || (input ? input.value.trim() : "");
+            if (id) card.dataset.originalId = id;
+        });
+    }
+
+    function markSavedValues(gateways) {
+        document.querySelectorAll("[data-field]").forEach((input) => {
+            if (["gw_pwd", "password"].includes(input.dataset.field)) return;
+            input.dataset.initial = String(input.value);
+        });
+        document.querySelectorAll("[data-setting]").forEach((input) => {
+            if (input.dataset.secretLabel) return;
+            input.dataset.initial =
+                input.type === "checkbox"
+                    ? String(input.checked)
+                    : String(input.value);
+        });
+        rememberSavedGatewayIds(gateways);
+    }
+
+    function propagateSiteId(value, origin) {
+        const text = String(value == null ? "" : value).trim();
+        document
+            .querySelectorAll('[data-field="siteid"], [data-setting="siteid"]')
+            .forEach((input) => {
+                if (input !== origin && input.value !== text) {
+                    input.value = text;
+                }
+            });
+    }
+
+    function apiErrorText(detail) {
+        if (typeof detail === "string") return detail;
+        if (Array.isArray(detail)) {
+            return (
+                detail
+                    .map((item) => {
+                        if (typeof item === "string") return item;
+                        if (item && typeof item === "object") {
+                            return String(
+                                item.msg || item.message || item.detail || ""
+                            )
+                                .replace(/^Value error,\s*/i, "")
+                                .trim();
+                        }
+                        return "";
+                    })
+                    .filter(Boolean)
+                    .join("\n") || "The request was rejected."
+            );
+        }
+        if (detail && typeof detail === "object") {
+            const message = detail.msg || detail.message || detail.detail;
+            if (message) {
+                return String(message).replace(/^Value error,\s*/i, "").trim();
+            }
+        }
+        return detail ? JSON.stringify(detail) : "";
+    }
+
     async function api(path, options) {
         const opts = Object.assign({}, options || {});
         opts.headers = Object.assign(
@@ -52,15 +169,14 @@
         let body = null;
         try {
             body = text ? JSON.parse(text) : null;
-        } catch (err) {
+        } catch {
             body = text;
         }
         if (!response.ok) {
-            let detail = body && body.detail ? body.detail : text;
-            if (typeof detail !== "string") {
-                detail = JSON.stringify(detail);
-            }
-            const error = new Error(detail || ("HTTP " + response.status));
+            const detail = body && body.detail ? body.detail : text;
+            const error = new Error(
+                apiErrorText(detail) || ("HTTP " + response.status)
+            );
             error.status = response.status;
             throw error;
         }
@@ -69,22 +185,23 @@
 
     const MODE_DESCRIPTIONS = {
         tedapi:
-            "Local data over the gateway WiFi (normally 192.168.91.1). Read-only unless hybrid. Add Tesla email and auth path for hybrid cloud control.",
+            "Local data over the gateway WiFi (normally 192.168.91.1). Read-only locally. Adding Tesla email and auth path saves this as Hybrid: local reads, with Tesla Cloud control when a control secret is set.",
         tedapi_v1r:
-            "Local data over the wired LAN with a registered RSA key. Can write reserve, mode, grid charging/export, max backup and islanding locally. Add Tesla email and auth path for hybrid cloud control.",
+            "Local data over the LAN, with the optional WiFi host for follower Powerwall data and LAN fallback, using a registered RSA key. With a control secret, reserve, mode, grid charging/export, max backup and islanding can be written locally; timed battery dispatch is a separate opt-in. Adding Tesla email and auth path saves this as Hybrid: local reads, with Tesla Cloud control when a control secret is set.",
         local:
-            "Powerwall 2 local API, like the proxy's local mode. Detected on connect: the gateway answers /api/status. Cloud fields are not used; choose Hybrid for cloud control.",
+            "Powerwall 2 local API, like the proxy's local mode. Detected on connect: the gateway answers /api/status. Read-only; cloud fields are not used, so choose Hybrid for cloud control.",
         basic_lan:
-            "Powerwall 3 wired LAN, detected on connect when /api/status isn't served (re-checked after 5 minutes, then doubling up to 6 hours). Core metrics only: aggregates, battery level, grid status. Add Tesla email and auth path for hybrid cloud control.",
+            "Powerwall 3 wired LAN, detected on connect when /api/status isn't served (re-checked after 5 minutes, then doubling up to 6 hours). Core metrics only: aggregates, battery level, grid status. Adding Tesla email and auth path saves this as Hybrid: local reads, with Tesla Cloud control when a control secret is set.",
         hybrid_tedapi:
-            "Local customer login plus embedded TEDAPI; normally at the gateway WiFi address. Add Tesla email and auth path for hybrid cloud control.",
+            "Local customer login plus embedded TEDAPI; normally at the gateway WiFi address. Add Tesla email and auth path, and set a control secret, for cloud control.",
         cloud:
-            "Tesla cloud. Use the Tesla login in the setup panel below to create the auth files.",
-        fleetapi: "Tesla Fleet API.",
+            "Tesla Cloud. Use the Cloud login panel below to create the auth files. Control writes require a control secret.",
+        fleetapi:
+            "Tesla FleetAPI. Uses a FleetAPI auth file, or the FleetAPI setup panel below. The Tesla account email is optional. Control writes require a control secret.",
         hybrid:
-            "Reads stay local; control writes use a Tesla cloud connection, which also fills values the local API lacks (Basic LAN mode and reserve). Grid charging/export reads are local in TEDAPI/v1r mode; v1r can write them locally.",
+            "Reads stay local via TEDAPI v1r, TEDAPI, Local or Basic LAN. With a control secret, control writes use a Tesla Cloud connection; PW_CLOUD_HYBRID starts the cloud connection read-only. The cloud connection also fills values the local API lacks (Basic LAN mode and reserve). Grid charging/export reads are local in TEDAPI/v1r mode; v1r can write them locally.",
         hybrid_fleetapi:
-            "Reads stay local; control writes use Tesla Fleet API. Requires a local credential, Tesla account email, auth path and FleetAPI login.",
+            "Reads stay local; control writes use Tesla FleetAPI when a control secret is set. Requires a local credential, Tesla account email, auth path and FleetAPI login.",
     };
 
     const SETTING_LABELS = {
@@ -171,7 +288,7 @@
         cloud_hybrid:
             "Starts the hybrid cloud connection without PW_CONTROL_SECRET, for its read-only values where the local transport cannot provide them (for example Basic LAN mode and reserve). TEDAPI/v1r read grid charging/export locally; v1r also writes them. With PW_CONTROL_SECRET set it starts anyway. PW_EMAIL alone does not start it.",
         cloud_read_fallback:
-            "Reads the Cloud-Mode data set from the bound Cloud/FleetAPI connection after three consecutive failed local polls. Needs an unambiguous site (PW_SITEID, .pypowerwall.site, a single-site account or a live FleetAPI connection); PW_FAILOVER=no disables it.",
+            "Reads the Cloud-mode data set from the bound Cloud/FleetAPI connection after three consecutive failed local polls. Needs an unambiguous site (PW_SITEID, .pypowerwall.site, a single-site account or a live FleetAPI connection); PW_FAILOVER=no disables it.",
         cloud_energy:
             "Overlays Tesla Cloud lifetime energy counters (grid import/export, battery charge/discharge, solar generation and home usage) on the meter aggregates. Local power, voltage and current stay local. Needs existing Cloud/FleetAPI auth and an unambiguous site. The first complete refresh can step a counter down once; after that, lower or missing Cloud values keep the previous counter.",
         cloud_energy_refresh:
@@ -191,10 +308,6 @@
         auth_mode: "Accepted for proxy compatibility; the server does not use it.",
         cache_file:
             "pypowerwall auth cache file. Defaults to PW_AUTH_PATH/.powerwall, else /tmp/.powerwall.",
-        pw_rsa_key_path:
-            "RSA-4096 private key PEM; selects TEDAPI v1r in the single-gateway form.",
-        pw_wifi_host:
-            "Gateway WiFi address used for follower Powerwalls and as the fallback when the wired LAN fails.",
         timeseries_retention:
             "Raw power sample retention. 0 = unlimited; -1 disables the whole subsystem (no SQLite file, no /history data).",
         timeseries_daily_retention:
@@ -266,14 +379,14 @@
     };
 
     const MQTT_CONTROLS_WARNING = [
-        "<strong>⚠️ WARNING: USE AT YOUR OWN RISK</strong>",
+        "<strong>⚠️ WARNING — USE AT YOUR OWN RISK</strong>",
         "<p>MQTT controls let anything allowed to publish to the control topics on your MQTT broker (<code>{MQTT_TOPIC_PREFIX}/+/control/+/set</code>; on a broker without an ACL, that's every client) change how your Powerwall runs: the backup reserve, the operating mode, grid charging and grid export, and (with <code>16</code>) disconnecting your home from the grid. A misconfigured or compromised broker, a hacked smart-home device, a buggy automation or a simple mistake could:</p>",
         "<ul><li>cause a <strong>power outage</strong> in your home,</li><li>leave you <strong>without backup power</strong> when the grid goes down (for example, a reserve set to 0),</li><li><strong>damage</strong> equipment or appliances, or</li><li>raise your energy costs or conflict with your utility agreement.</li></ul>",
         '<p>This software is provided "as is", without warranty of any kind (see the MIT license), and is not made or supported by Tesla. <strong>By setting <code>MQTT_CONTROLS</code> to anything other than <code>0</code>, you acknowledge these risks and accept full responsibility for the results.</strong> Think twice before turning this on: enable only the controls you need, leave going off grid (<code>16</code>) off unless you truly need it, and secure your broker first.</p>',
     ].join("");
 
     const BATTERY_DISPATCH_WARNING = [
-        "<strong>⚠️ WARNING: USE AT YOUR OWN RISK. IT COULD VOID YOUR WARRANTY.</strong>",
+        "<strong>⚠️ WARNING — USE AT YOUR OWN RISK. IT COULD VOID YOUR WARRANTY.</strong>",
         "<p>Battery dispatch takes direct control of your Powerwall's battery through an undocumented Tesla command. It is meant only for people who know what they are doing.</p>",
         "<p><strong>Battery dispatch could void or limit your Tesla Powerwall warranty.</strong> The Powerwall warranty quoted in pypowerwall#450 gives unlimited cycles only for solar self-consumption, time-based control and backup; any other use is limited to 37.8 MWh of total energy throughput. Check your warranty first.</p>",
         "<ul><li>A <strong>discharge</strong> overrides the backup reserve and the grid export setting. It can drain the battery below your reserve, leaving you <strong>without backup power</strong> if the grid goes down, and it can <strong>export to the grid</strong> even with export set to <code>pv_only</code> or <code>never</code>, which may conflict with your utility agreement.</li><li>A <strong>charge</strong> can draw power from the grid at your current rate, and may ignore the grid charging setting (not yet verified).</li><li>Behavior during a grid outage, and on firmware we haven't tested, is unknown, and any Tesla firmware update could change it.</li></ul>",
@@ -292,6 +405,20 @@
         mqtt_controls: MQTT_CONTROLS_WARNING,
         islanding_cooldown: ISLANDING_WARNING,
     };
+
+    function settingWarningHtml(name) {
+        const html = SETTING_WARNINGS[name];
+        if (!html) return "";
+        if (name !== "mqtt_controls") return html;
+        const input = document.querySelector(
+            '[data-setting="mqtt_topic_prefix"]'
+        );
+        const configured = input
+            ? input.value
+            : state.initialSettings.mqtt_topic_prefix;
+        const prefix = String(configured || "pypowerwall").trim() || "pypowerwall";
+        return html.replace("{MQTT_TOPIC_PREFIX}", escapeHtml(prefix));
+    }
 
     const SETTING_GROUP_ORDER = [
         "Server, HTTPS and UI",
@@ -378,8 +505,10 @@
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
     const INFO_ICON =
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>';
+    const WARN_ICON =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
 
-    function settingLabel(name, field) {
+    function settingLabel(name) {
         let text = SETTING_LABELS[name];
         if (!text) {
             text = name.replace(/_/g, " ");
@@ -427,7 +556,11 @@
                 button.setAttribute("aria-label", button.title);
             });
             row.appendChild(button);
-            if (input.id && input.id.startsWith("setting-")) {
+            const isSettingSecret = input.id && input.id.startsWith("setting-");
+            const isGatewaySecret = ["gw_pwd", "password"].includes(
+                input.dataset.field
+            );
+            if (isSettingSecret || isGatewaySecret) {
                 const clear = document.createElement("button");
                 clear.type = "button";
                 clear.className = "control-btn";
@@ -476,7 +609,7 @@
         try {
             localStorage.removeItem(SETUP_TOKEN_KEY);
             sessionStorage.removeItem(SETUP_TOKEN_KEY);
-        } catch (err) {}
+        } catch {}
     }
 
     function storeSetupToken(value) {
@@ -493,7 +626,7 @@
                 sessionStorage.setItem(SETUP_TOKEN_KEY, token);
                 localStorage.removeItem(SETUP_TOKEN_KEY);
             }
-        } catch (err) {}
+        } catch {}
     }
 
     function initSetupTokenStorage() {
@@ -505,7 +638,7 @@
             const remember = !!saved || localStorage.getItem(SETUP_REMEMBER_KEY) === "1";
             if (rememberBox) rememberBox.checked = remember;
             if (!saved) saved = sessionStorage.getItem(SETUP_TOKEN_KEY) || "";
-        } catch (err) {
+        } catch {
             saved = "";
         }
         if (saved && input) input.value = saved;
@@ -516,7 +649,7 @@
             rememberBox.addEventListener("change", () => {
                 try {
                     localStorage.setItem(SETUP_REMEMBER_KEY, rememberBox.checked ? "1" : "0");
-                } catch (err) {}
+                } catch {}
                 storeSetupToken(input ? input.value : "");
             });
         }
@@ -549,27 +682,127 @@
         return clone.textContent.replace(/\s+/g, " ").trim();
     }
 
+    let activeDialogFinish = null;
+
+    function openDialog(options) {
+        const config = Object.assign(
+            { mode: "info", okLabel: "Close", showCancel: false },
+            options || {}
+        );
+        const dialog = $("setup-info-dialog");
+        const plainBody =
+            config.body ||
+            (config.bodyNodes
+                ? config.bodyNodes
+                      .map((node) => node.textContent.replace(/\s+/g, " ").trim())
+                      .filter(Boolean)
+                      .join("\n\n")
+                : "");
+        if (!dialog || typeof dialog.showModal !== "function") {
+            if (!config.showCancel) {
+                window.alert(config.title + (plainBody ? "\n\n" + plainBody : ""));
+                return Promise.resolve(true);
+            }
+            return Promise.resolve(
+                window.confirm(config.title + (plainBody ? "\n\n" + plainBody : ""))
+            );
+        }
+        if (activeDialogFinish) {
+            activeDialogFinish(false);
+        }
+
+        const ok = $("setup-info-ok");
+        const cancel = $("setup-info-cancel");
+        const body = $("setup-info-body");
+        dialog.className = "confirm-dialog " + config.mode;
+        $("setup-info-icon").innerHTML = config.mode === "info" ? INFO_ICON : WARN_ICON;
+        $("setup-info-title").textContent = config.title;
+        body.replaceChildren();
+        if (config.bodyNodes && config.bodyNodes.length) {
+            config.bodyNodes.forEach((node) => body.appendChild(node));
+        } else {
+            body.textContent = plainBody;
+        }
+        ok.textContent = config.okLabel;
+        ok.className =
+            "control-btn " + (config.mode === "danger" ? "confirm-danger" : "confirm-proceed");
+        cancel.hidden = !config.showCancel;
+        cancel.textContent = config.cancelLabel || "Cancel";
+
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (value) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                if (activeDialogFinish === finish) activeDialogFinish = null;
+                if (dialog.open) dialog.close();
+                resolve(value);
+            };
+            const onOk = () => finish(true);
+            const onCancel = () => finish(false);
+            const onDialogCancel = (event) => {
+                event.preventDefault();
+                finish(false);
+            };
+            const onClose = () => finish(false);
+            const onBackdrop = (event) => {
+                if (event.target === dialog) finish(false);
+            };
+            function cleanup() {
+                ok.removeEventListener("click", onOk);
+                cancel.removeEventListener("click", onCancel);
+                dialog.removeEventListener("cancel", onDialogCancel);
+                dialog.removeEventListener("close", onClose);
+                dialog.removeEventListener("click", onBackdrop);
+            }
+            activeDialogFinish = finish;
+            ok.addEventListener("click", onOk);
+            cancel.addEventListener("click", onCancel);
+            dialog.addEventListener("cancel", onDialogCancel);
+            dialog.addEventListener("close", onClose);
+            dialog.addEventListener("click", onBackdrop);
+            dialog.showModal();
+            (config.showCancel ? cancel : ok).focus();
+        });
+    }
+
+    function confirmAction(title, body, options) {
+        return openDialog(
+            Object.assign(
+                {
+                    mode: "caution",
+                    title: title,
+                    body: body,
+                    okLabel: "Continue",
+                    showCancel: true,
+                },
+                options || {}
+            )
+        );
+    }
+
     function openFieldInfo(button) {
         const field = button.closest("[data-info-field], .field, .settings-field");
         if (!field) return;
         const label = fieldLabel(field);
         const title = button.dataset.infoTitle || (label ? fieldLabelText(label) : "Field information");
-        const body = fieldHints(field)
-            .map((hint) => hint.textContent.replace(/\s+/g, " ").trim())
-            .filter(Boolean)
-            .join("\n\n");
-        const dialog = $("setup-info-dialog");
-        if (!dialog || typeof dialog.showModal !== "function") {
-            window.alert(title + "\n\n" + body);
-            return;
-        }
-        $("setup-info-icon").innerHTML = INFO_ICON;
-        $("setup-info-title").textContent = title;
-        $("setup-info-body").textContent = body;
-        dialog.className = "confirm-dialog info";
-        if (dialog.open) dialog.close();
-        dialog.showModal();
-        $("setup-info-ok").focus();
+        const nodes = fieldHints(field)
+            .map((hint) => {
+                const clone = hint.cloneNode(true);
+                clone.hidden = false;
+                clone.classList.remove("hint");
+                clone.classList.add("dialog-hint");
+                return clone;
+            })
+            .filter((node) => node.textContent.trim());
+        openDialog({
+            mode: "info",
+            title: title,
+            bodyNodes: nodes,
+            okLabel: "Close",
+            showCancel: false,
+        });
     }
 
     function enhanceFieldHints(root) {
@@ -616,8 +849,66 @@
             const value = Number(item.dataset.step);
             item.classList.toggle("active", value === step);
             item.classList.toggle("done", value < step);
+            if (value === step) {
+                item.setAttribute("aria-current", "step");
+            } else {
+                item.removeAttribute("aria-current");
+            }
         });
+        if (step === 2 || step === 3) {
+            scheduleDependencyRefresh(0);
+        } else if (state.dependencyTimer) {
+            window.clearTimeout(state.dependencyTimer);
+            state.dependencyTimer = null;
+        }
+        renderReadOnlyWarning();
         window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function openStep(step) {
+        if (!Number.isInteger(step)) return;
+        if (step > 1 && !state.status) {
+            message("Connect with the setup token first.", "warning");
+            return;
+        }
+        if (step === 5) {
+            if (!state.saved) {
+                if (state.status && state.status.can_write === false) {
+                    message("");
+                    const panel = $("config-readonly-panel");
+                    if (panel && !panel.hidden) {
+                        panel.scrollIntoView({
+                            block: "center",
+                            behavior: "smooth",
+                        });
+                    } else {
+                        const warnings = $("status-warnings");
+                        if (warnings) {
+                            warnings.scrollIntoView({
+                                block: "center",
+                                behavior: "smooth",
+                            });
+                        }
+                    }
+                    return;
+                }
+                message("Save the configuration first.", "warning");
+                return;
+            }
+            if (configurationChangedSinceSave()) {
+                markDirty();
+                message(
+                    "The configuration changed since it was saved. Save it again before activating.",
+                    "warning"
+                );
+                return;
+            }
+        }
+        if (step === 4) {
+            renderReview();
+            return;
+        }
+        setStep(step);
     }
 
     function statusLabel(value) {
@@ -636,12 +927,29 @@
             legacy_env: "Legacy environment",
             default_file: "Default file",
         };
-        return labels[String(value || "").toLowerCase()] || String(value || "unknown");
+        const key = String(value || "").toLowerCase();
+        return labels[key] || (value ? String(value) : "Unknown");
+    }
+
+    function statusPillKind(value) {
+        const state = String(value || "").toLowerCase();
+        if (state === "configured") return "ok";
+        if (state === "partial" || state === "env_managed" || state === "restart_required") {
+            return "warning";
+        }
+        if (state === "invalid" || state === "unreachable" || state === "auth_failed") {
+            return "error";
+        }
+        return "";
     }
 
     function renderStatus() {
         const status = state.status;
         $("status-card").hidden = false;
+        const panelGrid = $("status-card").closest(".panel-grid");
+        if (panelGrid) panelGrid.classList.add("has-status");
+        const pillKind = statusPillKind(status.state);
+        $("status-pill").className = "status-pill" + (pillKind ? " " + pillKind : "");
         $("status-pill").textContent = statusLabel(status.state);
         $("status-source").textContent = statusLabel(status.config_source);
         $("status-path").textContent = status.config_path || "—";
@@ -653,9 +961,7 @@
             items.unshift(status.config_error);
         }
         if (!status.can_write) {
-            items.unshift(
-                "Configuration is managed by environment variables or PW_GATEWAYS and cannot be overwritten by the wizard."
-            );
+            items.unshift(readOnlySaveNote().trim());
         }
         if (items.length) {
             warnings.hidden = false;
@@ -670,7 +976,18 @@
             status.config_source === "default_file" &&
             status.config_file_revision
         );
+        const migration = $("migration-section");
+        if (migration) {
+            migration.hidden = !status.env_migration_available;
+            if (migration.hidden) {
+                $("env-preview").hidden = true;
+                $("activate-env").hidden = true;
+                $("env-import-help").hidden = true;
+                $("env-import-status").textContent = "";
+            }
+        }
         state.initialSettings = Object.assign({}, status.settings || {});
+        renderReadOnlyWarning();
     }
 
     function loadGateways() {
@@ -678,28 +995,31 @@
         list.innerHTML = "";
         state.gatewaySeq = 0;
         const configs = (state.status && state.status.gateway_configs) || [];
+        const fallbackSiteId =
+            (state.status &&
+                state.status.settings &&
+                state.status.settings.siteid) ||
+            (state.status && state.status.effective_siteid) ||
+            "";
         if (!configs.length) {
-            addGateway({});
+            addGateway({ siteid: fallbackSiteId });
         } else {
-            configs.forEach((config) => addGateway(config));
-        }
-        const sourceWarning = $("gateway-source-warning");
-        if (state.status && !state.status.can_write) {
-            sourceWarning.hidden = false;
-            sourceWarning.className = "notice warning";
-            sourceWarning.textContent =
-                "The running configuration comes from environment variables or PW_GATEWAYS. You can inspect and test it, but saving is disabled until that source is removed.";
-        } else {
-            sourceWarning.hidden = true;
+            configs.forEach((config) =>
+                addGateway(
+                    fallbackSiteId
+                        ? Object.assign({}, config, { siteid: fallbackSiteId })
+                        : config
+                )
+            );
         }
     }
 
     function addGateway(config) {
+        markDirty();
         const template = $("gateway-template");
         const fragment = template.content.cloneNode(true);
         const card = fragment.querySelector(".gateway-card");
         const index = state.gatewaySeq++;
-        card.dataset.index = String(index);
         card.dataset.originalId = config.id || "";
         card.querySelector(".gateway-index").textContent = "Gateway " + (index + 1);
         card.querySelector(".gateway-title").textContent = config.name || config.id || "New gateway";
@@ -722,6 +1042,7 @@
             "wifi_host",
             "email",
             "authpath",
+            "siteid",
         ].forEach((field) => set(field, config[field]));
         if (!config.mode) {
             card.querySelector('[data-field="mode"]').value = "tedapi";
@@ -732,15 +1053,62 @@
             card.querySelector('[data-field="timezone"]').value =
                 defaults.timezone || "America/Los_Angeles";
         }
+        card.querySelectorAll("[data-field]").forEach((input) => {
+            input.id = "gateway-" + index + "-" + input.dataset.field;
+            const field = input.closest(".field");
+            const label = field ? field.querySelector("label") : null;
+            if (label) label.htmlFor = input.id;
+        });
+        const siteInput = card.querySelector('[data-field="siteid"]');
+        if (siteInput) {
+            siteInput.addEventListener("input", () => {
+                propagateSiteId(siteInput.value, siteInput);
+            });
+        }
         const mode = card.querySelector('[data-field="mode"]');
         mode.addEventListener("change", () => updateModeFields(card));
-        card.querySelector('[data-field="id"]').addEventListener("input", () => {
-            const value = card.querySelector('[data-field="id"]').value.trim();
-            card.querySelector(".gateway-title").textContent = value || "New gateway";
-        });
-        card.querySelector(".remove-gateway").addEventListener("click", () => {
+        card.addEventListener("input", () => updateEffectiveModeNote(card));
+        card.addEventListener("change", () => updateEffectiveModeNote(card));
+        const refreshTitle = () => {
+            const name = card.querySelector('[data-field="name"]').value.trim();
+            const id = card.querySelector('[data-field="id"]').value.trim();
+            card.querySelector(".gateway-title").textContent =
+                name || id || "New gateway";
+        };
+        card.querySelector('[data-field="id"]').addEventListener("input", refreshTitle);
+        card.querySelector('[data-field="name"]').addEventListener("input", refreshTitle);
+        card.querySelector(".remove-gateway").addEventListener("click", async () => {
+            const name = card.querySelector(".gateway-title").textContent.trim() || "this gateway";
+            const fields = [
+                "id",
+                "name",
+                "host",
+                "gw_pwd",
+                "password",
+                "email",
+                "authpath",
+                "rsa_key_path",
+                "wifi_host",
+                "siteid",
+            ];
+            const hasData = fields.some((field) => {
+                const input = card.querySelector('[data-field="' + field + '"]');
+                return input && String(input.value || "").trim() !== "";
+            });
+            if (hasData) {
+                const confirmed = await confirmAction(
+                    "Remove gateway?",
+                    "Remove " +
+                        name +
+                        " from this form? Nothing is saved until you save the configuration.",
+                    { mode: "danger", okLabel: "Remove" }
+                );
+                if (!confirmed) return;
+            }
             card.remove();
+            markDirty();
             renumberGateways();
+            scheduleDependencyRefresh(0);
         });
         card.querySelector(".test-gateway").addEventListener("click", () => testGateway(card));
         card.querySelector(".network-status").addEventListener("click", () => readNetworkStatus(card));
@@ -796,12 +1164,51 @@
         enhanceFieldHints(card);
         enhanceSecretInputs(card);
         $("gateway-list").appendChild(fragment);
+        scheduleDependencyRefresh();
     }
 
     function renumberGateways() {
         document.querySelectorAll(".gateway-card").forEach((card, index) => {
             card.querySelector(".gateway-index").textContent = "Gateway " + (index + 1);
         });
+    }
+
+    function effectiveModeNote(mode, email, authpath, localCredential) {
+        if (!["tedapi", "tedapi_v1r", "basic_lan"].includes(mode)) return "";
+        if (!email || !authpath || !localCredential) return "";
+        const source =
+            mode === "tedapi_v1r"
+                ? "local TEDAPI v1r"
+                : mode === "basic_lan"
+                  ? "local Basic LAN"
+                  : "local TEDAPI";
+        return "Saved as Hybrid: " + source + " reads + Tesla Cloud control.";
+    }
+
+    function updateEffectiveModeNote(card) {
+        const note = card.querySelector("[data-mode-effective]");
+        if (!note) return;
+        const value = (field) => {
+            const input = card.querySelector('[data-field="' + field + '"]');
+            return input ? input.value.trim() : "";
+        };
+        const mode = value("mode");
+        const localCredential =
+            mode === "tedapi_v1r"
+                ? value("rsa_key_path")
+                : mode === "tedapi"
+                  ? value("gw_pwd")
+                  : mode === "basic_lan"
+                    ? value("password")
+                    : "";
+        const text = effectiveModeNote(
+            mode,
+            value("email"),
+            value("authpath"),
+            localCredential
+        );
+        note.textContent = text;
+        note.hidden = !text;
     }
 
     function updateModeFields(card) {
@@ -868,23 +1275,32 @@
         if (cloudControlModes.includes(mode)) {
             help.hidden = false;
             help.textContent =
-                "Use Start Tesla login in the panel below to create the auth files, then test the connection.";
+                "Use Start Tesla login in the Cloud login panel below to create the auth files, then test the connection.";
         } else if (fleetControlModes.includes(mode)) {
             help.hidden = false;
             help.textContent =
-                "Use the Fleet API setup panel below; it verifies the app/public key and creates .pypowerwall.fleetapi.";
+                "Use the FleetAPI setup panel below; it verifies the app/public key and creates .pypowerwall.fleetapi.";
         } else {
             help.hidden = true;
             help.textContent = "";
         }
+        updateEffectiveModeNote(card);
+    }
+
+    function setCloudPhase(card, text, kind) {
+        const phase = card.querySelector("[data-cloud-phase]");
+        if (!phase) return;
+        phase.className = "status-pill" + (kind ? " " + kind : "");
+        phase.textContent = text;
     }
 
     async function startCloudAuth(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".cloud-messages");
         const email = card.querySelector('[data-field="email"]').value.trim();
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const region = card.querySelector(".cloud-region").value;
         if (!email || !authpath) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">Tesla account email and auth path are required.</div>';
             return;
         }
@@ -894,18 +1310,21 @@
                 body: JSON.stringify({ mode: "cloud", authpath: authpath || null }),
             });
             if (existing.files && existing.files.auth) {
-                const overwrite = window.confirm(
-                    "An existing Cloud auth file was found. Overwrite it with a new Tesla login?"
+                const overwrite = await confirmAction(
+                    "Overwrite existing Cloud auth?",
+                    "A Cloud auth file already exists in the selected auth path. Starting a new Tesla login replaces it.",
+                    { mode: "caution", okLabel: "Overwrite" }
                 );
                 if (!overwrite) {
+                    setCloudPhase(card, "Existing auth kept", "warning");
                     container.innerHTML = '<div class="notice warning">Existing auth kept. Use "Use existing Cloud auth" to select its site.</div>';
                     return;
                 }
             }
-        } catch (err) {
+        } catch {
             // The start endpoint still performs its own auth-file handling.
         }
-        container.innerHTML = '<div class="notice">Building the Tesla login URL&hellip;</div>';
+        container.innerHTML = '<div class="notice">Building the Tesla login URL…</div>';
         try {
             const result = await api("/auth/cloud/start", {
                 method: "POST",
@@ -915,31 +1334,38 @@
                 'Open this link, sign in, then copy the resulting callback URL:<br><a href="' +
                 escapeHtml(result.auth_url) +
                 '" target="_blank" rel="noopener noreferrer">Tesla login</a>';
+            const resultBox = card.querySelector(".cloud-login-result");
+            if (resultBox) resultBox.hidden = false;
+            setCloudPhase(card, "Login ready", "ok");
             container.innerHTML = "";
         } catch (err) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         }
     }
 
     async function useCloudAuth(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".cloud-messages");
         const email = card.querySelector('[data-field="email"]').value.trim();
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         if (!authpath) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">Auth path is required.</div>';
             return;
         }
-        container.innerHTML = '<div class="notice">Checking the existing Tesla auth file&hellip;</div>';
+        container.innerHTML = '<div class="notice">Checking the existing Tesla auth file…</div>';
         try {
             const result = await api("/auth/cloud/use", {
                 method: "POST",
                 body: JSON.stringify({ email: email || null, authpath: authpath }),
             });
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             if (result.email) {
                 card.querySelector('[data-field="email"]').value = result.email;
+                markDirty();
             }
             const sites = (result.sites || [])
                 .map((site) => {
@@ -962,33 +1388,49 @@
                 '</div><div class="cloud-sites">' +
                 sites +
                 "</div>";
+            setCloudPhase(
+                card,
+                result.needs_site ? "Site needed" : "Auth loaded",
+                result.needs_site ? "warning" : "ok"
+            );
+            const loginResult = card.querySelector(".cloud-login-result");
+            if (loginResult) loginResult.hidden = true;
             container.querySelectorAll(".select-site").forEach((button) => {
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         }
     }
 
     async function completeCloudAuth(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".cloud-messages");
         const callback = card.querySelector(".cloud-callback").value.trim();
         if (!callback) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">Paste the callback URL first.</div>';
             return;
         }
-        container.innerHTML = '<div class="notice">Exchanging the Tesla authorization code&hellip;</div>';
+        container.innerHTML = '<div class="notice">Exchanging the Tesla authorization code…</div>';
         try {
             const result = await api("/auth/cloud/complete", {
                 method: "POST",
-                body: JSON.stringify({ callback_url: callback }),
+                body: JSON.stringify({
+                    callback_url: callback,
+                    siteid:
+                        card.querySelector('[data-field="siteid"]').value.trim() ||
+                        null,
+                }),
             });
             card.querySelector(".cloud-callback").value = "";
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             if (result.email) {
                 card.querySelector('[data-field="email"]').value = result.email;
+                markDirty();
             }
             const sites = (result.sites || [])
                 .map((site) => {
@@ -1010,16 +1452,24 @@
                 '</div><div class="cloud-sites">' +
                 sites +
                 "</div>";
+            setCloudPhase(
+                card,
+                result.needs_site ? "Site needed" : "Signed in",
+                result.needs_site ? "warning" : "ok"
+            );
+            const loginResult = card.querySelector(".cloud-login-result");
+            if (loginResult) loginResult.hidden = true;
             card.querySelectorAll(".select-site").forEach((button) => {
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         }
     }
 
     async function selectCloudSite(card, siteid) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".cloud-messages");
         try {
             await api("/auth/cloud/site", {
                 method: "POST",
@@ -1029,9 +1479,12 @@
                     siteid: siteid,
                 }),
             });
-            card.querySelector('[data-field="siteid"]').value = siteid;
+            propagateSiteId(siteid, null);
+            markDirty();
+            setCloudPhase(card, "Site selected", "ok");
             container.innerHTML = '<div class="notice success">Site ' + escapeHtml(siteid) + " selected.</div>";
         } catch (err) {
+            setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         }
     }
@@ -1107,7 +1560,7 @@
                 document.execCommand("copy");
             }
             setFleetAuthStatus(card, "Public key copied to the clipboard.", "success");
-        } catch (err) {
+        } catch {
             setFleetAuthStatus(card, "Copy failed; select the public key text and copy it manually.", "warning");
         }
     }
@@ -1180,7 +1633,8 @@
             card.querySelector(".fleet-login-result").hidden = true;
             card.querySelector(".fleet-login-link").hidden = true;
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             renderFleetSites(card, result.sites || []);
             setFleetCompleteStatus(card, result.message, result.needs_site ? "warning" : "success");
@@ -1218,7 +1672,8 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null, siteid: siteid }),
             });
-            card.querySelector('[data-field="siteid"]').value = siteid;
+            propagateSiteId(siteid, null);
+            markDirty();
             renderFleetSites(card, sites);
             setFleetStatus(card, result.message, "success");
             setFleetPhase(card, "Site selected", "ok");
@@ -1267,6 +1722,35 @@
         }
     }
 
+    const GATEWAY_ACTION_SELECTOR = [
+        ".test-gateway",
+        ".network-status",
+        ".authorized-clients-refresh",
+        ".authorized-clients-details",
+        ".generate-key",
+        ".check-auth",
+    ].join(", ");
+
+    // The gateway bridge handles one setup connection reliably at a time.
+    // Serialize the read-only gateway actions so a second click cannot open a
+    // competing TLS session while the first action is still running.
+    function setGatewayActionBusy(card, busy) {
+        card.querySelectorAll(GATEWAY_ACTION_SELECTOR).forEach((button) => {
+            if (busy) {
+                if (!button.disabled) button.dataset.busyWasEnabled = "true";
+                button.disabled = true;
+            } else if (button.dataset.busyWasEnabled === "true") {
+                delete button.dataset.busyWasEnabled;
+                button.disabled = false;
+            }
+        });
+    }
+
+    function selectV1rSiteId(siteid) {
+        propagateSiteId(siteid, null);
+        markDirty();
+    }
+
     function renderV1rSites(card, sites) {
         const container = card.querySelector(".v1r-sites");
         container.innerHTML = "";
@@ -1280,7 +1764,7 @@
             button.dataset.siteid = site.siteid;
             button.textContent = (site.name || site.siteid) + (selected ? " (selected)" : "");
             button.addEventListener("click", () => {
-                siteidInput.value = site.siteid;
+                selectV1rSiteId(site.siteid);
                 renderV1rSites(card, sites);
                 setV1rRegisterStatus(
                     card,
@@ -1296,9 +1780,11 @@
     function applyV1rResult(card, result) {
         if (result.private_key_path) {
             card.querySelector('[data-field="rsa_key_path"]').value = result.private_key_path;
+            markDirty();
         }
         if (result.siteid) {
-            card.querySelector('[data-field="siteid"]').value = result.siteid;
+            propagateSiteId(result.siteid, null);
+            markDirty();
         }
         renderV1rSites(card, result.sites || []);
         const proof = card.querySelector(".v1r-proof");
@@ -1359,7 +1845,6 @@
                 method: "POST",
                 body: JSON.stringify({
                     authpath: authpath || null,
-                    filename: file.name,
                     content: content,
                 }),
             });
@@ -1381,6 +1866,7 @@
     async function startV1rLogin(card) {
         const email = card.querySelector(".v1r-email").value.trim();
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
+        const region = card.querySelector(".v1r-region").value;
         if (!email || !authpath) {
             setV1rAuthStatus(card, "Tesla account email and auth path are required.", "error");
             setV1rPhase(card, "Action required", "error");
@@ -1393,7 +1879,11 @@
         try {
             const result = await api("/auth/cloud/start", {
                 method: "POST",
-                body: JSON.stringify({ email: email, authpath: authpath }),
+                body: JSON.stringify({
+                    email: email,
+                    authpath: authpath,
+                    region: region,
+                }),
             });
             const link = card.querySelector(".v1r-login-link");
             link.href = result.auth_url;
@@ -1424,16 +1914,23 @@
         try {
             const result = await api("/auth/cloud/complete", {
                 method: "POST",
-                body: JSON.stringify({ callback_url: callback }),
+                body: JSON.stringify({
+                    callback_url: callback,
+                    siteid:
+                        card.querySelector('[data-field="siteid"]').value.trim() ||
+                        null,
+                }),
             });
             card.querySelector(".v1r-callback").value = "";
             card.querySelector(".v1r-login-result").hidden = true;
             card.querySelector(".v1r-login-link").hidden = true;
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             if (result.email) {
                 card.querySelector(".v1r-email").value = result.email;
+                markDirty();
             }
             renderV1rSites(card, result.sites || []);
             setV1rAuthStatus(
@@ -1530,7 +2027,7 @@
                 if (result.verified || result.timed_out || result.removed || result.needs_site) {
                     return;
                 }
-            } catch (err) {
+            } catch {
                 setV1rRegisterStatus(
                     card,
                     "Automatic status check failed; use Check verification.",
@@ -1606,8 +2103,10 @@
     }
 
     async function checkAuth(card) {
-        const container = card.querySelector(".diagnostics");
-        container.innerHTML = '<div class="notice">Checking auth files&hellip;</div>';
+        const container = card.querySelector(".connection-diagnostics");
+        const button = card.querySelector(".check-auth");
+        container.innerHTML = '<div class="notice">Checking auth files…</div>';
+        setV1rButtonBusy(button, true, "Checking…");
         try {
             const gatewayMode = card.querySelector('[data-field="mode"]').value;
             const authMode =
@@ -1626,9 +2125,9 @@
                 .join("<br>");
             let nextStep = "All required auth files are present. Test the connection.";
             if (!result.ready && authMode === "fleetapi") {
-                nextStep = "Use the Fleet API setup panel below, then test the connection.";
+                nextStep = "Use the FleetAPI setup panel below, then test the connection.";
             } else if (!result.ready) {
-                nextStep = "Use Start Tesla login in the panel below, then test the connection.";
+                nextStep = "Use Start Tesla login in the Cloud login panel below, then test the connection.";
             }
             container.innerHTML =
                 '<div class="notice ' +
@@ -1640,11 +2139,13 @@
                 "</div>";
         } catch (err) {
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            setV1rButtonBusy(button, false);
         }
     }
 
     async function generateKey(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".generate-key");
         container.innerHTML = "";
         setV1rButtonBusy(button, true, "Generating…");
@@ -1656,6 +2157,7 @@
                 body: JSON.stringify({ authpath: authpath || null }),
             });
             card.querySelector('[data-field="rsa_key_path"]').value = result.private_key_path;
+            markDirty();
             setV1rRegisterStatus(
                 card,
                 "v1r key ready.\nKey: " +
@@ -1776,8 +2278,11 @@
     }
 
     async function testGateway(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".connection-diagnostics");
+        const button = card.querySelector(".test-gateway");
         container.innerHTML = '<div class="notice">Testing…</div>';
+        setGatewayActionBusy(card, true);
+        setV1rButtonBusy(button, true, "Testing…");
         try {
             const result = await api("/test-connection", {
                 method: "POST",
@@ -1786,6 +2291,9 @@
             renderDiagnostics(container, result);
         } catch (err) {
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            setV1rButtonBusy(button, false);
+            setGatewayActionBusy(card, false);
         }
     }
 
@@ -1800,7 +2308,7 @@
                 "</div>";
             return;
         }
-        const labels = { wifi: "Wi-Fi", eth: "Ethernet", gsm: "Cellular" };
+        const labels = { wifi: "WiFi", eth: "Ethernet", gsm: "Cellular" };
         const entries = Object.keys(result.status || {});
         const rows = entries.map((key) => {
             const value = result.status[key];
@@ -1813,27 +2321,43 @@
                 );
             }
             const bits = [];
+            let state = "success";
             if (typeof value.enabled === "boolean") {
                 bits.push(value.enabled ? "enabled" : "disabled");
+                if (!value.enabled) state = "warning";
             }
             if (value.active_route) bits.push("active route");
             if (typeof value.connected_physical === "boolean") {
                 bits.push(value.connected_physical ? "link up" : "no link");
+                if (!value.connected_physical) state = "warning";
             }
             if (typeof value.connected_internet === "boolean") {
                 bits.push(value.connected_internet ? "internet" : "no internet");
+                if (!value.connected_internet) state = "warning";
             }
             if (typeof value.connected_tesla === "boolean") {
                 bits.push(value.connected_tesla ? "Tesla" : "no Tesla");
+                if (!value.connected_tesla) state = "warning";
             }
-            if (value.signal_strength_percent != null) {
+            if (
+                (key === "wifi" || key === "gsm") &&
+                value.signal_strength_percent != null &&
+                value.signal_strength_percent > 0
+            ) {
                 bits.push(value.signal_strength_percent + "% signal");
             }
-            if (value.device_state && value.device_state !== "UNKNOWN (0)") {
-                bits.push(String(value.device_state));
+            const deviceState = value.device_state ? String(value.device_state) : "";
+            if (
+                deviceState &&
+                deviceState !== "UNKNOWN (0)" &&
+                !deviceState.startsWith("NETWORK_DEVICE_STATE_")
+            ) {
+                bits.push(deviceState);
             }
             return (
-                '<div class="diagnostic-step success"><strong>' +
+                '<div class="diagnostic-step ' +
+                state +
+                '"><strong>' +
                 escapeHtml(label) +
                 "</strong><span>" +
                 escapeHtml(bits.join(" · ") || "reported") +
@@ -1846,9 +2370,10 @@
     }
 
     async function readNetworkStatus(card) {
-        const container = card.querySelector(".diagnostics");
+        const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".network-status");
         container.innerHTML = '<div class="notice">Reading gateway network status…</div>';
+        setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Reading…");
         try {
             const result = await api("/network-status", {
@@ -1861,12 +2386,41 @@
                 '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
             setV1rButtonBusy(button, false);
+            setGatewayActionBusy(card, false);
         }
     }
 
     function authorizedClientValue(value) {
         if (Array.isArray(value)) return value.join(", ");
         return value == null ? "" : String(value);
+    }
+
+    function formatAddedTime(value) {
+        const text = authorizedClientValue(value);
+        if (!text) return "";
+        const date = new Date(text);
+        if (Number.isNaN(date.getTime())) return text;
+        return date.toLocaleString("en-GB", {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+        });
+    }
+
+    function humanizeToken(value) {
+        const text = authorizedClientValue(value);
+        if (!text) return "";
+        return text
+            .split(", ")
+            .map((part) =>
+                part
+                    .toLowerCase()
+                    .replace(/_/g, " ")
+                    .replace(/\b\w/g, (letter) => letter.toUpperCase())
+            )
+            .join(", ");
     }
 
     function renderAuthorizedClients(card, result) {
@@ -1880,13 +2434,13 @@
         const hasCurrent = clients.some((client) => client && client.current_key === true);
         const details = Boolean(result.details);
 
-        phase.className = "status-pill";
+        phase.className = "status-pill" + (clients.length ? " ok" : "");
         phase.textContent = clients.length
             ? clients.length + (clients.length === 1 ? " key" : " keys")
             : "No keys";
         if (!clients.length) {
             list.innerHTML =
-                '<div class="hint">No authorized clients were returned by the gateway.</div>';
+                '<div class="hint">No authorized keys were returned by the gateway.</div>';
         } else {
             list.innerHTML = clients
                 .map((client) => {
@@ -1894,18 +2448,20 @@
                     const short = fingerprint
                         ? fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "")
                         : "unknown";
+                    const fingerprintDisplay = details ? fingerprint : short;
                     const currentKey = client.current_key === true;
                     const removable = v1rMode && hasCurrent && !currentKey;
                     const metadata = [
-                        authorizedClientValue(client.type),
-                        authorizedClientValue(client.roles),
-                        authorizedClientValue(client.state),
-                        authorizedClientValue(client.verification),
+                        humanizeToken(client.type),
+                        humanizeToken(client.roles),
+                        humanizeToken(client.state),
+                        humanizeToken(client.verification),
                     ]
                         .filter(Boolean)
+                        .filter((value, index, values) => values.indexOf(value) === index)
                         .map(escapeHtml)
                         .join(" · ");
-                    const added = authorizedClientValue(client.added_time);
+                    const added = formatAddedTime(client.added_time);
                     const description = authorizedClientValue(client.description);
                     const identifier = authorizedClientValue(client.identifier);
                     const publicKey = authorizedClientValue(client.public_key);
@@ -1914,7 +2470,7 @@
                         (currentKey ? " current" : "") +
                         '">' +
                         '<div class="authorized-client-main"><div><code>' +
-                        escapeHtml(short) +
+                        escapeHtml(fingerprintDisplay) +
                         "</code>" +
                         (currentKey
                             ? ' <span class="status-pill ok">Current key</span>'
@@ -1959,8 +2515,8 @@
         }
         if (result.enable_line_switch_off) {
             warning.hidden = false;
-            warning.textContent =
-                "The gateway reports enable_line_switch_off=true. Check the line-switch setting before removing keys.";
+            warning.innerHTML =
+                "The gateway reports <code>enable_line_switch_off=true</code>. Check the line-switch setting before removing keys.";
         } else if (v1rMode && !hasCurrent) {
             warning.hidden = false;
             warning.textContent =
@@ -1971,19 +2527,26 @@
         }
         status.className = "authorized-clients-status";
         status.textContent = details
-            ? "Details shown: descriptions and public keys are private metadata."
-            : "Fingerprints and states only. Enable details to show descriptions and public keys.";
+            ? "Full fingerprints shown. Descriptions and public keys are private metadata."
+            : "Showing shortened fingerprints and status only. Enable details to show full fingerprints, descriptions and public keys.";
     }
 
     async function refreshAuthorizedClients(card, details) {
         const button = card.querySelector(".authorized-clients-refresh");
         const status = card.querySelector(".authorized-clients-status");
         const phase = card.querySelector("[data-authorized-clients-phase]");
+        const list = card.querySelector(".authorized-clients-list");
+        const detailsToggle = card.querySelector(".authorized-clients-details");
+        if (list) list.innerHTML = "";
+        setGatewayActionBusy(card, true);
+        if (detailsToggle) detailsToggle.disabled = true;
         setV1rButtonBusy(button, true, "Reading…");
         phase.className = "status-pill";
-        phase.textContent = "Reading";
+        phase.textContent = details ? "Reading details" : "Reading";
         status.className = "authorized-clients-status";
-        status.textContent = "Reading authorized keys…";
+        status.textContent = details
+            ? "Reading descriptions and public keys…"
+            : "Reading authorized keys…";
         try {
             const result = await api(
                 "/v1r/clients?details=" + (details ? "true" : "false"),
@@ -1993,8 +2556,6 @@
                 }
             );
             renderAuthorizedClients(card, result);
-            phase.className = "status-pill ok";
-            phase.textContent = "Loaded";
         } catch (err) {
             status.className = "authorized-clients-status error";
             status.textContent = err.message;
@@ -2002,20 +2563,23 @@
             phase.textContent = "Action required";
         } finally {
             setV1rButtonBusy(button, false);
+            if (detailsToggle) detailsToggle.disabled = false;
+            setGatewayActionBusy(card, false);
         }
     }
 
     async function removeAuthorizedClient(card, fingerprint) {
         if (!fingerprint) return;
         const short = fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "");
-        if (
-            !window.confirm(
-                "Remove authorized key " +
-                    short +
-                    "?\n\nThis is a signed v1r write and cannot be undone. " +
-                    "The key this server uses is protected and is not offered here."
-            )
-        ) {
+        const confirmed = await confirmAction(
+            "Remove authorized key?",
+            "Remove key " +
+                short +
+                "?\n\nThis is a signed v1r write and cannot be undone. " +
+                "The key this server uses is protected and is not offered here.",
+            { mode: "danger", okLabel: "Remove" }
+        );
+        if (!confirmed) {
             return;
         }
         const status = card.querySelector(".authorized-clients-status");
@@ -2039,7 +2603,7 @@
             status.textContent =
                 result.message ||
                 (result.removed
-                    ? "Authorized client removed."
+                    ? "Authorized key removed."
                     : "Removal was not confirmed; re-check the list before retrying.");
             const phase = card.querySelector("[data-authorized-clients-phase]");
             phase.className = "status-pill " + (result.removed ? "ok" : "warning");
@@ -2150,12 +2714,21 @@
                     return (left < 0 ? SETTING_ORDER.length : left) -
                         (right < 0 ? SETTING_ORDER.length : right);
                 }
-                return settingLabel(a.name, a).localeCompare(settingLabel(b.name, b));
+                return settingLabel(a.name).localeCompare(settingLabel(b.name));
             });
             const details = document.createElement("details");
             details.className = "settings-group";
             details.open = false;
-            details.innerHTML = "<summary>" + escapeHtml(groupName) + "</summary>";
+            const summary = document.createElement("summary");
+            const title = document.createElement("span");
+            title.className = "settings-group-name";
+            title.textContent = groupName;
+            const badge = document.createElement("span");
+            badge.className = "settings-group-badge";
+            badge.hidden = true;
+            summary.appendChild(title);
+            summary.appendChild(badge);
+            details.appendChild(summary);
             const body = document.createElement("div");
             body.className = "settings-group-body";
             groupFields.forEach((field) => {
@@ -2260,19 +2833,298 @@
                     hint.textContent = "Stored secret; blank keeps the current value.";
                     wrapper.appendChild(hint);
                 }
+                body.appendChild(wrapper);
                 if (SETTING_WARNINGS[field.name]) {
                     const warning = document.createElement("div");
                     warning.className = "notice warning setup-warning";
-                    warning.innerHTML = SETTING_WARNINGS[field.name];
-                    wrapper.appendChild(warning);
+                    warning.innerHTML = settingWarningHtml(field.name);
+                    body.appendChild(warning);
                 }
-                body.appendChild(wrapper);
             });
             details.appendChild(body);
             root.appendChild(details);
         });
         enhanceFieldHints(root);
         enhanceSecretInputs(root);
+        const cardSite = document.querySelector('.gateway-card [data-field="siteid"]');
+        const cardSiteValue = cardSite ? cardSite.value.trim() : "";
+        propagateSiteId(
+            cardSiteValue || state.initialSettings.siteid || "",
+            null
+        );
+        state.settingsRendered = true;
+    }
+
+    function focusSetting(name) {
+        if (!state.schema) return;
+        let input = document.querySelector('[data-setting="' + name + '"]');
+        if (!input) {
+            renderSettings();
+            input = document.querySelector('[data-setting="' + name + '"]');
+        }
+        if (!input) return;
+        if (state.step !== 3) setStep(3);
+        const group = input.closest(".settings-group");
+        if (group) group.open = true;
+        input.scrollIntoView({ block: "center", behavior: "smooth" });
+        input.focus({ preventScroll: true });
+    }
+
+    function focusGateway(field, gatewayId) {
+        setStep(2);
+        window.setTimeout(() => {
+            const cards = Array.from(document.querySelectorAll(".gateway-card"));
+            let card = null;
+            if (gatewayId) {
+                card =
+                    cards.find((item) => {
+                        const idInput = item.querySelector('[data-field="id"]');
+                        return (
+                            (idInput && idInput.value.trim() === gatewayId) ||
+                            item.dataset.originalId === gatewayId
+                        );
+                    }) || null;
+            }
+            if (!card) card = cards[0] || null;
+            if (!card) {
+                const add = $("add-gateway");
+                if (!add) return;
+                add.scrollIntoView({ block: "center", behavior: "smooth" });
+                add.focus({ preventScroll: true });
+                return;
+            }
+            let input = field
+                ? card.querySelector('[data-field="' + field + '"]')
+                : null;
+            const targetField = input ? input.closest(".field") : null;
+            if (
+                input &&
+                (input.hidden || !targetField || targetField.hidden)
+            ) {
+                input = card.querySelector('[data-field="mode"]');
+            }
+            const target = input || card;
+            target.scrollIntoView({ block: "center", behavior: "smooth" });
+            if (input) input.focus({ preventScroll: true });
+        }, 100);
+    }
+
+    function buildDependencyBox(dependency, extraClass, options) {
+        const requirements = dependency.requirements || [];
+        const gatewayContext = extraClass === "gateway-dependency";
+        const infoContext = dependency.level === "info";
+        const modeFallbackKeys =
+            (options && options.modeFallbackKeys) || new Set();
+        const box = document.createElement("div");
+        box.className =
+            "setting-dependency " +
+            (dependency.level || "warning") +
+            (extraClass ? " " + extraClass : "");
+        const message = document.createElement("div");
+        message.className = "setting-dependency-message";
+        message.textContent = dependency.message || "Requires:";
+        box.appendChild(message);
+
+        const chips = document.createElement("div");
+        chips.className = "dependency-requirements";
+        requirements.forEach((item) => {
+            const chip = document.createElement("button");
+            chip.type = "button";
+            chip.className =
+                "dependency-chip " +
+                (item.satisfied
+                    ? "ok"
+                    : item.optional
+                      ? "optional"
+                      : infoContext
+                        ? "info"
+                        : "missing") +
+                (item.target === "gateways" ? " gateway" : "");
+            const needsMode =
+                gatewayContext &&
+                item.target === "gateways" &&
+                (item.field === "mode" || modeFallbackKeys.has(item.key));
+            chip.textContent =
+                item.label +
+                (item.satisfied
+                    ? " ✓"
+                    : item.optional
+                      ? " — optional"
+                      : needsMode
+                        ? " — choose mode"
+                        : item.target === "gateways"
+                          ? gatewayContext
+                              ? " — add"
+                              : " — open Gateways"
+                          : gatewayContext
+                            ? " — open Settings"
+                            : infoContext
+                              ? " — not enabled"
+                              : " — set");
+            chip.title = item.satisfied
+                ? item.label + " is set"
+                : item.optional
+                  ? "Optional for a multi-site account"
+                  : needsMode
+                    ? "Choose the gateway Connection mode that provides this prerequisite"
+                    : item.target === "gateways"
+                      ? gatewayContext
+                          ? "Add this prerequisite to this gateway"
+                          : "Open Gateways to add this prerequisite"
+                      : gatewayContext
+                        ? "Open Settings to add this prerequisite"
+                        : infoContext
+                          ? "Enable this setting to use the option"
+                          : "Open this setting";
+            chip.addEventListener("click", () => {
+                if (item.target === "gateways") {
+                    focusGateway(item.field, item.gateway_id);
+                } else {
+                    focusSetting(item.field || item.key);
+                }
+            });
+            chips.appendChild(chip);
+        });
+        box.appendChild(chips);
+        return box;
+    }
+
+    function renderDependencies() {
+        document
+            .querySelectorAll(".settings-field .setting-dependency")
+            .forEach((box) => box.remove());
+        document
+            .querySelectorAll(".settings-group-badge")
+            .forEach((badge) => {
+                badge.hidden = true;
+                badge.textContent = "";
+                badge.title = "";
+                badge.removeAttribute("aria-label");
+            });
+
+        const missingByGroup = new Map();
+        (state.dependencies || []).forEach((dependency) => {
+            const input = document.querySelector(
+                '[data-setting="' + dependency.setting + '"]'
+            );
+            const field = input ? input.closest(".settings-field") : null;
+            if (!field) return;
+            const requirements = dependency.requirements || [];
+            const missing = requirements.filter((item) => !item.satisfied);
+            if (!missing.length) return;
+
+            field.appendChild(buildDependencyBox(dependency));
+
+            if (dependency.level === "warning") {
+                const group = field.closest(".settings-group");
+                if (group) {
+                    if (!missingByGroup.has(group)) missingByGroup.set(group, new Set());
+                    const keys = missingByGroup.get(group);
+                    missing
+                        .filter((item) => !item.optional)
+                        .forEach((item) => keys.add(item.key));
+                }
+            }
+        });
+
+        missingByGroup.forEach((keys, group) => {
+            const badge = group.querySelector(".settings-group-badge");
+            if (!badge || !keys.size) return;
+            badge.hidden = false;
+            badge.textContent = String(keys.size);
+            const missingLabel =
+                keys.size +
+                (keys.size === 1
+                    ? " prerequisite missing"
+                    : " prerequisites missing");
+            badge.title = missingLabel;
+            badge.setAttribute("aria-label", missingLabel);
+        });
+    }
+
+    function renderGatewayDependencies() {
+        document
+            .querySelectorAll(".field .gateway-dependency")
+            .forEach((box) => box.remove());
+        document.querySelectorAll(".gateway-card").forEach((card) => {
+            const idInput = card.querySelector('[data-field="id"]');
+            const cardIds = [
+                idInput ? idInput.value.trim() : "",
+                card.dataset.originalId || "",
+            ].filter(Boolean);
+            (state.dependencies || []).forEach((dependency) => {
+                const requirements = dependency.requirements || [];
+                const gatewayRequirements = requirements.filter(
+                    (item) =>
+                        item.target === "gateways" &&
+                        item.gateway_id &&
+                        cardIds.includes(String(item.gateway_id))
+                );
+                if (!gatewayRequirements.length) return;
+                if (!gatewayRequirements.some((item) => !item.satisfied)) return;
+
+                const fields = new Set();
+                const modeFallbackKeys = new Set();
+                gatewayRequirements.forEach((item) => {
+                    let input = card.querySelector(
+                        '[data-field="' + (item.field || "mode") + '"]'
+                    );
+                    let field = input ? input.closest(".field") : null;
+                    if (!input || input.hidden || !field || field.hidden) {
+                        if (!item.satisfied) modeFallbackKeys.add(item.key);
+                        input = card.querySelector('[data-field="mode"]');
+                        field = input ? input.closest(".field") : null;
+                    }
+                    if (field) fields.add(field);
+                });
+                fields.forEach((field) => {
+                    field.appendChild(
+                        buildDependencyBox(dependency, "gateway-dependency", {
+                            modeFallbackKeys,
+                        })
+                    );
+                });
+            });
+        });
+    }
+
+    function scheduleDependencyRefresh(delay) {
+        if (state.step !== 2 && state.step !== 3) return;
+        if (state.dependencyTimer) window.clearTimeout(state.dependencyTimer);
+        state.dependencyTimer = window.setTimeout(
+            () => {
+                state.dependencyTimer = null;
+                refreshDependencies();
+            },
+            delay === undefined ? 700 : delay
+        );
+    }
+
+    async function refreshDependencies() {
+        if ((state.step !== 2 && state.step !== 3) || !state.status) return;
+        const sequence = ++state.dependencySeq;
+        try {
+            const result = await api("/validate", {
+                method: "POST",
+                body: JSON.stringify(buildRequest()),
+            });
+            if (
+                sequence !== state.dependencySeq ||
+                (state.step !== 2 && state.step !== 3)
+            ) {
+                return;
+            }
+            state.dependencies = Array.isArray(result.dependencies)
+                ? result.dependencies
+                : [];
+            renderDependencies();
+            renderGatewayDependencies();
+        } catch {
+            if (sequence !== state.dependencySeq) return;
+            state.dependencies = [];
+            renderDependencies();
+            renderGatewayDependencies();
+        }
     }
 
     function collectOptions() {
@@ -2302,7 +3154,7 @@
             } else if (input.dataset.settingType && input.dataset.settingType.toLowerCase().includes("list")) {
                 try {
                     options[name] = JSON.parse(input.value);
-                } catch (err) {
+                } catch {
                     options[name] = input.value;
                 }
             } else if (input.value !== "") {
@@ -2317,11 +3169,20 @@
     }
 
     function buildRequest() {
+        const options = collectOptions();
+        if (!options.siteid) {
+            const cardSite = document.querySelector(
+                '.gateway-card [data-field="siteid"]'
+            );
+            if (cardSite && cardSite.value.trim()) {
+                options.siteid = cardSite.value.trim();
+            }
+        }
         return {
             gateways: collectGateways(),
-            options: collectOptions(),
+            options: options,
             expected_revision: state.status
-            ? state.status.config_file_revision || state.status.config_revision
+            ? state.status.config_file_revision || null
             : null,
         };
     }
@@ -2329,6 +3190,7 @@
     function maskedRequest(request) {
         const copy = JSON.parse(JSON.stringify(request));
         (copy.gateways || []).forEach((gateway) => {
+            delete gateway.original_id;
             ["gw_pwd", "password"].forEach((key) => {
                 if (gateway[key]) gateway[key] = "***";
             });
@@ -2337,18 +3199,183 @@
             ["control_secret", "mqtt_password"].forEach((key) => {
                 if (copy.options[key]) copy.options[key] = "***";
             });
+            if (!Object.keys(copy.options).length) delete copy.options;
         }
+        delete copy.expected_revision;
         return copy;
+    }
+
+    function readOnlySaveNote() {
+        const status = state.status;
+        if (!status || status.can_write !== false) return "";
+        if (
+            status.config_source === "pw_gateways" ||
+            status.config_source === "legacy_env"
+        ) {
+            return (
+                " This configuration is managed by environment variables or " +
+                "PW_GATEWAYS. Use Environment configuration migration to write " +
+                "the current values to YAML, then remove those variables and " +
+                "restart. Saving the active configuration is disabled until then."
+            );
+        }
+        if (status.config_writable === false) {
+            return (
+                " The configuration file is not writable by the server, so " +
+                "saving is disabled."
+            );
+        }
+        return " The running configuration is read-only, so saving is disabled.";
+    }
+
+    function renderReadOnlyWarning() {
+        const panel = $("config-readonly-panel");
+        const warning = $("config-readonly-warning");
+        const actions = $("config-readonly-actions");
+        if (!panel || !warning || !actions) return;
+        const note = readOnlySaveNote().trim();
+        warning.textContent = note;
+        const activePanel = document.querySelector(".wizard-step.active");
+        const heading = activePanel
+            ? activePanel.querySelector(".section-heading")
+            : null;
+        if (!note || state.step === 1 || !heading) {
+            panel.hidden = true;
+            actions.hidden = true;
+            return;
+        }
+        const writeButton = $("write-yaml-config");
+        const migrationButton = $("open-migration");
+        if (writeButton) {
+            writeButton.hidden = !(state.status && state.status.can_write_yaml);
+            writeButton.title =
+                "Write the current form values to YAML; environment variables still take precedence until restart";
+        }
+        if (migrationButton) {
+            migrationButton.hidden = !(
+                state.status && state.status.env_migration_available
+            );
+        }
+        actions.hidden =
+            (!writeButton || writeButton.hidden) &&
+            (!migrationButton || migrationButton.hidden);
+        heading.insertAdjacentElement("afterend", panel);
+        panel.hidden = false;
+    }
+
+    function openMigration() {
+        if (!state.status) return;
+        setStep(1);
+        const migration = $("migration-section");
+        if (migration && !migration.hidden) {
+            migration.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+    }
+
+    async function writeYamlConfig(replaceMalformed = false) {
+        if (!state.status || !state.status.can_write_yaml) return;
+        if (!replaceMalformed) {
+            const confirmed = await confirmAction(
+                "Write form values to YAML?",
+                `Write the current form values to ${
+                    state.status.write_yaml_path || "the YAML file"
+                }?\n\nEnvironment variables still take precedence until you ` +
+                    "remove them and restart. The running configuration does not change yet.",
+                { mode: "caution", okLabel: "Write to YAML" }
+            );
+            if (!confirmed) return;
+        }
+        const button = $("write-yaml-config");
+        if (button) {
+            button.disabled = true;
+            button.textContent = "Writing…";
+        }
+        try {
+            const result = await api("/write-yaml", {
+                method: "POST",
+                body: JSON.stringify(
+                    Object.assign({}, buildRequest(), {
+                        replace_malformed: replaceMalformed === true,
+                    })
+                ),
+            });
+            message(
+                "Configuration written to " +
+                    result.config_path +
+                    ". Remove environment variables and restart to activate it." +
+                    (result.backup_path
+                        ? " Backup: " + result.backup_path
+                        : ""),
+                "success"
+            );
+            if (state.status) state.status.write_yaml_path = result.config_path;
+        } catch (err) {
+            if (
+                !replaceMalformed &&
+                /existing configuration cannot be merged/i.test(err.message)
+            ) {
+                const confirmed = await confirmAction(
+                    "Replace unreadable configuration?",
+                    "The existing YAML file could not be parsed. Writing will replace it and keep a backup. Continue?",
+                    { mode: "caution", okLabel: "Replace and write" }
+                );
+                if (confirmed) return writeYamlConfig(true);
+            }
+            message(err.message, "error");
+        } finally {
+            if (button) {
+                button.disabled = false;
+                button.textContent = "Write to YAML";
+            }
+        }
     }
 
     function renderReview() {
         const request = buildRequest();
         $("review-json").textContent = JSON.stringify(maskedRequest(request), null, 2);
-        $("validation-summary").className = "notice";
-        $("validation-summary").textContent = "Not validated yet.";
+        const summary = $("validation-summary");
+        summary.className = "notice";
+        summary.replaceChildren();
+        const lead = document.createElement("div");
+        lead.textContent = "Review the configuration, then validate.";
+        summary.appendChild(lead);
         $("save-config").disabled = true;
         state.validated = false;
         setStep(4);
+    }
+
+    function validationFieldLabel(field) {
+        if (!field) return "";
+        if (field.startsWith("options.")) {
+            return settingLabel(field.slice("options.".length));
+        }
+        const labels = {
+            host: "Host",
+            timezone: "Time zone",
+            gw_pwd: "Gateway WiFi password",
+            password: "Customer password",
+            rsa_key_path: "RSA key path",
+            authpath: "Auth path",
+            email: "Tesla account email",
+            id: "Gateway ID",
+            gateway: "Gateway",
+            gateways: "Gateways",
+        };
+        return labels[field] || field;
+    }
+
+    function validationMessage(item) {
+        const label = validationFieldLabel(item.field);
+        const text = String(item.message || "");
+        if (!label) return text;
+        if (item.field.startsWith("options.")) {
+            return text.toLowerCase().includes(label.toLowerCase())
+                ? text
+                : label + ": " + text;
+        }
+        // Gateway validation messages already name their field ("Host is
+        // required."). Only prefix the lowercase, field-relative ones.
+        return /^[a-z]/.test(text) ? label + ": " + text : text;
     }
 
     async function validateConfig() {
@@ -2361,79 +3388,193 @@
                 body: JSON.stringify(buildRequest()),
             });
             if (result.valid) {
-                summary.className = "notice success";
-                summary.textContent =
-                    "Configuration is valid." +
-                    (result.warnings && result.warnings.length
-                        ? " " + result.warnings.map((item) => item.message).join(" ")
-                        : "");
-                $("save-config").disabled = !(state.status && state.status.can_write);
+                const canWrite = Boolean(state.status && state.status.can_write);
+                summary.className = canWrite ? "notice success" : "notice warning";
+                summary.replaceChildren();
+                const lead = document.createElement("div");
+                lead.textContent = "Configuration is valid.";
+                summary.appendChild(lead);
+                (result.warnings || []).forEach((item) => {
+                    const line = document.createElement("div");
+                    line.textContent = item.message;
+                    summary.appendChild(line);
+                });
+                $("save-config").disabled = !canWrite;
                 state.validated = true;
             } else {
                 summary.className = "notice error";
-                summary.innerHTML = result.errors
-                    .map((item) => escapeHtml(item.field + ": " + item.message))
-                    .join("<br>");
+                summary.replaceChildren();
+                result.errors.forEach((item) => {
+                    const line = document.createElement("div");
+                    line.textContent = validationMessage(item);
+                    summary.appendChild(line);
+                });
                 $("save-config").disabled = true;
                 state.validated = false;
+                summary.scrollIntoView({ block: "center", behavior: "smooth" });
             }
         } catch (err) {
             summary.className = "notice error";
-            summary.textContent = err.message;
+            summary.replaceChildren();
+            String(err.message || "")
+                .split("\n")
+                .map((line) => line.trim())
+                .filter(Boolean)
+                .forEach((line) => {
+                    const item = document.createElement("div");
+                    item.textContent = line;
+                    summary.appendChild(item);
+                });
             $("save-config").disabled = true;
             state.validated = false;
+            summary.scrollIntoView({ block: "center", behavior: "smooth" });
         }
     }
 
-    async function saveConfig() {
+    async function saveConfig(replaceMalformed = false) {
+        // The click listener passes its event object; only an explicit
+        // boolean true may enable replacing a malformed configuration.
+        replaceMalformed = replaceMalformed === true;
         if (!state.validated) return;
-        if (
-            state.status &&
-            state.status.restart_required &&
-            !window.confirm(
-                "The configuration file changed since the server started. Overwrite it with this form?"
-            )
-        ) {
-            return;
+        if (state.status && state.status.restart_required && !replaceMalformed) {
+            const overwrite = await confirmAction(
+                "Overwrite changed configuration?",
+                "The configuration file changed since the server started. Overwrite it with this form?",
+                { mode: "caution", okLabel: "Overwrite" }
+            );
+            if (!overwrite) return;
         }
-        if (
-            state.status &&
-            state.status.config_error &&
-            !window.confirm(
-                "The existing configuration file could not be parsed at startup. " +
-                "Saving will replace it and write a backup. Continue?"
-            )
-        ) {
-            return;
+        let replace = replaceMalformed;
+        if (state.status && state.status.config_error && !replace) {
+            const confirmed = await confirmAction(
+                "Replace unreadable configuration?",
+                "The existing configuration file could not be parsed. Saving will replace it and write a backup. Continue?",
+                { mode: "caution", okLabel: "Replace and save" }
+            );
+            if (!confirmed) return;
+            replace = true;
         }
         const resultBox = $("save-result");
+        const saveButton = $("save-config");
+        saveButton.disabled = true;
+        saveButton.textContent = "Saving…";
         resultBox.className = "notice";
-        resultBox.textContent = "Saving...";
+        resultBox.textContent = "Saving…";
+        const savedFormSnapshot = formSnapshot();
+        state.saved = false;
+        state.savedSnapshot = null;
         try {
+            const payload = buildRequest();
             const result = await api("/configure", {
                 method: "POST",
-                body: JSON.stringify(buildRequest()),
+                body: JSON.stringify(
+                    Object.assign({}, payload, { replace_malformed: replace })
+                ),
             });
+            const saved = result.saved === true;
+            const changedDuringSave = formSnapshot() !== savedFormSnapshot;
+            const warnings = (result.warnings || []).join(" ");
+            state.saved = false;
+            state.savedSnapshot = null;
+            if (!saved) {
+                const summary = $("validation-summary");
+                summary.className = "notice error";
+                summary.textContent =
+                    "The configuration was not saved." +
+                    (warnings ? " " + warnings : "");
+                saveButton.disabled = false;
+                saveButton.textContent = "Save configuration";
+                $("save-status").textContent = "Not saved";
+                $("save-status").className = "status-pill";
+                summary.scrollIntoView({ block: "center", behavior: "smooth" });
+                return;
+            }
             if (state.status) {
+                const source =
+                    state.status.config_source === "pw_config"
+                        ? "pw_config"
+                        : "default_file";
                 state.status.config_path = result.config_path;
-                state.status.config_revision = result.revision;
                 state.status.config_file_revision = result.revision;
                 state.status.restart_required = true;
+                state.status.state = "restart_required";
+                state.status.config_source = source;
+                state.status.settings_source = source;
+                state.status.config_writable = true;
+                state.status.can_write = true;
+                state.status.config_error = null;
+                state.status.config_partial = false;
+                state.status.env_migration_available = false;
+                state.status.gateway_count = payload.gateways.length;
+                state.status.settings_keys = Array.from(
+                    new Set([
+                        ...(state.status.settings_keys || []),
+                        ...Object.keys(payload.options || {}),
+                    ])
+                ).sort();
+                const settings = Object.assign({}, state.status.settings);
+                Object.keys(payload.options || {}).forEach((key) => {
+                    const value = payload.options[key];
+                    settings[key] =
+                        ["control_secret", "mqtt_password"].includes(key) && value
+                            ? "***"
+                            : value;
+                });
+                state.status.settings = settings;
             }
-            $("save-status").textContent = result.saved ? "Saved" : "Not saved";
+            renderStatus();
+            if (changedDuringSave) {
+                rememberSavedGatewayIds(payload.gateways);
+                state.validated = false;
+                saveButton.disabled = true;
+                saveButton.textContent = "Save configuration";
+                const summary = $("validation-summary");
+                summary.className = "notice warning";
+                summary.textContent =
+                    "Configuration saved, but the form changed during the save. " +
+                    "Validate and save again.";
+                $("save-status").textContent = "Not saved";
+                $("save-status").className = "status-pill";
+                summary.scrollIntoView({ block: "center", behavior: "smooth" });
+                resultBox.className = "notice warning";
+                resultBox.textContent = summary.textContent;
+                return;
+            }
+            markSavedValues(payload.gateways);
+            state.saved = true;
+            state.savedSnapshot = savedFormSnapshot;
+            $("save-status").textContent = "Saved";
             $("save-status").className = "status-pill ok";
-            const warnings = (result.warnings || []).join(" ");
             resultBox.className = warnings ? "notice warning" : "notice success";
             resultBox.textContent =
                 "Configuration saved to " +
                 result.config_path +
                 (result.backup_path ? " (backup: " + result.backup_path + ")" : "") +
-                ". Restart the container/process to activate it." +
+                "." +
                 (warnings ? " " + warnings : "");
+            saveButton.textContent = "Save configuration";
             setStep(5);
         } catch (err) {
-            resultBox.className = "notice error";
-            resultBox.textContent = err.message;
+            if (!replace && /existing configuration cannot be merged/i.test(err.message)) {
+                const confirmed = await confirmAction(
+                    "Replace unreadable configuration?",
+                    "The existing configuration file could not be parsed after it changed on disk. Saving will replace it and write a backup. Continue?",
+                    { mode: "caution", okLabel: "Replace and save" }
+                );
+                if (confirmed) {
+                    saveButton.disabled = false;
+                    saveButton.textContent = "Save configuration";
+                    return saveConfig(true);
+                }
+            }
+            const summary = $("validation-summary");
+            summary.className = "notice error";
+            summary.textContent = err.message;
+            saveButton.disabled = false;
+            saveButton.textContent = "Save configuration";
+            $("save-status").textContent = "Not saved";
+            $("save-status").className = "status-pill";
+            summary.scrollIntoView({ block: "center", behavior: "smooth" });
         }
     }
 
@@ -2496,33 +3637,74 @@
         }
     }
 
-    async function activateEnv() {
+    async function activateEnv(replaceMalformed = false) {
+        // The click listener passes its event object; only an explicit
+        // boolean true may skip the write confirmation.
+        replaceMalformed = replaceMalformed === true;
         const status = $("env-import-status");
         const help = $("env-import-help");
         if (!state.envTarget) return;
-        const confirmed = window.confirm(
-            `Write the current environment configuration to ${state.envTarget}?\n\n` +
-            "This writes gateway passwords and control secrets to the YAML file. " +
-            "Remove environment variables that should come from the file and restart the server afterward."
-        );
-        if (!confirmed) {
-            status.textContent = "Migration cancelled.";
-            status.className = "hint";
-            return;
+        if (!replaceMalformed) {
+            const confirmed = await confirmAction(
+                "Write environment configuration?",
+                `Write the current environment configuration to ${state.envTarget}?\n\n` +
+                    "This writes gateway passwords and control secrets to the YAML file. " +
+                    "Remove environment variables that should come from the file and restart the server afterward.",
+                { mode: "caution", okLabel: "Write to YAML" }
+            );
+            if (!confirmed) {
+                status.textContent = "Migration cancelled.";
+                status.className = "hint";
+                return;
+            }
         }
-        status.textContent = "Writing configuration...";
+        status.textContent = "Writing configuration…";
         status.className = "hint";
         try {
             const result = await api("/import-env", {
                 method: "POST",
-                body: JSON.stringify({ expected_revision: state.envRevision || null }),
+                body: JSON.stringify({
+                    expected_revision: state.envRevision || null,
+                    replace_malformed: replaceMalformed,
+                }),
             });
             $("activate-env").hidden = true;
             help.hidden = true;
             help.textContent = "";
+            if (state.status) {
+                const wasUnconfigured = state.status.config_source === "none";
+                state.status.config_path = result.config_path;
+                state.status.config_file_revision = result.revision;
+                state.status.restart_required = true;
+                state.status.state = "restart_required";
+                state.status.config_error = null;
+                state.status.config_partial = false;
+                if (wasUnconfigured) {
+                    state.status.config_source = "default_file";
+                    state.status.settings_source = "default_file";
+                    state.status.config_writable = true;
+                    state.status.can_write = true;
+                    state.status.env_migration_available = false;
+                }
+            }
+            markDirty();
+            renderStatus();
             status.textContent = result.notes.join(" ");
             status.className = result.requires_removal ? "hint error" : "hint success";
         } catch (err) {
+            if (
+                !replaceMalformed &&
+                /existing configuration cannot be merged/i.test(err.message)
+            ) {
+                const confirmed = await confirmAction(
+                    "Replace unreadable configuration?",
+                    "The existing configuration file could not be parsed after it changed on disk. Writing the migration will replace it and keep a backup. Continue?",
+                    { mode: "caution", okLabel: "Replace and write" }
+                );
+                if (confirmed) {
+                    return activateEnv(true);
+                }
+            }
             status.textContent = err.message;
             status.className = "hint error";
         }
@@ -2531,9 +3713,11 @@
     async function deleteConfig() {
         if (!state.status || !state.status.config_path) return;
         const target = state.status.config_path;
-        const confirmed = window.confirm(
+        const confirmed = await confirmAction(
+            "Delete configuration file?",
             `Delete ${target}? A backup will be written to ${target}.bak. ` +
-            "Restart the server/container afterward."
+                "Restart the server/container afterward.",
+            { mode: "danger", okLabel: "Delete" }
         );
         if (!confirmed) return;
         try {
@@ -2545,8 +3729,11 @@
             });
             state.status.restart_required = true;
             state.status.state = "restart_required";
+            state.status.config_source = "none";
+            state.status.settings_source = "none";
             state.status.config_file_revision = null;
             state.status.config_error = null;
+            markDirty();
             renderStatus();
             message(
                 result.message +
@@ -2562,7 +3749,12 @@
         try {
             state.status = await api("/status");
             renderStatus();
-            renderGateways();
+            if (!state.gatewaysRendered) {
+                renderGateways();
+            }
+            if (!state.settingsRendered) {
+                renderSettings();
+            }
             message("Status refreshed.", "success");
         } catch (err) {
             message(err.message, "error");
@@ -2606,6 +3798,7 @@
                     card = updated[updated.length - 1];
                 } else {
                     card.querySelector('[data-field="host"]').value = gateway.ip;
+                    markDirty();
                 }
                 if (card) {
                     card.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2641,13 +3834,17 @@
             populateTimezones();
         }
         loadGateways();
+        state.gatewaysRendered = true;
+        scheduleDependencyRefresh();
         $("continue-to-settings").disabled = false;
     }
 
     function bind() {
         $("token-form").addEventListener("submit", connectWithToken);
         $("preview-env").addEventListener("click", previewEnv);
-        $("activate-env").addEventListener("click", activateEnv);
+        $("activate-env").addEventListener("click", () => activateEnv());
+        $("write-yaml-config").addEventListener("click", () => writeYamlConfig());
+        $("open-migration").addEventListener("click", openMigration);
         $("refresh-status").addEventListener("click", refreshStatus);
         $("delete-config").addEventListener("click", deleteConfig);
         $("add-gateway").addEventListener("click", () => addGateway({}));
@@ -2660,31 +3857,65 @@
         $("scan-gateways").addEventListener("click", scanNetwork);
         $("continue-to-gateways").addEventListener("click", () => {
             if (!state.status) return;
-            renderGateways();
+            if (!state.gatewaysRendered) {
+                renderGateways();
+            }
             setStep(2);
         });
         $("continue-to-settings").addEventListener("click", () => {
             if (!state.schema) return;
-            renderSettings();
+            if (!state.settingsRendered) {
+                renderSettings();
+            }
             setStep(3);
         });
-        $("continue-to-review").addEventListener("click", renderReview);
-        $("validate-config").addEventListener("click", validateConfig);
-        $("save-config").addEventListener("click", saveConfig);
-        document.querySelectorAll("[data-back]").forEach((button) => {
-            button.addEventListener("click", () => setStep(Number(button.dataset.back)));
-        });
-        const infoDialog = $("setup-info-dialog");
-        if (infoDialog) {
-            const closeInfo = () => {
-                if (infoDialog.open) infoDialog.close();
+        const settingsRoot = $("settings-groups");
+        if (settingsRoot) {
+            const syncSetting = (event) => {
+                if (event.target && event.target.dataset.setting === "siteid") {
+                    propagateSiteId(event.target.value, event.target);
+                }
             };
-            $("setup-info-cancel").addEventListener("click", closeInfo);
-            $("setup-info-ok").addEventListener("click", closeInfo);
-            infoDialog.addEventListener("click", (event) => {
-                if (event.target === infoDialog) closeInfo();
+            settingsRoot.addEventListener("input", (event) => {
+                markDirty();
+                syncSetting(event);
+                scheduleDependencyRefresh();
+            });
+            settingsRoot.addEventListener("change", (event) => {
+                markDirty();
+                syncSetting(event);
+                scheduleDependencyRefresh();
             });
         }
+        const gatewayList = $("gateway-list");
+        if (gatewayList) {
+            gatewayList.addEventListener("input", () => {
+                markDirty();
+                scheduleDependencyRefresh();
+            });
+            gatewayList.addEventListener("change", () => {
+                markDirty();
+                scheduleDependencyRefresh();
+            });
+        }
+        $("continue-to-review").addEventListener("click", renderReview);
+        $("validate-config").addEventListener("click", validateConfig);
+        $("save-config").addEventListener("click", () => saveConfig());
+        document.querySelectorAll("[data-back]").forEach((button) => {
+            button.addEventListener("click", () =>
+                openStep(Number(button.dataset.back))
+            );
+        });
+        document.querySelectorAll("#stepper li").forEach((item) => {
+            const open = () => openStep(Number(item.dataset.step));
+            item.addEventListener("click", open);
+            item.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    open();
+                }
+            });
+        });
     }
 
     document.addEventListener("DOMContentLoaded", () => {
@@ -2737,10 +3968,12 @@
             refresh.value = "";
             access.value = "";
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             if (result.email) {
                 card.querySelector('[data-field="email"]').value = result.email;
+                markDirty();
             }
             showStatus(result.message, "success");
         } catch (err) {
@@ -2793,10 +4026,12 @@
                 isFleet ? ".fleet-auth-upload" : ".cloud-auth-upload"
             );
             if (result.siteid) {
-                card.querySelector('[data-field="siteid"]').value = result.siteid;
+                propagateSiteId(result.siteid, null);
+                markDirty();
             }
             if (result.email) {
                 card.querySelector('[data-field="email"]').value = result.email;
+                markDirty();
             }
             showStatus(result.message, "success");
             if (isFleet) {

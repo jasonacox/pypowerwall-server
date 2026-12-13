@@ -32,6 +32,7 @@ from app.core.setup import (
     fleet_setup_start,
     gateway_network_status,
     scan_gateways,
+    write_setup_yaml,
     v1r_authorized_clients,
     v1r_auth_file,
     v1r_key,
@@ -312,7 +313,7 @@ async def v1r_clients_endpoint(gateway: SetupGatewayInput, details: bool = False
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"authorized clients check failed ({type(exc).__name__})",
+            detail=f"authorized keys check failed ({type(exc).__name__})",
         ) from exc
 
 
@@ -329,7 +330,7 @@ async def v1r_clients_remove_endpoint(request: SetupRemoveAuthorizedClientReques
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"authorized client removal failed ({type(exc).__name__})",
+            detail=f"authorized key removal failed ({type(exc).__name__})",
         ) from exc
 
 
@@ -433,6 +434,14 @@ async def test_connection(gateway: SetupGatewayInput) -> SetupDiagnosticResult:
 async def configure(request: SetupConfigureRequest) -> SetupConfigureResult:
     try:
         return apply_setup_request(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/write-yaml", response_model=SetupConfigureResult)
+async def write_yaml(request: SetupConfigureRequest) -> SetupConfigureResult:
+    try:
+        return write_setup_yaml(request)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

@@ -56,12 +56,15 @@ Not sure which mode to run? Pick the row that matches your setup — then follow
 
 | Mode | Use when | Required settings | Data | Control |
 |------|----------|-------------------|------|---------|
-| **TEDAPI** *(default)* | You can reach the gateway from your local network (`192.168.91.1`) | `PW_HOST` + `PW_GW_PWD` | Full local metrics — power flows, vitals, strings, per-Powerwall detail | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control |
-| **TEDAPI v1r** | Same, but connecting over wired LAN with a registered RSA key | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` (add `PW_WIFI_HOST` for follower Powerwall data) | Full local metrics | Authenticated local islanding with `PW_CONTROL_SECRET`; add `PW_EMAIL` + `PW_AUTH_PATH` for other hybrid cloud control |
 | **Basic LAN** *(Powerwall 3)* | PW3 reachable on its wired vendor subnet — no gateway password or RSA key needed | `PW_HOST` + `PW_PASSWORD` (customer password = last 5 chars of the gateway password) | Core metrics only — power flows, battery SoC, grid status | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control (local reads + cloud writes) |
-| **Cloud** | No local network access to the system | `PW_EMAIL` + `PW_AUTH_PATH` (one-time `python -m pypowerwall setup`) | Standard cloud metrics | Yes |
-| **FleetAPI** | Remote access via Tesla's official Fleet API | `PW_AUTH_PATH` holding `.pypowerwall.fleetapi` (one-time `python -m pypowerwall setup -fleetapi`) with no `PW_HOST`, or a `PW_GATEWAYS` (or `gateways.yaml`) entry with `email` + `authpath` + `fleetapi: true` | Standard cloud metrics | Yes |
-| **Hybrid FleetAPI** | Local reads with Tesla Fleet API control | Any local mode plus `PW_EMAIL` + `PW_AUTH_PATH` holding `.pypowerwall.fleetapi`, or a gateway entry with `host`, local credentials, `email`, `authpath` and `fleetapi: true` | Full local metrics | Yes, through FleetAPI |
+| **Local** | Powerwall 2 local API, like the proxy's local mode | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Local metrics; detected when `/api/status` answers | Read-only; choose **Hybrid** for cloud control |
+| **TEDAPI** *(default)* | You can reach the gateway from your local network (`192.168.91.1`) | `PW_HOST` + `PW_GW_PWD` | Full local metrics — power flows, vitals, strings, per-Powerwall detail | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control |
+| **TEDAPI v1r** | Same, but connecting over wired LAN with a registered RSA key | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` (or `PW_PASSWORD`; add `PW_WIFI_HOST` for follower Powerwall data) | Full local metrics | Local control writes with `PW_CONTROL_SECRET`; add `PW_EMAIL` + `PW_AUTH_PATH` for Hybrid (local reads + cloud control) |
+| **Hybrid** | Local reads with Tesla Cloud control | Any local mode's settings + `PW_EMAIL` + `PW_AUTH_PATH` | Local mode's data; `PW_CLOUD_HYBRID=yes` adds read-only cloud values | Cloud writes with `PW_CONTROL_SECRET`; `PW_LOCAL_FIRST=yes` can prefer local v1r writes |
+| **Hybrid FleetAPI** | Local reads with Tesla Fleet API control | Any local mode plus `PW_EMAIL` + `PW_AUTH_PATH` holding `.pypowerwall.fleetapi`, or a gateway entry with `host`, local credentials, `email`, `authpath` and `fleetapi: true` | Local mode's data | FleetAPI writes with `PW_CONTROL_SECRET` |
+| **Hybrid TEDAPI** | Local customer login plus embedded TEDAPI, normally at the gateway WiFi address | `PW_HOST` + `PW_PASSWORD` + `PW_GW_PWD` | Full local metrics | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for cloud control |
+| **Cloud** | No local network access to the system | `PW_EMAIL` + `PW_AUTH_PATH` (one-time `python -m pypowerwall setup`) | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
+| **FleetAPI** | Remote access via Tesla's official Fleet API | `PW_AUTH_PATH` holding `.pypowerwall.fleetapi` (one-time `python -m pypowerwall setup -fleetapi`) with no `PW_HOST`, or a `PW_GATEWAYS` (or `gateways.yaml`) entry with `email` + `authpath` + `fleetapi: true` | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
 
 Local v1r and Basic LAN modes can perform supported control operations when `PW_CONTROL_SECRET` is set. Without cloud credentials, `/control/reserve`, `/control/mode`, and `/control/grid_charging` use the gateway's local connection. With `PW_EMAIL` and `PW_AUTH_PATH` configured (hybrid mode), those operations use the cloud connection while monitoring remains local. Set `PW_LOCAL_FIRST=yes` to try a confirmed local v1r transport first while the LAN is up and a local connection exists; when nothing local can be attempted, the write runs through the normal dispatch as before (covers the LAN-up / internet-down case). `PW_WIFI_V1R_FALLBACK=yes` (needs `PW_WIFI_HOST` and an RSA key) makes signed WiFi-v1r the only leader route after the library's LAN failover trips: reads and reserve/mode/grid, max backup and islanding writes all use it, with no fallback to legacy WiFi TEDAPI. Each write first runs a read-only probe; if it fails, value controls use the historical path (cloud, which during a LAN outage may accept a write without applying it, #149) and max backup/islanding return `503`. On some older Powerwall 3 firmware (26.10.4), the gateway stored local config writes without acting on them right away (jasonacox/pypowerwall#321); on 26.18.1 it acted within about 30–45 s. `POST /control/islanding` is different: it is available only in TEDAPI v1r mode, requires a registered RSA key, always uses the local gateway connection, and does not fall back to cloud control.
 
@@ -205,9 +208,10 @@ pypowerwall-server --email "your@email.com"
 ## Graphical Setup Wizard
 
 New installations can be configured from the browser at `/setup` without editing
-YAML or environment variables. The wizard supports TEDAPI, TEDAPI v1r, Local,
-Basic LAN, Hybrid TEDAPI, Cloud, FleetAPI, Hybrid and Hybrid FleetAPI setups,
-multiple gateways, and a persistent settings block.
+YAML or environment variables. The wizard walks through **Access**,
+**Gateways**, **Settings**, **Review** and **Activate**. It supports Basic LAN,
+Local, TEDAPI, TEDAPI v1r, Hybrid, Hybrid FleetAPI, Hybrid TEDAPI, Cloud and
+FleetAPI setups, multiple gateways, and a persistent settings block.
 
 > **Docker Compose users:** the bundled `docker-compose.yml` leaves the example
 > `PW_HOST` and `PW_GW_PWD` values commented out, so `/setup` can save on first
@@ -243,23 +247,30 @@ Open `http://<server>:8675/setup`, enter the token, test the gateway and save.
 The token stays in the tab by default; **Remember my token on this device**
 stores it in this browser's `localStorage`, like the Console control token. The
 configuration is written atomically to `/data/gateways.yaml` (or the path in
-`PW_CONFIG`) with a backup. If the existing file cannot be parsed at startup,
-the wizard asks for confirmation before replacing it and keeps the previous file
-as `.bak`. Restart the container/process to activate it. The
-wizard never executes Powerwall control commands. The only gateway write is an
-explicit authorized-key removal over signed v1r, after confirmation.
+`PW_CONFIG`) with a backup. The Review preview masks gateway passwords,
+customer passwords, control secrets and the MQTT password. If the existing file
+cannot be parsed at startup, the wizard asks for confirmation before replacing
+it and keeps the previous file as `.bak`. Restart the container/process to
+activate it. The wizard never executes Powerwall control commands. The only
+gateway write is an explicit authorized-key removal over signed v1r, after
+confirmation.
 Cloud/FleetAPI OAuth and v1r RSA key registration are guided in the wizard; the
 physical Powerwall proof, Tesla developer app approval, public-key hosting and
-host network changes remain explicit steps. The FleetAPI panel can generate the EC key pair and shows the
-public PEM to host. The v1r registration panel reuses an existing
-`.pypowerwall.auth` login, walks through Tesla login, or imports a selected
-`.pypowerwall.auth` file, registers the public key, and shows the verification
-state and proof instructions while the key is pending. Cloud setup also accepts
+host network changes remain explicit steps. The Cloud login panel starts a
+Tesla login, reuses or imports an existing `.pypowerwall.auth` file, or accepts
 a Refresh Token and optional Access Token from a headless
-`python -m pypowerwall authtoken` session. The FleetAPI panel verifies the app's
+`python -m pypowerwall authtoken` session. **Check auth files** reports which
+auth files are present and the next setup step. The FleetAPI panel can
+generate the EC key pair and shows the public PEM to host; it verifies the app's
 public-key URL, registers the partner account, completes the Tesla login and
-selects the energy site, writing `.pypowerwall.fleetapi`. A private-network scan
-can fill the gateway host from a `/24` (or smaller) CIDR.
+selects the energy site, writing `.pypowerwall.fleetapi`. An existing FleetAPI
+configuration can also be imported. The gateway card can generate the v1r RSA
+key; the registration panel reuses an existing `.pypowerwall.auth` login, walks
+through Tesla login, or imports a selected `.pypowerwall.auth` file, and
+registers the public key with the Owner API login or the saved FleetAPI
+configuration. It shows the verification state and proof instructions while
+the key is pending. A private-network scan can fill the gateway host from a
+`/24` (or smaller) CIDR.
 
 The v1r panel also lists the gateway's authorized keys (read-only) and can
 remove one stale key over signed v1r after confirmation. The key the server is
@@ -269,7 +280,22 @@ identifiers and public keys are only shown when
 read the gateway's Wi-Fi/Ethernet/cellular status without requesting MAC, IP
 or SSID details. The Cloud Energy settings (`PW_CLOUD_ENERGY`,
 `PW_CLOUD_ENERGY_REFRESH`, `PW_CLOUD_ENERGY_TIMEOUT`) appear under **Cloud and
-failover** and are validated before saving.
+failover** and are validated before saving. The Settings tab also shows
+contextual prerequisites for Battery dispatch, MQTT controls, Cloud
+Energy/read fallback, WiFi-v1r fallback and Local-first. The same active
+prerequisites appear on the affected gateway cards: missing gateway fields are
+focused directly, while settings requirements link back to the Settings tab.
+If a prerequisite needs a field that is hidden in the selected connection mode,
+the chip says **choose mode** and focuses Connection mode. Adding Tesla email
+and auth path to a local mode saves it as **Hybrid**; the wizard shows this
+before saving. Prerequisites are advisory and do not enable anything or block
+the save. Site ID hints stay optional. The Site ID is numeric, shared by the
+gateway cards and the Settings tab, and saved in the YAML `settings` block;
+an existing `.pypowerwall.site` or FleetAPI site prefills it. The v1r and
+Cloud login panels use it for Tesla site selection. The v1r panel
+also has a `us`/`cn` Tesla auth region selector. If the configuration file
+changes to invalid YAML after startup, Save asks before replacing it and keeps
+a `.bak` backup.
 
 ### Docker volumes for auth files and keys
 
@@ -297,7 +323,15 @@ Existing environment-managed installations can use **Environment configuration
 migration** on the Access step: the page previews the effective configuration
 with secrets masked, then writes it to `/data/gateways.yaml` (or `PW_CONFIG`)
 with a backup and a revision check. Matching environment/CLI values still take
-precedence and must be removed before the restart that activates the file.
+precedence and must be removed before the restart that activates the file. The
+section is available for environment-managed setups and for file-managed setups
+with environment/CLI overrides; a file-managed setup without overrides does not
+offer migration. On a fresh unconfigured install it can seed the default file.
+When the read-only notice is visible on the Gateways, Settings or Review step,
+**Write to YAML** writes the current form values (merged with the running
+environment configuration) to the same file, so edits are not lost when the
+environment variables are removed and the server is restarted. Environment
+values still take precedence until that restart.
 
 To decommission, either save an empty gateway list (reported as `unconfigured`
 after restart) or use **Delete configuration file** for the default

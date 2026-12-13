@@ -18,6 +18,25 @@ SetupGatewayMode = Literal[
 ]
 
 
+def _numeric_siteid(value: Optional[str]) -> Optional[str]:
+    """Normalize and validate a Tesla energy site ID."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not text.isdigit():
+        raise ValueError("siteid must be numeric")
+    return text
+
+
+def _required_numeric_siteid(value: str) -> str:
+    normalized = _numeric_siteid(value)
+    if not normalized:
+        raise ValueError("siteid is required and must be numeric")
+    return normalized
+
+
 class SetupGatewayInput(BaseModel):
     """One gateway as entered in the setup wizard."""
 
@@ -98,6 +117,7 @@ class SetupStatus(BaseModel):
     gateway_count: int = 0
     gateways: List[SetupGatewaySummary] = Field(default_factory=list)
     gateway_configs: List[Dict[str, Any]] = Field(default_factory=list)
+    effective_siteid: Optional[str] = None
     setup_recommended: bool = False
     can_write: bool = False
     can_test: bool = False
@@ -106,6 +126,9 @@ class SetupStatus(BaseModel):
     settings_source: Optional[str] = None
     settings_keys: List[str] = Field(default_factory=list)
     settings: Dict[str, Any] = Field(default_factory=dict)
+    env_migration_available: bool = False
+    can_write_yaml: bool = False
+    write_yaml_path: Optional[str] = None
 
 
 class SetupValidationIssue(BaseModel):
@@ -116,10 +139,33 @@ class SetupValidationIssue(BaseModel):
     severity: Literal["error", "warning"] = "error"
 
 
+class SetupDependencyRequirement(BaseModel):
+    """One prerequisite for a setting, with a target the UI can navigate to."""
+
+    key: str
+    label: str
+    satisfied: bool
+    target: Literal["settings", "gateways"] = "settings"
+    field: Optional[str] = None
+    gateway_id: Optional[str] = None
+    optional: bool = False
+
+
+class SetupDependency(BaseModel):
+    """A contextual prerequisite or relevance note for one setting."""
+
+    setting: str
+    label: str
+    level: Literal["warning", "info"] = "warning"
+    message: str = ""
+    requirements: List[SetupDependencyRequirement] = Field(default_factory=list)
+
+
 class SetupValidationResult(BaseModel):
     valid: bool
     errors: List[SetupValidationIssue] = Field(default_factory=list)
     warnings: List[SetupValidationIssue] = Field(default_factory=list)
+    dependencies: List[SetupDependency] = Field(default_factory=list)
 
 
 class SetupConfigureRequest(BaseModel):
@@ -128,10 +174,12 @@ class SetupConfigureRequest(BaseModel):
     gateways: List[SetupGatewayInput] = Field(default_factory=list)
     options: Dict[str, Any] = Field(default_factory=dict)
     expected_revision: Optional[str] = None
+    replace_malformed: bool = False
 
 
 class SetupConfigureResult(BaseModel):
     saved: bool
+    written: bool = False
     restart_required: bool = True
     config_path: str
     backup_path: Optional[str] = None
@@ -141,6 +189,7 @@ class SetupConfigureResult(BaseModel):
 
 class SetupEnvImportRequest(BaseModel):
     expected_revision: Optional[str] = None
+    replace_malformed: bool = False
 
 
 class SetupEnvImportResult(BaseModel):
@@ -213,6 +262,11 @@ class SetupV1rRegisterRequest(BaseModel):
     siteid: Optional[str] = None
     method: Literal["owner", "fleetapi"] = "owner"
 
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: Optional[str]) -> Optional[str]:
+        return _numeric_siteid(value)
+
 
 class SetupV1rStatusRequest(BaseModel):
     authpath: Optional[str] = None
@@ -220,11 +274,15 @@ class SetupV1rStatusRequest(BaseModel):
     siteid: str
     method: Literal["owner", "fleetapi"] = "owner"
 
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: str) -> str:
+        return _required_numeric_siteid(value)
+
 
 class SetupV1rAuthFileRequest(BaseModel):
     authpath: Optional[str] = None
     content: str
-    filename: Optional[str] = None
 
 
 class SetupV1rAuthFileResult(BaseModel):
@@ -341,6 +399,11 @@ class SetupFleetSiteRequest(BaseModel):
     authpath: Optional[str] = None
     siteid: str
 
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: str) -> str:
+        return _required_numeric_siteid(value)
+
 
 class SetupFleetSiteResult(BaseModel):
     saved: bool
@@ -369,6 +432,11 @@ class SetupCloudAuthCompleteRequest(BaseModel):
     callback_url: str
     siteid: Optional[str] = None
 
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: Optional[str]) -> Optional[str]:
+        return _numeric_siteid(value)
+
 
 class SetupCloudAuthCompleteResult(BaseModel):
     saved: bool
@@ -384,6 +452,11 @@ class SetupCloudSiteRequest(BaseModel):
     email: str
     authpath: str
     siteid: str
+
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: str) -> str:
+        return _required_numeric_siteid(value)
 
 
 class SetupCloudSiteResult(BaseModel):
@@ -415,6 +488,11 @@ class SetupAuthFileRequest(BaseModel):
     content: str
     siteid: Optional[str] = None
 
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: Optional[str]) -> Optional[str]:
+        return _numeric_siteid(value)
+
 
 class SetupAuthFileResult(BaseModel):
     saved: bool
@@ -432,6 +510,11 @@ class SetupAuthTokensRequest(BaseModel):
     refresh_token: SecretStr
     access_token: Optional[SecretStr] = None
     siteid: Optional[str] = None
+
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: Optional[str]) -> Optional[str]:
+        return _numeric_siteid(value)
 
 
 class SetupAuthTokensResult(BaseModel):
