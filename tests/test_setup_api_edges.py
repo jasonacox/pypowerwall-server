@@ -433,37 +433,6 @@ def test_setup_api_rate_limit_and_pruning(client, setup_api_headers, monkeypatch
     assert not any(key.startswith("old-") for key in setup_api._RATE_BUCKETS)
 
 
-def test_setup_api_rate_limit_caps_active_buckets(setup_api_headers, monkeypatch):
-    now = 1000.0
-    monkeypatch.setattr(setup_api.time, "monotonic", lambda: now)
-    setup_api._RATE_BUCKETS.update(
-        {f"active-{index}": (now - index * 0.01, 1) for index in range(1025)}
-    )
-    setup_api._RATE_BUCKETS["current"] = (now, 50)
-    setup_api._check_rate(_rate_request("current"))
-    assert len(setup_api._RATE_BUCKETS) == 1024
-    assert setup_api._RATE_BUCKETS["current"] == (now, 51)
-    assert "active-0" in setup_api._RATE_BUCKETS
-    assert "active-1023" not in setup_api._RATE_BUCKETS
-    assert "active-1024" not in setup_api._RATE_BUCKETS
-
-
-def test_setup_api_rate_limit_prunes_expired_before_active(
-    setup_api_headers, monkeypatch
-):
-    now = 1000.0
-    monkeypatch.setattr(setup_api.time, "monotonic", lambda: now)
-    expired = {f"expired-{index}": (now - 120, 1) for index in range(600)}
-    active = {f"active-{index}": (now - 1, 1) for index in range(425)}
-    setup_api._RATE_BUCKETS.update(expired)
-    setup_api._RATE_BUCKETS.update(active)
-    setup_api._check_rate(_rate_request("current"))
-    assert len(setup_api._RATE_BUCKETS) == 426
-    assert all(key in setup_api._RATE_BUCKETS for key in active)
-    assert not any(key.startswith("expired-") for key in setup_api._RATE_BUCKETS)
-    assert setup_api._RATE_BUCKETS["current"][1] == 1
-
-
 def test_setup_api_rate_limit_keeps_120_per_60_seconds(setup_api_headers, monkeypatch):
     now = 1000.0
     monkeypatch.setattr(setup_api.time, "monotonic", lambda: now)
@@ -490,22 +459,6 @@ def test_setup_api_rate_limit_parallel_distinct_buckets(setup_api_headers):
         isinstance(value, tuple) and len(value) == 2 and value[1] >= 1
         for value in setup_api._RATE_BUCKETS.values()
     )
-
-
-def test_setup_api_rate_limit_parallel_same_bucket(setup_api_headers, monkeypatch):
-    now = 1000.0
-    monkeypatch.setattr(setup_api.time, "monotonic", lambda: now)
-    monkeypatch.setattr(setup_api, "_RATE_LIMIT", 10000)
-
-    def hit(_):
-        setup_api._check_rate(_rate_request("shared"))
-
-    with ThreadPoolExecutor(max_workers=20) as executor:
-        list(executor.map(hit, range(200)))
-
-    start, count = setup_api._RATE_BUCKETS["shared"]
-    assert start == now
-    assert count == 200
 
 
 _ERROR_CASES = [

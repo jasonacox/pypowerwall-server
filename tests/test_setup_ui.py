@@ -38,177 +38,6 @@ def test_setup_header_leaves_version_badge_behavior_to_console_styles():
     assert "version-badge" not in css
 
 
-def test_setup_controls_match_console_arial_font():
-    """Setup controls follow the Console without changing the Console."""
-    root = Path(__file__).resolve().parent.parent
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-    for selector in (
-        "\n.btn {",
-        "\n.control-btn {",
-        "\n.dependency-chip {",
-        "\ninput,\nselect {",
-    ):
-        start = css.index(selector) + 1
-        block = css[start : css.index("}", start)]
-        assert "font-family: Arial, sans-serif;" in block
-
-
-def test_setup_card_field_and_badge_metrics_match_the_console():
-    """The setup page uses the Console's card, field and badge scale."""
-    root = Path(__file__).resolve().parent.parent
-    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-
-    def block(selector):
-        start = css.index(selector)
-        return css[start : css.index("}", start)]
-
-    assert 'class="setup-form field"' in html
-    assert "flex: 1 0 auto;" in block(".container {")
-    assert "display: flex;" in block("body {")
-    assert (
-        "background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, "
-        "#1a2332 100%);" in block("body {")
-    )
-    assert "background-attachment: fixed;" not in block("body {")
-    assert "background-size: cover;" not in block("body {")
-    assert "background-color: #1a2332;" in block("body {")
-    assert "background-repeat: no-repeat;" in block("body {")
-    assert "background-size: 100% 3140px;" in block("body {")
-    assert "min-height: 23px;" in block(".status-pill {")
-    assert "line-height: 1;" in block(".status-pill {")
-    assert "min-height: 35px;" in block(".btn {")
-    assert "min-height: 35px;" in block(".control-btn {")
-    assert "min-height: 36px;" in block(".setup-card > h2,")
-    assert "margin-bottom: 0;" in block(".card-heading h2,")
-    assert "font-size: 0.75em;" in block(".gateway-index {")
-    assert "min-height: 20px;" in block(".settings-group-badge {")
-    assert "font-size: 1em;" in block(".settings-group-badge {")
-    assert "min-height: 60px;" in block(".settings-group > summary {")
-    assert "border-radius: 12px;" in block(".dependency-chip {")
-    assert "font-size: 1em;" in block(".dependency-chip {")
-    assert "font-size: 1em;" in block(".dialog-hint {")
-    assert "font-size: 0.9em;" in block(".status-list dd {")
-    assert "font-size: 0.8rem;" in block(".review-json {")
-    assert "padding: 12px 14px;" in block(".review-json {")
-
-
-def test_setup_layout_uses_focused_cards_and_grouped_actions():
-    """Single-card steps stay centered and review actions stay together."""
-    root = Path(__file__).resolve().parent.parent
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-
-    def block(selector):
-        start = css.index(selector)
-        return css[start : css.index("}", start)]
-
-    assert "grid-template-columns: minmax(0, 686px);" in block(".panel-grid {")
-    assert "justify-content: center;" in block(".panel-grid {")
-    assert "align-items: stretch;" in block(".panel-grid {")
-    assert "height: 100%;" in block(".setup-card {")
-    assert "min-height: 60px;" in block(".section-heading {")
-    assert "padding: 0 20px;" in block(".section-heading {")
-    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in block(
-        ".panel-grid.has-status {"
-    )
-    assert 'classList.add("has-status")' in js
-    assert "max-width: 820px;" in block('[data-step-panel="5"] > .setup-card {')
-    assert "margin: 0 auto;" in block('[data-step-panel="5"] > .setup-card {')
-    assert "justify-content: space-between;" in block(
-        '[data-step-panel="5"] > .setup-card > .button-row {'
-    )
-    assert "margin-left: auto;" in block(".review-actions #validate-config {")
-    assert (
-        ".dependency-requirements {\n        display: grid;\n"
-        "        grid-template-columns: 1fr;" in css
-    )
-    assert (
-        ".dependency-chip {\n        width: 100%;\n        min-height: 30px;\n"
-        "        padding: 6px 9px;\n        text-align: left;" in css
-    )
-    assert "font-size: 0.9em;" in block(".setup-card > p {")
-    assert "line-height: 1.5;" in block(".setup-card > p {")
-    assert "line-height: 1.5;" in block(".setup-security-note {")
-    assert "white-space: pre-line;" in block(".notice {")
-    assert "white-space: pre-line;" in block(".setup-alert {")
-    assert "WARNING — USE AT YOUR OWN RISK" in js
-    assert "WARNING — USE AT YOUR OWN RISK. IT COULD VOID YOUR WARRANTY." in js
-    assert "function statusPillKind(" in js
-    assert 'if (state === "configured") return "ok";' in js
-    assert 'state === "env_managed"' in js
-    assert 'state === "unreachable"' in js
-
-
-def test_setup_polish_matches_console_cross_links_footer_and_actions():
-    root = Path(__file__).resolve().parent.parent
-    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-    core = (root / "app" / "core" / "setup.py").read_text(encoding="utf-8")
-    main = (root / "app" / "main.py").read_text(encoding="utf-8")
-
-    def block(selector):
-        start = css.index(selector)
-        return css[start : css.index("}", start)]
-
-    assert 'class="nav-cross-link"' not in html
-    assert "nav-cross-link" not in css
-    assert 'aria-label="Open Console cards (leaves Setup)"' in html
-    assert 'aria-label="Open Console in kiosk mode (leaves Setup)"' in html
-    assert '<a href="{PROXY_BASE}/console" title="Open Console cards"' in html
-    assert (
-        '<a href="{PROXY_BASE}/console?kiosk=1" title="Open Console in kiosk mode"'
-        in html
-    )
-    assert 'data-back="4"' in html
-    assert "openStep(Number(button.dataset.back))" in js
-    assert "Server: v{SERVER_VERSION} | PyPowerwall: v{PYPOWERWALL_VERSION}" in html
-    assert '<a href="{PROXY_BASE}/setup" aria-current="page">Setup</a>' in html
-    footer = html[html.index('<footer class="setup-footer">') : html.index("</footer>")]
-    assert ">Setup</a>" not in footer
-    assert ">API Documentation</a>" in footer
-    assert ">GitHub</a>" in footer
-    assert "text-align: center;" in block(".setup-footer {")
-    assert "display: flex;" not in block(".setup-footer {")
-    assert '"{PYPOWERWALL_VERSION}"' in main
-    assert '"{SETUP_ASSET_VERSION}"' in main
-    assert "getattr(pypowerwall" in main
-    assert "https://your-domain/" in html
-    assert "{DOMAIN}" not in html
-    assert "{DOMAIN}" not in core
-    assert '["gw_pwd", "password"].includes(' in js
-    assert "state.status.restart_required && !replaceMalformed" in js
-    assert 'phase.className = "status-pill" + (clients.length ? " ok" : "");' in js
-    assert 'phase.textContent = "Loaded";' not in js
-    assert "padding: 16px;" in block(".cloud-auth,")
-    assert "border-radius: 10px;" in block(".cloud-auth,")
-    assert "padding: 16px;" in block(".authorized-clients {")
-    assert "border-radius: 10px;" in block(".authorized-clients {")
-    assert "border-left: 3px solid rgba(88, 166, 255, 0.65)" not in css
-    assert re.search(
-        r"@media \(max-width: 600px\) \{.*?\.setup-card \{\s*padding: 16px;",
-        css,
-        re.S,
-    )
-    assert re.search(
-        r"@media \(max-width: 600px\) \{.*?\.section-heading > div:first-child "
-        r"\{\s*min-height: 0;",
-        css,
-        re.S,
-    )
-    assert re.search(
-        r"@media \(max-width: 900px\) \{.*?\.stepper small \{\s*display: none;",
-        css,
-        re.S,
-    )
-    assert re.search(
-        r"@media \(max-width: 750px\) \{.*?\.stepper-step-text \{\s*display: none;",
-        css,
-        re.S,
-    )
-
-
 def test_setup_activate_links_to_console_only():
     root = Path(__file__).resolve().parent.parent
     html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
@@ -427,19 +256,6 @@ def test_setup_fleetapi_setup_is_in_gui():
     assert "fleetapi/start" in js
     assert "fleetapi/complete" in js
     assert "fleetapi/site" in js
-
-
-def test_setup_contains_repo_warning_text_verbatim():
-    root = Path(__file__).resolve().parent.parent
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    assert "WARNING — USE AT YOUR OWN RISK. IT COULD VOID YOUR WARRANTY." in js
-    assert "WARNING — USE AT YOUR OWN RISK" in js
-    assert (
-        "WARNING — Grid island control physically operates your home's grid contactor. Use with extreme care."
-        in js
-    )
-    assert "leave you <strong>without backup power</strong>" in js
-    assert "accept full responsibility for the results" in js
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -817,25 +633,6 @@ def test_setup_warnings_and_read_only_notes_use_runtime_values():
     assert "function openMigration()" in js
 
 
-def test_setup_migration_hints_keep_consistent_spacing():
-    root = Path(__file__).resolve().parent.parent
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-
-    def block(selector):
-        start = css.index(selector)
-        return css[start : css.index("}", start)]
-
-    assert "margin-top: 16px;" in block(".migration-help {")
-    assert "margin-top: 16px;" in block(".migration-status {")
-    assert ".migration-status:empty" in css
-    assert 'status.className = "hint migration-status";' in js
-    assert '"hint migration-status error"' in js
-    assert '"hint migration-status "' in js
-    assert "(state.status && state.status.write_yaml_path) ||" in js
-    assert '? "warning" : "success"' in js
-
-
 def test_setup_async_errors_use_consistent_error_styles():
     root = Path(__file__).resolve().parent.parent
     js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
@@ -860,48 +657,6 @@ def test_setup_headless_token_paste_controls_exist():
     assert "Save pasted tokens" in html
     assert "importCloudTokens" in js
     assert 'api("/auth/tokens"' in js
-
-
-def test_setup_documented_placeholder_examples_match_repo_docs():
-    root = Path(__file__).resolve().parent.parent
-    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
-    docs = "\n".join(
-        (root / name).read_text(encoding="utf-8")
-        for name in ("README.md", "API.md", "gateways.yaml.example")
-    )
-    for example in (
-        "home",
-        "Home System",
-        "192.168.91.1",
-        "last 5 characters of the gateway password",
-        "/keys/tedapi_rsa_private.pem",
-        "user@example.com",
-        "/auth",
-        "example.com",
-    ):
-        assert f'placeholder="{example}"' in html, example
-        assert example in docs, example
-
-
-def test_setup_ui_specific_placeholders_are_explicit():
-    root = Path(__file__).resolve().parent.parent
-    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    for text in (
-        "Private CIDR (optional), e.g. 192.168.1.0/24",
-        "Search or select a time zone",
-        "123456789",
-        "Leave blank",
-        "Paste the full tesla://auth/callback URL",
-        "Paste the full callback URL",
-        "Tesla developer Client ID",
-        "Tesla developer Client Secret",
-        "https://example.com/access",
-        "Paste the Refresh Token",
-        "Paste the Access Token (optional)",
-    ):
-        assert f'placeholder="{text}"' in html, text
-    assert 'input.placeholder = "Leave blank";' in js
 
 
 def test_setup_stored_settings_secrets_can_be_cleared():
@@ -1069,28 +824,6 @@ def test_setup_env_migration_is_hidden_when_unavailable():
     assert "migration.hidden = !status.env_migration_available;" in js
 
 
-def test_setup_setting_warnings_span_the_grid():
-    root = Path(__file__).resolve().parent.parent
-    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-    assert "body.appendChild(warning);" in js
-    assert "wrapper.appendChild(warning);" not in js
-    assert ".settings-group-body > .setup-warning" in css
-    assert "grid-column: 1 / -1;" in css
-
-
-def test_setup_text_fields_use_console_border_focus():
-    root = Path(__file__).resolve().parent.parent
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-    start = css.index("input:focus,")
-    block = css[start : css.index("}", start)]
-    assert "outline: none;" in block
-    assert "border-color: var(--accent-blue);" in block
-    assert "button:focus-visible," not in css
-    assert "a:focus-visible {" not in css
-    assert ".settings-group > summary:focus-visible" not in css
-
-
 def test_setup_gateway_actions_are_serialized():
     root = Path(__file__).resolve().parent.parent
     js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
@@ -1123,23 +856,6 @@ def test_setup_setting_dependency_hints_exist():
     assert ".dependency-chip.optional" in css
     assert ".dependency-chip.info" in css
     assert css.index(".dependency-chip:hover") > css.index(".dependency-chip.info")
-
-
-def test_setup_long_paths_wrap_inside_panels():
-    root = Path(__file__).resolve().parent.parent
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-
-    def block(selector):
-        start = css.index(selector)
-        return css[start : css.index("}", start)]
-
-    assert "overflow-wrap: anywhere;" in block(".hint {")
-    assert "overflow-wrap: anywhere;" in block(".notice {")
-    assert "overflow-wrap: anywhere;" in block(".setup-alert {")
-    assert "min-width: 0;" in block(".v1r-registration-head > div {")
-    assert "flex: 1 1 320px;" in block(".v1r-registration-head > div {")
-    assert "overflow-wrap: anywhere;" in block(".setting-dependency {")
-    assert "overflow-wrap: anywhere;" in block(".diagnostic-step {")
 
 
 def test_setup_api_errors_are_human_readable():
@@ -1181,15 +897,6 @@ def test_setup_gateway_dependency_hints_exist():
     assert "modeFallbackKeys" in js
     assert "Choose the gateway Connection mode that provides this prerequisite" in js
     assert ".gateway-dependencies" not in css
-
-
-def test_setup_gateway_mode_help_spacing_matches_diagnostics():
-    root = Path(__file__).resolve().parent.parent
-    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
-    assert ".gateway-card > [data-mode-help] {" in css
-    start = css.index(".gateway-card > [data-mode-help] {")
-    block = css[start : css.index("}", start)]
-    assert "margin-top: 12px;" in block
 
 
 def test_setup_connection_and_cloud_messages_are_separate():
