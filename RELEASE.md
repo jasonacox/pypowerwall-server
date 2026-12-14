@@ -2,18 +2,6 @@
 
 ## Version History
 
-### [0.18.1] - Upcoming
-
-**Fixed:**
-- **Setup read-only actions** - network status and authorized-key listing now
-  resolve saved gateway secrets from the matching YAML entry when the browser
-  omits unchanged credentials.
-- **Setup page security and status** - the inline Proxy-Base script uses a
-  per-request CSP nonce, `connect-src` is limited to `'self'`, and the
-  Configuration status card refreshes automatically after the gateway manager
-  connects. Read-only is documented as applying to configuration-file writes
-  only.
-
 ### [0.18.0] - 2026-12-13
 
 Opt-in lifetime energy counters from Tesla Cloud, a hybrid cloud connection that
