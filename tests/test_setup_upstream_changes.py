@@ -805,6 +805,49 @@ def test_network_status_is_read_only_and_never_requests_details(
     assert result.status["wifi"]["signal_strength_percent"] == 58
 
 
+def test_network_status_resolves_secrets_from_the_config_document(
+    monkeypatch, tmp_path
+):
+    key = tmp_path / "key.pem"
+    key.write_text("fake-key", encoding="utf-8")
+    existing = {
+        "gateways": [
+            {
+                "id": "home",
+                "host": "192.168.91.1",
+                "gw_pwd": "gateway-secret",
+                "rsa_key_path": str(key),
+                "wifi_host": "192.168.91.2",
+                "email": "owner@example.com",
+                "authpath": str(tmp_path),
+            }
+        ]
+    }
+    monkeypatch.setattr(setup_core, "load_existing_config", lambda: existing)
+    fake = _FakePowerwall(status={"wifi": {"enabled": True}})
+    captured = {}
+
+    def factory(**kwargs):
+        captured.update(kwargs)
+        return fake
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", factory)
+    item = SetupGatewayInput(
+        id="home",
+        mode="hybrid",
+        host="192.168.91.1",
+        email="owner@example.com",
+        authpath=str(tmp_path),
+        rsa_key_path=str(key),
+        wifi_host="192.168.91.2",
+    )
+
+    result = setup_core.gateway_network_status(item)
+
+    assert result.available is True
+    assert captured["gw_pwd"] == "gateway-secret"
+
+
 def test_network_status_unavailable_is_not_an_error(monkeypatch, v1r_gateway):
     fake = _FakePowerwall(status=None)
     monkeypatch.setattr(pypowerwall, "Powerwall", lambda **kwargs: fake)

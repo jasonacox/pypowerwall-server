@@ -775,6 +775,17 @@ def _resolved_action_gateway(
     or the global Settings, exactly like the connection test does.
     """
     existing = existing or load_existing_config()
+    entries = existing.get("gateways") if isinstance(existing, dict) else None
+    if isinstance(entries, list):
+        lookup_ids = {item.original_id or item.id, item.id}
+        existing = next(
+            (
+                entry
+                for entry in entries
+                if isinstance(entry, dict) and str(entry.get("id")) in lookup_ids
+            ),
+            {},
+        )
     if not existing:
         for runtime_config in settings.gateways:
             if runtime_config.id == item.id:
