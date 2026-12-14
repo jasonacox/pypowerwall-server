@@ -6,7 +6,7 @@
 
 Opt-in lifetime energy counters from Tesla Cloud, a hybrid cloud connection that
 recovers from a failed site lookup, and pypowerwall 0.28.1, so a Wi-Fi host that
-doesn't answer no longer blocks startup. Thanks @erikgieseler for the cloud
+doesn't answer no longer keeps a gateway from connecting. Thanks @erikgieseler for the cloud
 energy overlay, @ChrisJ60 for the startup report, and @jasonacox-sam for the
 diagnosis and PR reviews!
 
@@ -45,9 +45,13 @@ diagnosis and PR reviews!
 **Changed:**
 - **pypowerwall upgraded to 0.28.1** (from 0.28.0; `requirements.txt` pin and
   `pyproject.toml` minimum). A v1r gateway whose `PW_WIFI_HOST` doesn't answer
-  now comes up as soon as the wired LAN connects. Before, the library's Wi-Fi
-  path check held up the connection past the server's connect timeout, so the
-  gateway was marked failed on every retry (#221, #223,
+  now connects over the wired LAN. Before, the library's Wi-Fi path check held
+  up the connection past the server's connect timeout, so the gateway was
+  marked failed on every retry. On systems with follower Powerwalls, the first
+  data can take about 40 seconds, and the gateway can show offline for about 30
+  seconds when the library re-tests the Wi-Fi host (after 2 minutes, then at
+  doubling intervals up to about 2 hours). Fix `PW_WIFI_HOST`, or remove it if
+  you don't use the Wi-Fi path, to avoid both (#221, #223,
   jasonacox/pypowerwall#489). Thanks @ChrisJ60 for the report and logs.
 - **CI actions on Node.js 24** - `checkout`, `setup-python` and `upload-artifact`
   move to v7 and `github-script` to v9, so workflow runs no longer warn that
