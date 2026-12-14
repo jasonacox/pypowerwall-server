@@ -216,7 +216,8 @@ FleetAPI setups, multiple gateways, and a persistent settings block.
 > **Docker Compose users:** the bundled `docker-compose.yml` leaves the example
 > `PW_HOST` and `PW_GW_PWD` values commented out, so `/setup` can save on first
 > run. Uncomment both only if you intentionally want environment-managed
-> configuration; while they are set, the wizard is read-only.
+> configuration; while they are set, the wizard cannot save its configuration
+> file.
 
 The setup API is protected by `PW_CONTROL_SECRET`, or by a bootstrap token printed
 once in the server log when no control secret is set:
@@ -253,7 +254,9 @@ cannot be parsed at startup, the wizard asks for confirmation before replacing
 it and keeps the previous file as `.bak`. Restart the container/process to
 activate it. The wizard never executes Powerwall control commands. The only
 gateway write is an explicit authorized-key removal over signed v1r, after
-confirmation.
+confirmation. Read-only status refers to configuration-file writes only; the
+token-protected gateway actions described below remain separate and are never
+performed automatically.
 Cloud/FleetAPI OAuth and v1r RSA key registration are guided in the wizard; the
 physical Powerwall proof, Tesla developer app approval, public-key hosting and
 host network changes remain explicit steps. The Cloud login panel starts a

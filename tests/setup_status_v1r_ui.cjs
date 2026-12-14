@@ -12,13 +12,14 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, v1rStatusRequest, startV1rPolling, pollV1rVerification, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, v1rStatusRequest, startV1rPolling, pollV1rVerification, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
 function harness() {
     const fetchCalls = [];
     const timers = [];
+    const cleared = [];
     const context = {
         window: { matchMedia: () => ({ matches: false }), scrollTo() {} },
         document: {
@@ -50,12 +51,14 @@ function harness() {
             timers.push({ fn, delay });
             return timers.length;
         },
-        clearTimeout() {},
+        clearTimeout(id) {
+            cleared.push(id);
+        },
         console,
     };
     vm.createContext(context);
     vm.runInContext(exposed, context, { filename: 'setup.js' });
-    return { api: context.__PWSetupTest, fetchCalls, timers };
+    return { api: context.__PWSetupTest, fetchCalls, timers, cleared };
 }
 
 function statusCard() {
@@ -177,6 +180,31 @@ test('setup status wrappers preserve their classes and text behavior', () => {
             (error) => error.name === 'TypeError' && /className/.test(error.message)
         );
     }
+});
+
+test('setup status auto-refresh only schedules for unreachable gateways', () => {
+    const { api, timers, cleared } = harness();
+    api.state.token = 'test-token';
+    api.state.status = { state: 'configured' };
+    api.scheduleStatusRefresh();
+    assert.equal(timers.length, 0);
+
+    api.state.status = { state: 'unreachable' };
+    api.scheduleStatusRefresh();
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].delay, 2000);
+    const first = api.state.statusRefreshTimer;
+
+    api.scheduleStatusRefresh();
+    assert.equal(timers.length, 2);
+    assert.deepEqual(cleared, [first]);
+
+    api.clearStatusRefresh();
+    assert.equal(api.state.statusRefreshTimer, null);
+
+    api.state.token = '';
+    api.scheduleStatusRefresh();
+    assert.equal(timers.length, 2);
 });
 
 test('v1r status request keeps the existing payload and headers', async () => {

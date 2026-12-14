@@ -65,6 +65,42 @@ def test_wait_for_gateway_manager_ready_waits_for_initialization(monkeypatch):
     assert sleeps == [0.1]
 
 
+def test_test_connection_waits_for_gateway_manager_initialization(
+    conn_env, monkeypatch
+):
+    from app.core.gateway_manager import gateway_manager as manager
+
+    _fake_powerwall(monkeypatch)
+    status = SimpleNamespace(error="Initializing...", online=False)
+    clock = {"now": 0.0}
+    sleeps = []
+
+    def monotonic():
+        return clock["now"]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock["now"] += seconds
+        status.error = None
+        status.online = True
+
+    monkeypatch.setattr(setup_core.time, "monotonic", monotonic)
+    monkeypatch.setattr(setup_core.time, "sleep", sleep)
+    monkeypatch.setattr(manager, "cache", {"home": status})
+
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="home",
+            mode="local",
+            host="192.168.91.1",
+            password="customer",
+        )
+    )
+
+    assert result.ok is True
+    assert sleeps == [0.1]
+
+
 class FakeSocket:
     def __enter__(self):
         return self

@@ -21,6 +21,7 @@
         dependencyTimer: null,
         envRevision: null,
         envTarget: null,
+        statusRefreshTimer: null,
     };
 
     function motionBehavior() {
@@ -3210,6 +3211,9 @@
     function readOnlySaveNote() {
         const status = state.status;
         if (!status || status.can_write !== false) return "";
+        const scope =
+            " Read-only applies to the configuration file only; " +
+            "token-gated gateway write actions remain separate.";
         if (
             status.config_source === "pw_gateways" ||
             status.config_source === "legacy_env"
@@ -3218,16 +3222,21 @@
                 " This configuration is managed by environment variables or " +
                 "PW_GATEWAYS. Use Environment configuration migration to write " +
                 "the current values to YAML, then remove those variables and " +
-                "restart. Saving the active configuration is disabled until then."
+                "restart. Saving the active configuration is disabled until then." +
+                scope
             );
         }
         if (status.config_writable === false) {
             return (
                 " The configuration file is not writable by the server, so " +
-                "saving is disabled."
+                "saving is disabled." +
+                scope
             );
         }
-        return " The running configuration is read-only, so saving is disabled.";
+        return (
+            " The running configuration is read-only, so saving is disabled." +
+            scope
+        );
     }
 
     function renderReadOnlyWarning() {
@@ -3597,6 +3606,7 @@
         const input = $("setup-token");
         const token = input.value.trim();
         if (!token) return;
+        clearStatusRefresh();
         state.token = token;
         storeSetupToken(token);
         message("");
@@ -3608,8 +3618,10 @@
             renderStatus();
             renderGateways();
             renderSettings();
+            scheduleStatusRefresh();
             message("Setup API connected.", "success");
         } catch (err) {
+            clearStatusRefresh();
             state.token = "";
             if (err.status === 401) {
                 clearStoredSetupToken();
@@ -3763,7 +3775,46 @@
         }
     }
 
-    async function refreshStatus() {
+    function clearStatusRefresh() {
+        if (state.statusRefreshTimer !== null) {
+            clearTimeout(state.statusRefreshTimer);
+            state.statusRefreshTimer = null;
+        }
+    }
+
+    function scheduleStatusRefresh() {
+        clearStatusRefresh();
+        if (!state.token || !state.status || state.status.state !== "unreachable") {
+            return;
+        }
+        // The first status request can arrive before the gateway manager's lazy
+        // connection reports online. Poll briefly instead of leaving a stale
+        // "Gateway unreachable" badge until the user clicks Refresh.
+        const deadline = Date.now() + 15000;
+        const tick = async () => {
+            state.statusRefreshTimer = null;
+            if (
+                !state.token ||
+                !state.status ||
+                state.status.state !== "unreachable"
+            ) {
+                return;
+            }
+            await refreshStatus({ silent: true });
+            if (
+                state.token &&
+                state.status &&
+                state.status.state === "unreachable" &&
+                Date.now() < deadline
+            ) {
+                state.statusRefreshTimer = setTimeout(tick, 2000);
+            }
+        };
+        state.statusRefreshTimer = setTimeout(tick, 2000);
+    }
+
+    async function refreshStatus(options = {}) {
+        const silent = options && options.silent === true;
         try {
             state.status = await api("/status");
             renderStatus();
@@ -3773,9 +3824,15 @@
             if (!state.settingsRendered) {
                 renderSettings();
             }
-            message("Status refreshed.", "success");
+            if (!silent) {
+                message("Status refreshed.", "success");
+            }
+            return true;
         } catch (err) {
-            message(err.message, "error");
+            if (!silent) {
+                message(err.message, "error");
+            }
+            return false;
         }
     }
 
@@ -3866,7 +3923,7 @@
         $("activate-env").addEventListener("click", () => activateEnv());
         $("write-yaml-config").addEventListener("click", () => writeYamlConfig());
         $("open-migration").addEventListener("click", openMigration);
-        $("refresh-status").addEventListener("click", refreshStatus);
+        $("refresh-status").addEventListener("click", () => refreshStatus());
         $("delete-config").addEventListener("click", deleteConfig);
         $("add-gateway").addEventListener("click", () => addGateway({}));
         $("scan-output-toggle").addEventListener("click", () => {

@@ -784,6 +784,8 @@ def test_setup_warnings_and_read_only_notes_use_runtime_values():
     assert "not writable by the server" in js
     assert "remove those variables and" in js
     assert "restart. Saving the active configuration" in js
+    assert "Read-only applies to the configuration file only" in js
+    assert "token-gated gateway write actions remain separate" in js
     assert "Environment configuration migration" in js
     assert "state.status.can_write_yaml" in js
     assert "state.status.write_yaml_path" in js
@@ -1198,3 +1200,14 @@ def test_setup_connection_and_cloud_messages_are_separate():
     assert 'class="diagnostics"' not in html
     assert 'card.querySelector(".connection-diagnostics")' in js
     assert 'card.querySelector(".cloud-messages")' in js
+
+
+def test_setup_status_auto_refreshes_after_startup():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    assert "statusRefreshTimer: null" in js
+    assert "function clearStatusRefresh()" in js
+    assert "function scheduleStatusRefresh()" in js
+    assert "scheduleStatusRefresh();" in js
+    assert "await refreshStatus({ silent: true });" in js
+    assert 'addEventListener("click", () => refreshStatus())' in js

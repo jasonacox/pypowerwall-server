@@ -57,6 +57,7 @@ Routing Structure:
 import hashlib
 import logging
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -599,7 +600,7 @@ async def root(style: str = None):
     )
 
 
-def _proxy_base_script() -> str:
+def _proxy_base_script(nonce: Optional[str] = None) -> str:
     """Fetch monkey-patch injected into UI pages under PROXY_BASE_URL.
 
     Prepends the sub-path to every root-relative fetch() so the pages'
@@ -608,7 +609,8 @@ def _proxy_base_script() -> str:
     """
     if not _proxy_base:
         return ""
-    return f"""<script>
+    nonce_attr = f' nonce="{nonce}"' if nonce else ""
+    return f"""<script{nonce_attr}>
 (function() {{
     var _BASE = "{_proxy_base}";
     window._BASE = _BASE;
@@ -695,7 +697,8 @@ async def setup_page():
         ).hexdigest()[:12]
     except OSError:
         setup_asset_version = SERVER_VERSION
-    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
+    nonce = secrets.token_urlsafe(16)
+    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script(nonce))
     content = content.replace("{PROXY_BASE}", _proxy_base)
     content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
     content = content.replace("{SETUP_ASSET_VERSION}", setup_asset_version)
@@ -711,9 +714,10 @@ async def setup_page():
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": (
-                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "default-src 'self'; "
+                f"script-src 'self' 'nonce-{nonce}'; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                "connect-src 'self' ws: wss:; frame-ancestors 'none'"
+                "connect-src 'self'; frame-ancestors 'none'"
             ),
         },
     )

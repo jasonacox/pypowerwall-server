@@ -290,6 +290,7 @@ test('read-only notes name the actual write blocker', () => {
             config_writable: true,
         };
         assert.match(readOnlySaveNote(), /environment variables or PW_GATEWAYS/);
+        assert.match(readOnlySaveNote(), /configuration file only/);
 
         state.status = {
             can_write: false,

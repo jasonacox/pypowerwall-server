@@ -226,3 +226,4 @@ def test_runtime_requirements_and_first_run_guidance():
     assert "Docker Compose users" in readme
     assert "environment-managed" in readme
     assert "/setup" in readme
+    assert "Read-only status refers to configuration-file writes only" in readme

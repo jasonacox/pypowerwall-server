@@ -287,6 +287,24 @@ def test_setup_page_and_console_link(setup_env, client):
     assert "Open setup" in console.text
 
 
+def test_setup_page_csp_uses_nonce_and_same_origin_connect(
+    setup_env, client, monkeypatch
+):
+    import app.main as main
+
+    monkeypatch.setattr(main, "_proxy_base", "/pws")
+    page = client.get("/setup")
+    csp = page.headers["content-security-policy"]
+    assert "script-src 'self' 'nonce-" in csp
+    script_policy = csp.split("script-src", 1)[1].split(";", 1)[0]
+    assert "'unsafe-inline'" not in script_policy
+    assert "connect-src 'self'" in csp
+    assert "ws:" not in csp
+    assert "wss:" not in csp
+    nonce = csp.split("'nonce-", 1)[1].split("'", 1)[0]
+    assert f'<script nonce="{nonce}">' in page.text
+
+
 def test_test_connection_reports_steps(setup_env, monkeypatch):
     class FakeSocket:
         def __enter__(self):
