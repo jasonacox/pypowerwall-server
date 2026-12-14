@@ -5,10 +5,11 @@
 ### [0.18.0] - 2026-12-13
 
 Opt-in lifetime energy counters from Tesla Cloud, a hybrid cloud connection that
-recovers from a failed site lookup, and pypowerwall 0.28.1, so a Wi-Fi host that
-doesn't answer no longer keeps a gateway from connecting. Thanks @erikgieseler for the cloud
-energy overlay, @ChrisJ60 for the startup report, and @jasonacox-sam for the
-diagnosis and PR reviews!
+recovers from a failed site lookup, and pypowerwall 0.28.2, so a Wi-Fi host that
+doesn't answer no longer takes a gateway offline. Thanks @erikgieseler for the
+cloud energy overlay, @ChrisJ60 for the startup report, @youzer-name and
+@DMBlakeley for the firmware 27.2.0 reports, and @jasonacox-sam for the diagnosis
+and PR reviews!
 
 **Added:**
 - **Cloud lifetime energy overlay (`PW_CLOUD_ENERGY`)** - opt-in (`no` by
@@ -43,16 +44,20 @@ diagnosis and PR reviews!
   per-call `timeout` argument from pypowerwall 0.27.0 or newer. (#209)
 
 **Changed:**
-- **pypowerwall upgraded to 0.28.1** (from 0.28.0; `requirements.txt` pin and
-  `pyproject.toml` minimum). A v1r gateway whose `PW_WIFI_HOST` doesn't answer
-  now connects over the wired LAN. Before, the library's Wi-Fi path check held
-  up the connection past the server's connect timeout, so the gateway was
-  marked failed on every retry. On systems with follower Powerwalls, the first
-  data can take about 40 seconds, and the gateway can show offline for about 30
-  seconds when the library re-tests the Wi-Fi host (after 2 minutes, then at
-  doubling intervals up to about 2 hours). Fix `PW_WIFI_HOST`, or remove it if
-  you don't use the Wi-Fi path, to avoid both (#221, #223,
-  jasonacox/pypowerwall#489). Thanks @ChrisJ60 for the report and logs.
+- **pypowerwall upgraded to 0.28.2** (from 0.28.0; `requirements.txt` pin and
+  `pyproject.toml` minimum).
+  - A v1r gateway whose `PW_WIFI_HOST` doesn't answer now connects over the wired
+    LAN and stays online. Before, the library's Wi-Fi check held up the
+    connection past the server's timeout, so the gateway was marked failed on
+    every retry. On systems with follower Powerwalls, the first data can take
+    about 20 seconds while that host is down. (#221, #223,
+    jasonacox/pypowerwall#489, jasonacox/pypowerwall#492) Thanks @ChrisJ60 for
+    the report and logs.
+  - Gateway firmware 27.2.0 no longer sends the `esCan.bus` data. Powerwall 2
+    temperatures, most vitals and the off-grid status now come from another part
+    of the gateway's reply. Solar strings and per-Powerwall energy, power and
+    voltage are still missing there. Not yet tested on a 27.2.0 gateway.
+    (jasonacox/pypowerwall#493)
 - **CI actions on Node.js 24** - `checkout`, `setup-python` and `upload-artifact`
   move to v7 and `github-script` to v9, so workflow runs no longer warn that
   Node.js 20 actions are being forced onto Node.js 24. No workflow behavior
