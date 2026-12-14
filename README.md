@@ -56,15 +56,15 @@ Not sure which mode to run? Pick the row that matches your setup — then follow
 
 | Mode | Use when | Required settings | Data | Control |
 |------|----------|-------------------|------|---------|
-| **Basic LAN** *(Powerwall 3)* | PW3 reachable on its wired vendor subnet — no gateway password or RSA key needed | `PW_HOST` + `PW_PASSWORD` (customer password = last 5 chars of the gateway password) | Core metrics only — power flows, battery SoC, grid status | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control (local reads + cloud writes) |
-| **Local** | Powerwall 2 local API, like the proxy's local mode | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Local metrics; detected when `/api/status` answers | Read-only; choose **Hybrid** for cloud control |
 | **TEDAPI** *(default)* | You can reach the gateway from your local network (`192.168.91.1`) | `PW_HOST` + `PW_GW_PWD` | Full local metrics — power flows, vitals, strings, per-Powerwall detail | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control |
 | **TEDAPI v1r** | Same, but connecting over wired LAN with a registered RSA key | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` (or `PW_PASSWORD`; add `PW_WIFI_HOST` for follower Powerwall data) | Full local metrics | Local control writes with `PW_CONTROL_SECRET`; add `PW_EMAIL` + `PW_AUTH_PATH` for Hybrid (local reads + cloud control) |
+| **Local** | Powerwall 2 local API, like the proxy's local mode | `PW_HOST` + `PW_PASSWORD`, no gateway password or RSA key | Local metrics; detected when `/api/status` answers | Read-only; choose **Hybrid** for cloud control |
+| **Basic LAN** *(Powerwall 3)* | PW3 reachable on its wired vendor subnet — no gateway password or RSA key needed | `PW_HOST` + `PW_PASSWORD` (customer password = last 5 chars of the gateway password) | Core metrics only — power flows, battery SoC, grid status | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control (local reads + cloud writes) |
+| **Cloud** | No local network access to the system | `PW_EMAIL` + `PW_AUTH_PATH` (one-time `python -m pypowerwall setup`) | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
+| **FleetAPI** | Remote access via Tesla's official Fleet API | `PW_AUTH_PATH` holding `.pypowerwall.fleetapi` (one-time `python -m pypowerwall setup -fleetapi`) with no `PW_HOST`, or a `PW_GATEWAYS` (or `gateways.yaml`) entry with `email` + `authpath` + `fleetapi: true` | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
 | **Hybrid** | Local reads with Tesla Cloud control | Any local mode's settings + `PW_EMAIL` + `PW_AUTH_PATH` | Local mode's data; `PW_CLOUD_HYBRID=yes` adds read-only cloud values | Cloud writes with `PW_CONTROL_SECRET`; `PW_LOCAL_FIRST=yes` can prefer local v1r writes |
 | **Hybrid FleetAPI** | Local reads with Tesla Fleet API control | Any local mode plus `PW_EMAIL` + `PW_AUTH_PATH` holding `.pypowerwall.fleetapi`, or a gateway entry with `host`, local credentials, `email`, `authpath` and `fleetapi: true` | Local mode's data | FleetAPI writes with `PW_CONTROL_SECRET` |
 | **Hybrid TEDAPI** | Local customer login plus embedded TEDAPI, normally at the gateway WiFi address | `PW_HOST` + `PW_PASSWORD` + `PW_GW_PWD` | Full local metrics | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for cloud control |
-| **Cloud** | No local network access to the system | `PW_EMAIL` + `PW_AUTH_PATH` (one-time `python -m pypowerwall setup`) | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
-| **FleetAPI** | Remote access via Tesla's official Fleet API | `PW_AUTH_PATH` holding `.pypowerwall.fleetapi` (one-time `python -m pypowerwall setup -fleetapi`) with no `PW_HOST`, or a `PW_GATEWAYS` (or `gateways.yaml`) entry with `email` + `authpath` + `fleetapi: true` | Standard cloud metrics | Writes with `PW_CONTROL_SECRET` |
 
 Local v1r and Basic LAN modes can perform supported control operations when `PW_CONTROL_SECRET` is set. Without cloud credentials, `/control/reserve`, `/control/mode`, and `/control/grid_charging` use the gateway's local connection. With `PW_EMAIL` and `PW_AUTH_PATH` configured (hybrid mode), those operations use the cloud connection while monitoring remains local. Set `PW_LOCAL_FIRST=yes` to try a confirmed local v1r transport first while the LAN is up and a local connection exists; when nothing local can be attempted, the write runs through the normal dispatch as before (covers the LAN-up / internet-down case). `PW_WIFI_V1R_FALLBACK=yes` (needs `PW_WIFI_HOST` and an RSA key) makes signed WiFi-v1r the only leader route after the library's LAN failover trips: reads and reserve/mode/grid, max backup and islanding writes all use it, with no fallback to legacy WiFi TEDAPI. Each write first runs a read-only probe; if it fails, value controls use the historical path (cloud, which during a LAN outage may accept a write without applying it, #149) and max backup/islanding return `503`. On some older Powerwall 3 firmware (26.10.4), the gateway stored local config writes without acting on them right away (jasonacox/pypowerwall#321); on 26.18.1 it acted within about 30–45 s. `POST /control/islanding` is different: it is available only in TEDAPI v1r mode, requires a registered RSA key, always uses the local gateway connection, and does not fall back to cloud control.
 
@@ -213,11 +213,10 @@ YAML or environment variables. The wizard walks through **Access**,
 Local, TEDAPI, TEDAPI v1r, Hybrid, Hybrid FleetAPI, Hybrid TEDAPI, Cloud and
 FleetAPI setups, multiple gateways, and a persistent settings block.
 
-> **Docker Compose users:** the bundled `docker-compose.yml` leaves the example
-> `PW_HOST` and `PW_GW_PWD` values commented out, so `/setup` can save on first
-> run. Uncomment both only if you intentionally want environment-managed
-> configuration; while they are set, the wizard cannot save its configuration
-> file.
+> **Docker Compose users:** the bundled `docker-compose.yml` includes example
+> `PW_HOST` and `PW_GW_PWD` values. Comment both out before using `/setup` so
+> the wizard can save its configuration file; uncomment them only if you
+> intentionally want environment-managed configuration.
 
 The setup API is protected by `PW_CONTROL_SECRET`, or by a bootstrap token printed
 once in the server log when no control secret is set:

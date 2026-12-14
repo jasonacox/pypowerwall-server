@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from app.api import setup as setup_api
 from app.core import setup as setup_core
@@ -386,6 +387,37 @@ def test_setup_api_accepts_bearer_token(client, setup_api_headers, monkeypatch):
 
 def test_setup_api_rejects_unauthenticated_requests(client, setup_api_headers):
     response = client.get("/api/setup/status")
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "path,payload",
+    [
+        (
+            "/api/setup/test-connection",
+            {"id": "home", "mode": "basic_lan", "host": "192.168.91.1"},
+        ),
+        (
+            "/api/setup/network-status",
+            {"id": "home", "mode": "tedapi_v1r", "host": "192.168.91.1"},
+        ),
+        (
+            "/api/setup/v1r/clients",
+            {"id": "home", "mode": "tedapi_v1r", "host": "192.168.91.1"},
+        ),
+        (
+            "/api/setup/v1r/register/status",
+            {"authpath": "/data", "siteid": "123"},
+        ),
+    ],
+)
+def test_setup_diagnostics_require_setup_token(
+    client: TestClient,
+    path: str,
+    payload: dict,
+) -> None:
+    """Verify setup diagnostics reject requests without a setup token."""
+    response = client.post(path, json=payload)
     assert response.status_code == 401
 
 

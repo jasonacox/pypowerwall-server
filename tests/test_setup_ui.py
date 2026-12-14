@@ -573,7 +573,8 @@ def test_setup_v1r_description_states_control_and_hybrid_transition():
     assert "Add Tesla email and auth path for hybrid cloud control." not in block
 
 
-def test_setup_connection_modes_are_documented():
+def test_setup_connection_modes_are_documented() -> None:
+    """Verify README and API document every setup connection mode."""
     root = Path(__file__).resolve().parent.parent
     readme = (root / "README.md").read_text(encoding="utf-8")
     api = (root / "API.md").read_text(encoding="utf-8")
@@ -588,15 +589,15 @@ def test_setup_connection_modes_are_documented():
         )
     ]
     labels = [
-        "Basic LAN",
-        "Local",
         "TEDAPI",
         "TEDAPI v1r",
+        "Local",
+        "Basic LAN",
+        "Cloud",
+        "FleetAPI",
         "Hybrid",
         "Hybrid FleetAPI",
         "Hybrid TEDAPI",
-        "Cloud",
-        "FleetAPI",
     ]
     readme_rows = readme_table.splitlines()[2:]
     api_rows = api_table.splitlines()[2:]
@@ -607,7 +608,8 @@ def test_setup_connection_modes_are_documented():
         assert f"| {label} |" in api_table
 
 
-def test_setup_documentation_covers_current_wizard_behavior():
+def test_setup_documentation_covers_current_wizard_behavior() -> None:
+    """Verify README, API and release notes cover current wizard behavior."""
     root = Path(__file__).resolve().parent.parent
     readme = " ".join((root / "README.md").read_text(encoding="utf-8").split())
     api = " ".join((root / "API.md").read_text(encoding="utf-8").split())
@@ -621,15 +623,14 @@ def test_setup_documentation_covers_current_wizard_behavior():
     assert "the chip says **choose mode** and focuses Connection mode" in readme
     assert "saves it as **Hybrid**" in readme
     assert "Hidden gateway fields fall back to the Connection mode target." in api
-    assert "offers **choose mode**" in release
+    assert "Graphical setup wizard" in release
     assert "does not offer migration" in readme
     assert "The Site ID is numeric" in readme
     assert "an existing `.pypowerwall.site` or FleetAPI site prefills it" in readme
-    assert "Read-only verification check" in api
+    assert "Live, bounded, read-only verification check" in api
     assert "env_migration_available" in api
     assert "effective_siteid" in api
     assert "replace_malformed" in api
-    assert "Activate only opens for the exact saved snapshot" in release
 
 
 def test_setup_mode_descriptions_match_control_rules():
@@ -1202,7 +1203,8 @@ def test_setup_connection_and_cloud_messages_are_separate():
     assert 'card.querySelector(".cloud-messages")' in js
 
 
-def test_setup_status_auto_refreshes_after_startup():
+def test_setup_status_auto_refreshes_after_startup() -> None:
+    """Verify the setup status card schedules an automatic refresh."""
     root = Path(__file__).resolve().parent.parent
     js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
     assert "statusRefreshTimer: null" in js

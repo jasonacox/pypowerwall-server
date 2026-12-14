@@ -1,4 +1,13 @@
-"""Setup wizard API endpoints."""
+"""Setup wizard API endpoints.
+
+This is an explicit admin/configuration surface, not a cache-first monitoring
+path. Read-only diagnostics (test-connection, network-status, v1r/clients and
+v1r/register/status) may make live, bounded gateway or Tesla Cloud calls because
+they verify credentials, connectivity or on-demand key state. They run through
+``run_in_threadpool`` with the setup-core timeouts and gateway serialization, and
+must not issue control, MQTT or key-removal commands. All monitoring endpoints
+remain cache-first.
+"""
 
 import threading
 import time

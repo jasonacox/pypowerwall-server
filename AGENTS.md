@@ -93,6 +93,16 @@ All API endpoints read from the in-memory cache populated by background polling.
 > (TEDAPI v1r backup events) is unauthenticated too: it caches the result (or
 > the failure) for 30 seconds, and one lock serializes every max_backup read
 > and write.
+>
+> **Setup admin exception**: the admin-token-protected `/api/setup/*` API is an
+> explicit configuration and diagnostics surface, not a monitoring data path.
+> Read-only diagnostic actions (`test-connection`, `network-status`,
+> `v1r/clients`, `v1r/register/status`) may make live, bounded gateway or Tesla
+> Cloud calls because they must verify credentials, connectivity or on-demand
+> key state instead of serving polled cache data. These calls must run through
+> `run_in_threadpool`, use bounded timeouts, serialize per gateway and must not
+> issue control, MQTT or key-removal commands from the diagnostic path. All
+> normal monitoring endpoints remain cache-first.
 
 ```python
 # ✅ Correct - read from cache

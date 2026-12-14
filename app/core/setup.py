@@ -773,6 +773,16 @@ def _resolved_action_gateway(
 
     The browser omits unchanged secrets; resolve them from the existing YAML
     or the global Settings, exactly like the connection test does.
+
+    Args:
+        item: Gateway form values submitted by the browser.
+        existing: Existing single gateway or full configuration document.
+
+    Returns:
+        The validated gateway configuration.
+
+    Raises:
+        ValueError: If required fields are missing or invalid.
     """
     existing = existing or load_existing_config()
     entries = existing.get("gateways") if isinstance(existing, dict) else None
@@ -1052,7 +1062,19 @@ def v1r_authorized_clients(
     details: bool = False,
     existing: Optional[Dict[str, Any]] = None,
 ) -> SetupAuthorizedClientsResult:
-    """List the gateway's paired keys. Read-only; works in TEDAPI and v1r."""
+    """List the gateway's paired keys. Read-only; works in TEDAPI and v1r.
+
+    This is an explicit setup diagnostic: it may open a live, bounded gateway
+    connection instead of reading the polling cache, but never removes a key.
+
+    Args:
+        item: Gateway form values submitted by the browser.
+        details: Include descriptions, identifiers and public keys.
+        existing: Existing gateway entry or full configuration document.
+
+    Returns:
+        The authorized-client listing.
+    """
     config = _resolved_action_gateway(item, existing)
     clients, line_switch = _read_authorized_clients(config, details)
     return SetupAuthorizedClientsResult(
@@ -1143,7 +1165,18 @@ def gateway_network_status(
     item: SetupGatewayInput,
     existing: Optional[Dict[str, Any]] = None,
 ) -> SetupNetworkStatusResult:
-    """Read the gateway's Wi-Fi/Ethernet/cellular status; never details."""
+    """Read the gateway's Wi-Fi/Ethernet/cellular status; never details.
+
+    This is an explicit setup diagnostic: it may open a live, bounded gateway
+    connection instead of reading the polling cache.
+
+    Args:
+        item: Gateway form values submitted by the browser.
+        existing: Existing gateway entry or full configuration document.
+
+    Returns:
+        The network status, or ``available=False`` when it cannot be read.
+    """
     config = _resolved_action_gateway(item, existing)
     with _gateway_action_lock(config):
         return _gateway_network_status_locked(config)
@@ -2161,7 +2194,22 @@ def test_gateway_connection(
     item: SetupGatewayInput,
     existing: Optional[Dict[str, Any]] = None,
 ) -> SetupDiagnosticResult:
-    """Run bounded read-only checks for one wizard gateway entry."""
+    """Run bounded read-only checks for one wizard gateway entry.
+
+    This is an explicit setup diagnostic: it may open a live, bounded gateway or
+    Tesla Cloud connection instead of reading the polling cache, but never sends
+    control or configuration-write commands.
+
+    Args:
+        item: Gateway form values submitted by the browser.
+        existing: Existing gateway entry or full configuration document.
+
+    Returns:
+        Diagnostic steps, detected mode/type and optional firmware/site details.
+
+    Raises:
+        ValueError: If the gateway configuration is invalid.
+    """
     issues: List[SetupValidationIssue] = []
     existing = existing or {}
     if not existing:

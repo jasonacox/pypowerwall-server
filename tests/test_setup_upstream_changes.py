@@ -2,6 +2,7 @@
 
 import json
 import socket
+from pathlib import Path
 
 import pypowerwall
 import pytest
@@ -806,8 +807,10 @@ def test_network_status_is_read_only_and_never_requests_details(
 
 
 def test_network_status_resolves_secrets_from_the_config_document(
-    monkeypatch, tmp_path
-):
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify read-only actions resolve secrets from the matching gateway."""
     key = tmp_path / "key.pem"
     key.write_text("fake-key", encoding="utf-8")
     existing = {

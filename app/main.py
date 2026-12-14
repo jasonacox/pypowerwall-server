@@ -601,11 +601,16 @@ async def root(style: str = None):
 
 
 def _proxy_base_script(nonce: Optional[str] = None) -> str:
-    """Fetch monkey-patch injected into UI pages under PROXY_BASE_URL.
+    """Fetch the monkey-patch injected into UI pages under PROXY_BASE_URL.
 
-    Prepends the sub-path to every root-relative fetch() so the pages'
-    API calls work behind a reverse proxy without editing each call site.
-    Empty when no PROXY_BASE_URL is configured.
+    Prepends the sub-path to every root-relative fetch() so the pages' API calls
+    work behind a reverse proxy without editing each call site.
+
+    Args:
+        nonce: Optional CSP nonce added to the injected script tag.
+
+    Returns:
+        The script tag, or an empty string when no proxy base is configured.
     """
     if not _proxy_base:
         return ""

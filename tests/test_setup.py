@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.core import setup as setup_core
@@ -288,8 +289,11 @@ def test_setup_page_and_console_link(setup_env, client):
 
 
 def test_setup_page_csp_uses_nonce_and_same_origin_connect(
-    setup_env, client, monkeypatch
-):
+    setup_env: Path,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the setup page nonce and same-origin connect policy."""
     import app.main as main
 
     monkeypatch.setattr(main, "_proxy_base", "/pws")

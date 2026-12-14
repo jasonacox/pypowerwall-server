@@ -66,8 +66,10 @@ def test_wait_for_gateway_manager_ready_waits_for_initialization(monkeypatch):
 
 
 def test_test_connection_waits_for_gateway_manager_initialization(
-    conn_env, monkeypatch
-):
+    conn_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the first connection test waits for gateway initialization."""
     from app.core.gateway_manager import gateway_manager as manager
 
     _fake_powerwall(monkeypatch)

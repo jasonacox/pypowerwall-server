@@ -207,21 +207,16 @@ def test_pw_gateways_prevents_default_file(tmp_path, monkeypatch):
     assert loaded.gateways[0].id == "env-gateway"
 
 
-def test_runtime_requirements_and_first_run_guidance():
+def test_runtime_requirements_and_first_run_guidance() -> None:
+    """Verify runtime requirements and first-run compose/README guidance."""
     root = Path(__file__).resolve().parent.parent
     requirements = (root / "requirements.txt").read_text(encoding="utf-8")
     assert "pyyaml" in requirements.lower()
     compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
     lines = [line.strip() for line in compose.splitlines()]
-    assert "PW_HOST=192.168.91.1" not in lines
-    assert "PW_GW_PWD=your-gateway-password" not in lines
-    assert any(
-        line.startswith("#") and "PW_HOST=192.168.91.1" in line for line in lines
-    )
-    assert any(
-        line.startswith("#") and "PW_GW_PWD=your-gateway-password" in line
-        for line in lines
-    )
+    assert any("PW_HOST=192.168.91.1" in line for line in lines)
+    assert any("PW_GW_PWD=your-gateway-password" in line for line in lines)
+    assert any("comment out PW_HOST and PW_GW_PWD" in line for line in lines)
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "Docker Compose users" in readme
     assert "environment-managed" in readme
