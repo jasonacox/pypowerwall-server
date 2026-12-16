@@ -6,8 +6,10 @@ import re
 import sys
 import threading
 from pathlib import Path
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app import main as main_module
 from app.api import auth
@@ -21,17 +23,17 @@ from app.core.log_buffer import (
 
 
 def make_record(
-    name="app.test",
-    level=logging.INFO,
-    message="hello",
-    args=(),
-    exc_info=None,
-):
+    name: str = "app.test",
+    level: int = logging.INFO,
+    message: str = "hello",
+    args: Tuple[Any, ...] = (),
+    exc_info: Optional[Any] = None,
+) -> logging.LogRecord:
     return logging.LogRecord(name, level, __file__, 1, message, args, exc_info)
 
 
 @pytest.fixture(autouse=True)
-def clean_logs(monkeypatch):
+def clean_logs(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Every test starts with an empty buffer and no bootstrap token."""
     install_log_capture()
     reset_log_buffer()
@@ -52,14 +54,14 @@ def clean_logs(monkeypatch):
 
 
 @pytest.fixture
-def admin_token(monkeypatch):
+def admin_token(monkeypatch: pytest.MonkeyPatch) -> str:
     token = "test-admin-token"
     monkeypatch.setattr(settings, "control_secret", token)
     return token
 
 
 class TestLogBuffer:
-    def test_bounds_and_cursor(self):
+    def test_bounds_and_cursor(self) -> None:
         handler = LogBufferHandler(maxlen=3)
         for i in range(5):
             handler.emit(make_record(message=f"line-{i}"))
@@ -100,7 +102,7 @@ class TestLogBuffer:
         assert empty["reset"] is False
         assert empty["next_seq"] == 5
 
-    def test_level_filter_and_limit(self):
+    def test_level_filter_and_limit(self) -> None:
         handler = LogBufferHandler(maxlen=10)
         for level in (
             logging.DEBUG,
@@ -140,7 +142,7 @@ class TestLogBuffer:
         rest = handler.get_entries(since=batch["next_seq"], limit=2)
         assert [e["seq"] for e in rest["entries"]] == [4, 5]
 
-    def test_message_and_exception_truncation(self):
+    def test_message_and_exception_truncation(self) -> None:
         handler = LogBufferHandler(maxlen=5)
         handler.emit(make_record(message="x" * 9000))
         try:
@@ -156,7 +158,7 @@ class TestLogBuffer:
         assert "ValueError: boom" in entries[1]["exc"]
         assert "Traceback" in entries[1]["exc"]
 
-    def test_unpaired_surrogates_do_not_break_json(self):
+    def test_unpaired_surrogates_do_not_break_json(self) -> None:
         handler = LogBufferHandler(maxlen=5)
         handler.emit(make_record(message="bad\udcff"))
         handler.emit(make_record(name="app\udcfe", message="ok"))
@@ -166,7 +168,7 @@ class TestLogBuffer:
         assert "\udcff" not in entries[0]["message"]
         assert "\udcfe" not in entries[1]["logger"]
 
-    def test_token_lines_and_own_poll_are_filtered(self):
+    def test_token_lines_and_own_poll_are_filtered(self) -> None:
         handler = LogBufferHandler(maxlen=10)
         handler.emit(
             make_record(
@@ -201,10 +203,10 @@ class TestLogBuffer:
         assert len(entries) == 1
         assert "/console" in entries[0]["message"]
 
-    def test_thread_safety(self):
+    def test_thread_safety(self) -> None:
         handler = LogBufferHandler(maxlen=1000)
 
-        def worker(tag):
+        def worker(tag: str) -> None:
             for i in range(50):
                 handler.emit(make_record(message=f"{tag}-{i}"))
 
@@ -218,7 +220,7 @@ class TestLogBuffer:
         assert len(entries) == 200
         assert sorted(e["seq"] for e in entries) == list(range(1, 201))
 
-    def test_install_is_idempotent(self):
+    def test_install_is_idempotent(self) -> None:
         install_log_capture()
         install_log_capture()
         logging.getLogger("app.test.idempotent").warning("one-copy")
@@ -231,7 +233,7 @@ class TestLogBuffer:
 
 
 class TestLogsApi:
-    def test_requires_admin_token(self, client):
+    def test_requires_admin_token(self, client: TestClient) -> None:
         assert client.get("/api/logs").status_code == 401
         assert (
             client.get("/api/logs", headers={"X-PW-Admin-Token": "wrong"}).status_code
@@ -246,7 +248,12 @@ class TestLogsApi:
             {"Authorization": "Bearer test-admin-token"},
         ],
     )
-    def test_accepts_admin_headers_no_store(self, client, admin_token, header):
+    def test_accepts_admin_headers_no_store(
+        self,
+        client: TestClient,
+        admin_token: str,
+        header: Dict[str, str],
+    ) -> None:
         get_log_handler().emit(make_record(message="header-check"))
         response = client.get("/api/logs", headers=header)
         assert response.status_code == 200
@@ -256,7 +263,7 @@ class TestLogsApi:
         assert body["pid"] > 0
         assert body["next_seq"] == body["latest_seq"]
 
-    def test_control_secret_skips_bootstrap_token(self, admin_token):
+    def test_control_secret_skips_bootstrap_token(self, admin_token: str) -> None:
         auth._LOGS_TOKEN = "stale-token"
         auth.initialize_logs_auth()
         assert auth._LOGS_TOKEN is None
@@ -264,7 +271,12 @@ class TestLogsApi:
         assert auth.verify_logs_token(admin_token) is True
         assert auth.verify_logs_token("wrong") is False
 
-    def test_bootstrap_token_when_no_control_secret(self, client, monkeypatch, caplog):
+    def test_bootstrap_token_when_no_control_secret(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
         monkeypatch.setattr(settings, "control_secret", None)
         auth.initialize_logs_auth()
         token = auth._LOGS_TOKEN
@@ -280,7 +292,9 @@ class TestLogsApi:
         bad = client.get("/api/logs", headers={"X-PW-Admin-Token": "nope"})
         assert bad.status_code == 401
 
-    def test_level_filter_cursor_and_limit(self, client, admin_token):
+    def test_level_filter_cursor_and_limit(
+        self, client: TestClient, admin_token: str
+    ) -> None:
         for level in (logging.INFO, logging.WARNING, logging.ERROR):
             get_log_handler().emit(
                 make_record(level=level, message=logging.getLevelName(level))
@@ -302,7 +316,9 @@ class TestLogsApi:
         invalid = client.get("/api/logs?level=LOUD", headers=headers)
         assert invalid.status_code == 400
 
-    def test_reset_after_buffer_restart(self, client, admin_token):
+    def test_reset_after_buffer_restart(
+        self, client: TestClient, admin_token: str
+    ) -> None:
         for i in range(3):
             get_log_handler().emit(make_record(message=f"old-{i}"))
         headers = {"X-PW-Admin-Token": admin_token}
@@ -317,7 +333,7 @@ class TestLogsApi:
 
 
 class TestLogsPage:
-    def test_page_has_logs_nav_and_admin_gate(self, client):
+    def test_page_has_logs_nav_and_admin_gate(self, client: TestClient) -> None:
         response = client.get("/logs")
         assert response.status_code == 200
         html = response.text
@@ -331,7 +347,7 @@ class TestLogsPage:
         assert "PyPowerwall: v" in html
         assert "Logs page access token" in html
 
-    def test_gate_matches_console_token_wording(self, client):
+    def test_gate_matches_console_token_wording(self, client: TestClient) -> None:
         logs = client.get("/logs").text
         console = client.get("/console").text
         shared = (
@@ -355,12 +371,14 @@ class TestLogsPage:
         assert 'id="logs-token-info-dialog"' in logs
         assert "Remember this token" not in logs
 
-    def test_console_and_history_link_logs(self, client):
+    def test_console_and_history_link_logs(self, client: TestClient) -> None:
         for page in ("/console", "/history"):
             html = client.get(page).text
             assert '<a href="/logs">Logs</a>' in html
 
-    def test_header_menu_stays_consistent_across_pages(self, client):
+    def test_header_menu_stays_consistent_across_pages(
+        self, client: TestClient
+    ) -> None:
         expected = [
             "Console",
             "History",
@@ -388,7 +406,9 @@ class TestLogsPage:
                 label for attrs, label in links if 'aria-current="page"' in attrs
             ] == [current], path
 
-    def test_proxy_base_is_applied(self, client, monkeypatch):
+    def test_proxy_base_is_applied(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setattr(main_module, "_proxy_base", "/pws")
         html = client.get("/logs").text
         assert "/pws/static/js/logs.js" in html
@@ -399,13 +419,15 @@ class TestLogsPage:
         for page in ("/console", "/history"):
             assert '<a href="/pws/logs">Logs</a>' in client.get(page).text
 
-    def test_ui_pages_read_html_as_utf8(self, client, monkeypatch):
+    def test_ui_pages_read_html_as_utf8(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         # Windows defaults to cp1252 for read_text(); the UI pages contain
         # UTF-8 characters, so every page route must pass encoding="utf-8".
         read_calls = []
         original = Path.read_text
 
-        def read_text(self, *args, **kwargs):
+        def read_text(self, *args: Any, **kwargs: Any) -> str:
             if self.suffix == ".html":
                 encoding = kwargs.get("encoding", args[0] if args else None)
                 read_calls.append((self.name, encoding))
@@ -418,12 +440,14 @@ class TestLogsPage:
         assert {"index.html", "history.html", "logs.html", "example.html"} <= names
         assert all(encoding == "utf-8" for _, encoding in read_calls)
 
-    def test_log_renderer_never_uses_inner_html(self, client):
+    def test_log_renderer_never_uses_inner_html(self, client: TestClient) -> None:
         js = client.get("/static/js/logs.js").text
         assert "innerHTML" not in js
         assert "textContent" in js
 
-    def test_remember_logout_and_single_flight_contract(self, client):
+    def test_remember_logout_and_single_flight_contract(
+        self, client: TestClient
+    ) -> None:
         html = client.get("/logs").text
         assert 'id="logs-remember"' in html
         assert 'class="control-remember"' in html
@@ -432,7 +456,7 @@ class TestLogsPage:
         assert "if (button.disabled) return;" in js
         assert "if (state.connecting) return false;" in js
 
-    def test_router_route_documented_in_openapi(self, client):
+    def test_router_route_documented_in_openapi(self, client: TestClient) -> None:
         paths = client.get("/openapi.json").json()["paths"]
         assert "/api/logs" in paths
         assert "/logs" in paths
