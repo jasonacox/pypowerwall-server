@@ -1713,10 +1713,18 @@ async def get_pod():
                         pod[f"PW{idx}_{flag}"] = None if value is None else int(value or 0)
                     pod[f"PW{idx}_POD_available_charge_power"] = v.get("POD_available_charge_power")
                     pod[f"PW{idx}_POD_available_dischg_power"] = v.get("POD_available_dischg_power")
-                    # Energy values from vitals (always overwrite system_status values per old proxy behavior)
-                    pod[f"PW{idx}_POD_nom_energy_remaining"] = v.get("POD_nom_energy_remaining")
-                    pod[f"PW{idx}_POD_nom_energy_to_be_charged"] = v.get("POD_nom_energy_to_be_charged")
-                    pod[f"PW{idx}_POD_nom_full_pack_energy"] = v.get("POD_nom_full_pack_energy")
+                    # Energy values from vitals overwrite system_status values
+                    # per old proxy behavior — but a null vitals value (firmware
+                    # 27.2.0 TEPOD blocks report null POD_nom_*) must not wipe
+                    # the good system_status.battery_blocks values (#226).
+                    for key in (
+                        "POD_nom_energy_remaining",
+                        "POD_nom_energy_to_be_charged",
+                        "POD_nom_full_pack_energy",
+                    ):
+                        value = v.get(key)
+                        if value is not None:
+                            pod[f"PW{idx}_{key}"] = value
 
     # Aggregate data from cached system_status
     if system_status:

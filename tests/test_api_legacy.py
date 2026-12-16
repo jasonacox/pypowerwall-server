@@ -1297,3 +1297,52 @@ def test_api_operation_all_mode_values(client, connected_gateway):
         response = client.get("/api/operation")
         assert response.status_code == 200
         assert response.json()["real_mode"] == mode
+
+
+def test_pod_keeps_system_status_energy_when_vitals_null(client, connected_gateway):
+    """Null TEPOD vitals POD_nom_* values must not wipe battery_blocks values (#226).
+
+    Firmware 27.2.0 TEPOD blocks report null POD_nom_* fields; the good
+    system_status.battery_blocks energy values must survive.
+    """
+    connected_gateway.data.system_status = {
+        "battery_blocks": [
+            {
+                "PackageSerialNumber": "PWNULL",
+                "nominal_energy_remaining": 7143,
+                "nominal_full_pack_energy": 13758,
+            },
+            {
+                "PackageSerialNumber": "PWREAL",
+                "nominal_energy_remaining": 1,
+                "nominal_full_pack_energy": 2,
+            },
+        ]
+    }
+    connected_gateway.data.vitals = {
+        # TEPOD vitals with null POD_nom_* (firmware 27.2.0 shape)
+        "TEPOD--1707000-11-L--PWNULL": {
+            "POD_nom_energy_remaining": None,
+            "POD_nom_energy_to_be_charged": None,
+            "POD_nom_full_pack_energy": None,
+        },
+        # Non-null vitals values still win, as before
+        "TEPOD--1707000-11-L--PWREAL": {
+            "POD_nom_energy_remaining": 7155,
+            "POD_nom_energy_to_be_charged": 100,
+            "POD_nom_full_pack_energy": 13694,
+        },
+    }
+
+    response = client.get("/pod")
+
+    assert response.status_code == 200
+    data = response.json()
+    # PW1: null vitals values dropped — system_status values kept
+    assert data["PW1_POD_nom_energy_remaining"] == 7143
+    assert data["PW1_POD_nom_full_pack_energy"] == 13758
+    assert data["PW1_POD_nom_energy_to_be_charged"] is None  # no vitals value, none in block
+    # PW2: non-null vitals values still overwrite
+    assert data["PW2_POD_nom_energy_remaining"] == 7155
+    assert data["PW2_POD_nom_energy_to_be_charged"] == 100
+    assert data["PW2_POD_nom_full_pack_energy"] == 13694
