@@ -36,23 +36,47 @@
             --discharge-color: #a371f7;
             --import-color: #f85149;
             --export-color: #db6d28;
+            /* Reserved by page.css's stable scrollbar gutter; synced from JS so
+               the layout matches Console with classic or overlay scrollbars. */
+            --pw-scrollbar-gutter: 8px;
         }
 
+        /* Same pinned gradient canvas as Setup/Logs: the Console's gradient
+           spans its long dashboard page, so pinning the canvas to 3140px keeps
+           the background shade consistent on this shorter page instead of
+           stretching it over the viewport height. */
         html {
-            background: #0d1117;
+            scrollbar-gutter: auto;
         }
 
         body {
+            display: flex;
+            flex-direction: column;
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
             background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #1a2332 100%);
+            background-color: #1a2332;
+            background-repeat: no-repeat;
+            background-size: 100% 3140px;
             min-height: 100vh;
             color: var(--text-primary);
             line-height: 1.45;
         }
 
         .container {
-            max-width: 1600px;
-            margin: 0 auto;
+            flex: 1 0 auto;
+            /* Same effective width and centering as Console, including the
+               stable scrollbar gutter it reserves on classic-scrollbar browsers. */
+            width: min(
+                calc(100% - (var(--pw-scrollbar-gutter) - (100vw - 100%))),
+                1600px
+            );
+            margin-left: max(
+                0px,
+                calc(
+                    (100% - (var(--pw-scrollbar-gutter) - (100vw - 100%)) - 1600px) / 2
+                )
+            );
+            margin-right: 0;
             padding: 20px;
         }
 
@@ -379,6 +403,26 @@
             color: var(--accent-red);
         }
 
+        footer {
+            text-align: center;
+            padding: 24px 0;
+            padding-right: calc(var(--pw-scrollbar-gutter) - (100vw - 100%));
+            margin-top: 40px;
+            border-top: 1px solid var(--border-color);
+            color: var(--text-muted);
+            font-size: 0.85em;
+            line-height: normal;
+        }
+
+        footer a {
+            color: var(--accent-blue);
+            text-decoration: none;
+        }
+
+        footer a:hover {
+            text-decoration: underline;
+        }
+
         @media (max-width: 700px) {
             .container {
                 padding: 12px;
@@ -506,9 +550,36 @@
         </div>
     </div>
 
+    <footer>
+        <p>
+            <span id="footer-versions">Server: v-- | PyPowerwall: v--</span>
+            | <a href="{PROXY_BASE}/docs">API Documentation</a>
+            | <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank">GitHub</a>
+        </p>
+    </footer>
+
     <script>
     (function () {
         'use strict';
+
+        function syncScrollbarGutter() {
+            const root = document.documentElement;
+            if (!root || !root.style || !Number.isFinite(window.innerWidth)) return;
+            const previous = root.style.scrollbarGutter;
+            root.style.scrollbarGutter = 'stable';
+            const gutter = Math.max(
+                0,
+                Math.round(window.innerWidth - root.getBoundingClientRect().width)
+            );
+            if (previous) {
+                root.style.scrollbarGutter = previous;
+            } else {
+                root.style.removeProperty('scrollbar-gutter');
+            }
+            root.style.setProperty('--pw-scrollbar-gutter', `${gutter}px`);
+        }
+
+        syncScrollbarGutter();
 
         const C = window.PWCharts;
         const { DAY, esc, pad, parseDay, dayX, xDay, fmtDayLong, fmtTimeLong } = C;
@@ -590,6 +661,24 @@
             const resp = await fetch(url, { signal });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             return resp.json();
+        }
+
+        async function loadVersions() {
+            try {
+                const stats = await getJSON('/stats');
+                const serverVersion = stats.server_version || '--';
+                const libVersion = stats.pypowerwall_version || '--';
+                const badge = $('version-badge');
+                if (badge && stats.server_version) {
+                    badge.textContent = `v${serverVersion}`;
+                }
+                const footer = $('footer-versions');
+                if (footer) {
+                    footer.textContent = `Server: v${serverVersion} | PyPowerwall: v${libVersion}`;
+                }
+            } catch (e) {
+                // Keep the static footer placeholder if /stats is unavailable.
+            }
         }
 
         // ---------------------------------------------------------------
@@ -1423,6 +1512,7 @@
             }
         }, 60 * 1000);
 
+        loadVersions();
         readUrl();
         syncControls();
         loadGateways().then(() => reload(true));

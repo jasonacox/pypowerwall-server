@@ -14,6 +14,8 @@ html {
 ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
+    /* Rounded track corners otherwise expose the light scrollbar base. */
+    background: var(--bg-secondary);
 }
 
 ::-webkit-scrollbar-track {

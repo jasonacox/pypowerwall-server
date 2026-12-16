@@ -2,6 +2,26 @@
     "use strict";
 
     const $ = (id) => document.getElementById(id);
+
+    function syncScrollbarGutter() {
+        const root = document.documentElement;
+        if (!root || !root.style || !Number.isFinite(window.innerWidth)) return;
+        const previous = root.style.scrollbarGutter;
+        root.style.scrollbarGutter = "stable";
+        const gutter = Math.max(
+            0,
+            Math.round(window.innerWidth - root.getBoundingClientRect().width)
+        );
+        if (previous) {
+            root.style.scrollbarGutter = previous;
+        } else {
+            root.style.removeProperty("scrollbar-gutter");
+        }
+        root.style.setProperty("--pw-scrollbar-gutter", `${gutter}px`);
+    }
+
+    syncScrollbarGutter();
+
     const SETUP_TOKEN_KEY = "pw_setup_token";
     const SETUP_REMEMBER_KEY = "pw_setup_remember";
     const state = {

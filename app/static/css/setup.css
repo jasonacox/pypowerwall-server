@@ -16,15 +16,39 @@
     --accent-red: #f85149;
     --accent-yellow: #d29922;
     --glow-blue: rgba(88, 166, 255, 0.15);
+    /* Reserved by page.css's stable scrollbar gutter; synced from JS so the
+       content and footer match Console/History with classic or overlay scrollbars. */
+    --pw-scrollbar-gutter: 8px;
     color-scheme: dark;
 }
 
 .container {
     flex: 1 0 auto;
-    width: 100%;
-    max-width: 1600px;
-    margin: 0 auto;
+    /* Same effective width and centering as Console/History, including the
+       stable scrollbar gutter Console reserves on classic-scrollbar browsers. */
+    width: min(
+        calc(100% - (var(--pw-scrollbar-gutter) - (100vw - 100%))),
+        1600px
+    );
+    margin-left: max(
+        0px,
+        calc(
+            (100% - (var(--pw-scrollbar-gutter) - (100vw - 100%)) - 1600px) / 2
+        )
+    );
+    margin-right: 0;
     padding: 20px;
+}
+
+/* The shared page chrome reserves an 8px scrollbar gutter even on short
+   pages. When no scrollbar is shown, that gutter exposes the root background
+   color instead of the pinned gradient, leaving a brighter strip on the
+   right. Let the page reserve a scrollbar only when it actually overflows,
+   and keep the same right inset for the content and footer text so centered
+   content stays aligned across pages while the footer rule and gradient
+   extend to the viewport edge. */
+html {
+    scrollbar-gutter: auto;
 }
 
 
@@ -1525,6 +1549,7 @@ input[type="checkbox"]:checked::after {
 .setup-footer {
     margin-top: 40px;
     padding: 24px 0;
+    padding-right: calc(var(--pw-scrollbar-gutter) - (100vw - 100%));
     border-top: 1px solid var(--border-color);
     color: var(--text-muted);
     font-size: 0.85em;
