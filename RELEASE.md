@@ -22,6 +22,14 @@
   CSP nonce for the inline Proxy-Base script, `connect-src 'self'`, and an
   automatic Configuration status refresh after the gateway manager connects.
 
+**Fixed:**
+- **Per-Powerwall energy fields no longer blank on firmware 27.2.0** - null
+  TEPOD vitals `POD_nom_*` values were overwriting the good
+  `system_status.battery_blocks` values in `/pod`, leaving
+  `PW{idx}_POD_nom_energy_remaining` / `PW{idx}_POD_nom_full_pack_energy` null.
+  A non-null vitals value still wins, as before. Thanks @youzer-name for the
+  clear report and the exact cause (#226)!
+
 ### [0.18.0] - 2026-12-13
 
 Opt-in lifetime energy counters from Tesla Cloud, a hybrid cloud connection that
