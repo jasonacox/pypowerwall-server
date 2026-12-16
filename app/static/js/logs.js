@@ -1,13 +1,13 @@
 /*
  * Server Logs page (/logs).
  *
- * Reads the admin-token-protected /api/logs endpoint, polls with a sequence
+ * Reads the token-protected /api/logs endpoint, polls with a sequence
  * cursor, and renders records exclusively with textContent so log messages,
  * gateway names or tracebacks cannot inject HTML into the page.
  *
  * Logs are kept in memory per worker process since startup; the page shows
  * the latest window and reports when the server buffer resets or drops old
- * entries. The admin token is stored in sessionStorage, or localStorage only
+ * entries. The token is stored in sessionStorage, or localStorage only
  * when "Remember my token on this device" is checked.
  */
 (function () {
@@ -29,6 +29,25 @@
     };
 
     const $ = id => document.getElementById(id);
+
+    function syncScrollbarGutter() {
+        const root = document.documentElement;
+        if (!root || !root.style || !Number.isFinite(window.innerWidth)) return;
+        const previous = root.style.scrollbarGutter;
+        root.style.scrollbarGutter = 'stable';
+        const gutter = Math.max(
+            0,
+            Math.round(window.innerWidth - root.getBoundingClientRect().width)
+        );
+        if (previous) {
+            root.style.scrollbarGutter = previous;
+        } else {
+            root.style.removeProperty('scrollbar-gutter');
+        }
+        root.style.setProperty('--pw-scrollbar-gutter', `${gutter}px`);
+    }
+
+    syncScrollbarGutter();
 
     const state = {
         token: '',
@@ -379,7 +398,7 @@
             const data = await requestLogs(tokenAtStart, state.since, POLL_LIMIT);
             if (!state.token || state.token !== tokenAtStart || !state.viewActive) return;
             if (data.unauthorized) {
-                lock('Your token was rejected (the server may have restarted). Enter the current admin token.');
+                lock('Your logs token was rejected (the server may have restarted). Enter the current logs token.');
                 return;
             }
             ingest(data);
@@ -498,9 +517,9 @@
         if (data.unauthorized) {
             if (fromStored) {
                 clearStoredToken();
-                showGateError('Stored token was rejected (the server may have restarted). Enter the current admin token.');
+                showGateError('Stored logs token was rejected (the server may have restarted). Enter the current logs token.');
             } else {
-                showGateError('Invalid admin token. Use PW_CONTROL_SECRET, or the Logs page access token from the startup log.');
+                showGateError('Invalid logs token. Use PW_CONTROL_SECRET, or the Logs page access token from the startup log.');
             }
             $('logs-token').focus();
             return false;
@@ -543,14 +562,13 @@
                 if (!infoDialog.open) infoDialog.showModal();
             });
             $('logs-token-info-ok').addEventListener('click', () => infoDialog.close());
-            $('logs-token-info-cancel').addEventListener('click', () => infoDialog.close());
             infoDialog.addEventListener('click', event => {
                 if (event.target === infoDialog) infoDialog.close();
             });
         } else {
             infoButton.addEventListener('click', () => {
                 const body = infoDialog.querySelector('.confirm-dialog-body');
-                window.alert(`Admin token\n\n${body ? body.textContent : ''}`);
+                window.alert(`Control or logs token\n\n${body ? body.textContent : ''}`);
             });
         }
 
@@ -563,7 +581,7 @@
             const token = input.value.trim();
             const remember = $('logs-remember').checked;
             if (!token) {
-                showGateError('Enter the admin token.');
+                showGateError('Enter the logs token.');
                 input.focus();
                 return;
             }
@@ -640,8 +658,6 @@
         if (stored) {
             setConnection('connecting', 'Connecting…');
             connectWithToken(stored, remembered, true);
-        } else {
-            $('logs-token').focus();
         }
     }
 

@@ -18,17 +18,35 @@
     --accent-green: #3fb950;
     --accent-red: #f85149;
     --accent-yellow: #d29922;
+    --glow-blue: rgba(88, 166, 255, 0.15);
+    /* Reserved by page.css's stable scrollbar gutter; synced from JS so the
+       content and footer match Console/History with classic or overlay scrollbars. */
+    --pw-scrollbar-gutter: 8px;
 }
 
+/* The shared page chrome reserves an 8px scrollbar gutter even on short
+   pages. When no scrollbar is shown, that gutter exposes the root background
+   color instead of the pinned gradient, leaving a brighter strip on the
+   right. Let the page reserve a scrollbar only when it actually overflows,
+   and keep the same right inset for the content and footer text so centered
+   content stays aligned across pages while the footer rule and gradient
+   extend to the viewport edge. */
 html {
-    background: #0d1117;
+    scrollbar-gutter: auto;
 }
 
+/* Same pinned gradient canvas as the Setup page: the Console's gradient spans
+   its long dashboard page, so pinning the canvas to the Console's default page
+   height keeps the background shade consistent on short pages instead of
+   stretching the gradient over the viewport height. */
 body {
     display: flex;
     flex-direction: column;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
     background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #1a2332 100%);
+    background-color: #1a2332;
+    background-repeat: no-repeat;
+    background-size: 100% 3140px;
     min-height: 100vh;
     color: var(--text-primary);
     line-height: 1.45;
@@ -38,9 +56,19 @@ body {
     flex: 1 1 0;
     display: flex;
     flex-direction: column;
-    width: 100%;
-    max-width: 1600px;
-    margin: 0 auto;
+    /* Same effective width and centering as Console/History, including the
+       stable scrollbar gutter Console reserves on classic-scrollbar browsers. */
+    width: min(
+        calc(100% - (var(--pw-scrollbar-gutter) - (100vw - 100%))),
+        1600px
+    );
+    margin-left: max(
+        0px,
+        calc(
+            (100% - (var(--pw-scrollbar-gutter) - (100vw - 100%)) - 1600px) / 2
+        )
+    );
+    margin-right: 0;
     padding: 20px;
 }
 
@@ -100,80 +128,72 @@ input::placeholder {
 
 /* ---- Token gate ------------------------------------------------------ */
 
-/* Same card frame as the History cards. */
+/* Same card frame, typography, form field, labels, primary button, checkbox
+   and info dialog as the Setup API access card so both token gates read as
+   one app. */
 .logs-gate {
-    max-width: 760px;
+    width: 100%;
+    max-width: 686px;
+    min-width: 0;
     margin: 0 auto;
     padding: 20px;
     background: var(--bg-card);
     border: 1px solid var(--border-color);
     border-radius: 12px;
     backdrop-filter: blur(10px);
+    line-height: normal;
+    transition: all 0.3s ease;
 }
 
-.logs-gate .card-header {
+.logs-gate:hover {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 20px var(--glow-blue);
+}
+
+.logs-gate > h2 {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px 16px;
+    align-items: center;
     justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 16px;
+    min-height: 36px;
+    margin: 0 0 16px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--border-color);
-}
-
-.logs-gate .card-title {
-    font-size: 1.05em;
-    font-weight: 600;
-}
-
-/* Same warning, section, field, button and message styles as the Console
-   control card so the token gate reads as part of the same app. */
-.control-warning {
-    line-height: normal;
-    font-size: 0.85em;
-    padding: 10px 12px;
-    border-radius: 6px;
-    margin-bottom: 12px;
-    background: rgba(210, 153, 34, 0.12);
-    border-left: 3px solid var(--accent-yellow);
-    color: var(--text-primary);
-}
-
-.logs-gate .control-section {
-    line-height: normal;
-}
-
-.control-section {
-    border: 1px solid var(--border-color);
-    border-radius: 10px;
-    padding: 16px;
-}
-
-.control-section-title {
-    font-size: 0.75em;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
     color: var(--text-secondary);
-    margin-bottom: 12px;
+    font-size: 0.85em;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    line-height: normal;
+    text-transform: uppercase;
 }
 
-.control-section-body {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+.logs-gate > p {
+    margin: 0 0 12px;
+    font-size: 0.9em;
+    line-height: 1.5;
 }
 
-.control-field {
-    background: var(--bg-secondary);
-    border-radius: 8px;
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
+.logs-gate code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.logs-gate-form {
+    display: grid;
     gap: 10px;
+    padding: 16px;
+    background: var(--bg-secondary);
     border: 1px solid transparent;
+    border-radius: 8px;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.logs-gate-form label:not(.control-remember) {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.75em;
+    font-weight: 400;
+    letter-spacing: 0.5px;
+    line-height: normal;
+    text-transform: uppercase;
 }
 
 .control-label-row {
@@ -181,13 +201,6 @@ input::placeholder {
     align-items: center;
     justify-content: flex-start;
     gap: 6px;
-}
-
-.control-label {
-    font-size: 0.75em;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
 }
 
 .field-row {
@@ -218,7 +231,6 @@ input::placeholder {
     font-weight: 400;
 }
 
-.control-field input:not([type="checkbox"]):focus,
 .control-token-row input:focus {
     outline: none;
     border-color: var(--accent-blue);
@@ -283,21 +295,45 @@ input::placeholder {
     opacity: 0.75;
 }
 
-.control-btn.primary {
-    background: rgba(63, 185, 80, 0.15);
+/* Same primary Connect button as the Setup token form. */
+.logs-gate .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 35px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: Arial, sans-serif;
+    font-size: 0.9em;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.logs-gate .btn:hover:not(:disabled) {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.logs-gate .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.logs-gate .btn-primary {
     border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.15);
     color: var(--accent-green);
     font-weight: 600;
 }
 
-.control-btn.primary:hover:not(:disabled) {
-    background: rgba(63, 185, 80, 0.25);
+.logs-gate .btn-primary:hover:not(:disabled) {
     border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.25);
     color: var(--accent-green);
-}
-
-.gate-form .control-message {
-    margin-top: 0;
 }
 
 /* Same checkbox label and native green check as the Setup token form. */
@@ -309,12 +345,14 @@ input::placeholder {
     font-size: 0.8em;
     font-weight: 400;
     letter-spacing: normal;
+    line-height: normal;
     text-transform: none;
     cursor: pointer;
     user-select: none;
 }
 
 .control-remember input[type="checkbox"] {
+    position: relative;
     appearance: auto;
     -webkit-appearance: auto;
     width: auto;
@@ -333,18 +371,19 @@ input::placeholder {
     cursor: pointer;
 }
 
-.control-message {
-    font-size: 0.85em;
-    min-height: 1em;
-    margin-top: 8px;
+.logs-gate-form .hint {
+    margin: 0;
     color: var(--text-secondary);
+    font-size: 0.8em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
-.control-message.error {
+.logs-gate-form .hint.error {
     color: var(--accent-red);
 }
 
-/* Same info dialog as the Console's "About the control token" popup. */
+/* Same info dialog as the Setup access card. */
 .confirm-dialog {
     line-height: normal;
     margin: auto;  /* re-center; the global * reset zeroes UA dialog margins */
@@ -395,6 +434,11 @@ input::placeholder {
     color: var(--text-secondary);
     line-height: 1.5;
     margin-bottom: 20px;
+}
+
+.confirm-dialog-body code {
+    color: var(--text-primary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .confirm-dialog-actions {
@@ -758,7 +802,7 @@ input::placeholder {
 #logs-view[hidden],
 .logs-gate[hidden],
 .logs-error[hidden],
-.control-message[hidden] {
+.logs-gate-form .hint[hidden] {
     display: none;
 }
 
@@ -766,6 +810,7 @@ input::placeholder {
 footer {
     text-align: center;
     padding: 24px 0;
+    padding-right: calc(var(--pw-scrollbar-gutter) - (100vw - 100%));
     margin-top: 40px;
     border-top: 1px solid var(--border-color);
     color: var(--text-muted);
@@ -783,6 +828,10 @@ footer a:hover {
 }
 
 @media (max-width: 900px) {
+    .logs-gate {
+        max-width: none;
+    }
+
     .logs-toolbar {
         padding: 10px 12px;
         gap: 8px;
@@ -903,15 +952,7 @@ footer a:hover {
     }
 
     .logs-gate {
-        padding: 14px;
-    }
-
-    .control-section {
-        padding: 12px;
-    }
-
-    .control-field {
-        padding: 12px;
+        padding: 16px;
     }
 
     .field-row {
@@ -920,18 +961,6 @@ footer a:hover {
 }
 
 @media (max-width: 360px) {
-    .logs-gate {
-        padding: 12px;
-    }
-
-    .control-section {
-        padding: 10px;
-    }
-
-    .control-field {
-        padding: 10px 8px;
-    }
-
     .logs-toolbar {
         padding: 10px;
     }
