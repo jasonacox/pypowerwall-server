@@ -296,7 +296,6 @@ class TestLogsApi:
         "header",
         [
             {"X-PW-Admin-Token": "test-admin-token"},
-            {"X-PW-Setup-Token": "test-admin-token"},
             {"Authorization": "Bearer test-admin-token"},
         ],
     )

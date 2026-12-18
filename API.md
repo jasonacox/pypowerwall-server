@@ -306,11 +306,11 @@ instance has its own buffer (use a single worker for complete logs).
 
 The viewer requires the admin token: `PW_CONTROL_SECRET` when set, otherwise a
 per-process **Logs page access token** printed once in the startup log (search
-for `Logs page access token`). Send it as `X-PW-Admin-Token`,
-`X-PW-Setup-Token` or `Authorization: Bearer <token>`. Logs can contain email
-addresses, site IDs, internal IPs and tracebacks, so the page is never
-unauthenticated. With multiple workers or server instances, set
-`PW_CONTROL_SECRET` so every worker accepts the same admin token.
+for `Logs page access token`). Send it as `X-PW-Admin-Token` or
+`Authorization: Bearer <token>`. Logs can contain email addresses, site IDs,
+internal IPs and tracebacks, so the page is never unauthenticated. With
+multiple workers or server instances, set `PW_CONTROL_SECRET` so every worker
+accepts the same admin token.
 
 ### Rate limiting
 
@@ -595,8 +595,8 @@ query values return `422`.
 
 Read the per-process in-memory log buffer described under **Logging** above.
 Records may contain sensitive data; every request needs the admin token in
-`X-PW-Admin-Token`, `X-PW-Setup-Token` or `Authorization: Bearer <token>`.
-Missing or invalid tokens return `401`. The buffer resets on restart and is per-worker; `pid` is
+`X-PW-Admin-Token` or `Authorization: Bearer <token>`. Missing or invalid
+tokens return `401`. The buffer resets on restart and is per-worker; `pid` is
 the OS process ID (which can repeat across container restarts), while
 `process_id` is a random per-process identifier that changes on every restart.
 Send the last `process_id` back with incremental polls; a mismatch makes the

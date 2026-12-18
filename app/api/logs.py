@@ -7,9 +7,9 @@ Routes prefixed with ``/api/logs``.
 
 Authentication is the admin token: ``PW_CONTROL_SECRET`` when configured,
 otherwise the per-process ``Logs page access token`` printed once in the
-server startup log.  Clients send it as ``X-PW-Admin-Token``,
-``X-PW-Setup-Token`` or ``Authorization: Bearer <token>``.  Logs can contain
-sensitive data, so this surface is never unauthenticated.
+server startup log.  Clients send it as ``X-PW-Admin-Token`` or
+``Authorization: Bearer <token>``.  Logs can contain sensitive data, so this
+surface is never unauthenticated.
 
 This endpoint is read-only.  It only exposes the bounded in-memory buffer of
 the worker that served the request; it does not read files or the Docker
@@ -29,10 +29,9 @@ router = APIRouter()
 async def require_logs_auth(
     authorization: Optional[str] = Header(None),
     x_pw_admin_token: Optional[str] = Header(None),
-    x_pw_setup_token: Optional[str] = Header(None),
 ) -> bool:
     """Require the admin token for every log viewer request."""
-    token = x_pw_admin_token or x_pw_setup_token or bearer_token(authorization)
+    token = x_pw_admin_token or bearer_token(authorization)
     if not verify_logs_token(token):
         raise HTTPException(status_code=401, detail="Valid admin token required")
     return True
