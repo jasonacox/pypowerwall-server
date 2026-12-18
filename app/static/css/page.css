@@ -171,6 +171,10 @@ footer {
     line-height: normal;
 }
 
+footer p {
+    margin: 0;
+}
+
 footer a {
     color: var(--accent-blue);
     text-decoration: none;

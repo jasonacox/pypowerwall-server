@@ -470,6 +470,7 @@ class TestLogsPage:
         logs_js = client.get("/static/js/logs.js").text
         for rule in (
             "footer {",
+            "footer p {",
             ".confirm-dialog {",
             ".control-btn {",
             ".container {",
