@@ -1,72 +1,20 @@
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-}
-
 :root {
-    --bg-secondary: #161b22;
-    --bg-card: rgba(22, 27, 34, 0.8);
-    --border-color: rgba(48, 54, 61, 0.8);
-    --text-primary: #e6edf3;
-    --text-secondary: #8b949e;
-    --text-muted: #6e7681;
-    --accent-blue: #58a6ff;
-    --accent-green: #3fb950;
-    --accent-red: #f85149;
-    --accent-yellow: #d29922;
-    --glow-blue: rgba(88, 166, 255, 0.15);
-    /* Reserved by page.css's stable scrollbar gutter; synced from JS so the
-       content and footer match Console/History with classic or overlay scrollbars. */
-    --pw-scrollbar-gutter: 8px;
     color-scheme: dark;
 }
 
 .container {
     flex: 1 0 auto;
-    /* Same effective width and centering as Console/History, including the
-       stable scrollbar gutter Console reserves on classic-scrollbar browsers. */
-    width: min(
-        calc(100% - (var(--pw-scrollbar-gutter) - (100vw - 100%))),
-        1600px
-    );
-    margin-left: max(
-        0px,
-        calc(
-            (100% - (var(--pw-scrollbar-gutter) - (100vw - 100%)) - 1600px) / 2
-        )
-    );
-    margin-right: 0;
-    padding: 20px;
 }
 
-/* The shared page chrome reserves an 8px scrollbar gutter even on short
-   pages. When no scrollbar is shown, that gutter exposes the root background
-   color instead of the pinned gradient, leaving a brighter strip on the
-   right. Let the page reserve a scrollbar only when it actually overflows,
-   and keep the same right inset for the content and footer text so centered
-   content stays aligned across pages while the footer rule and gradient
-   extend to the viewport edge. */
-html {
-    scrollbar-gutter: auto;
-}
-
-
+/* Base tokens, reset, scrollbar and shared page chrome come from page.css.
+   Keep the pinned Setup gradient canvas on short steps so the background
+   shade stays consistent instead of stretching over the viewport height. */
 body {
     display: flex;
     flex-direction: column;
-    margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
-    /* Same gradient as the Console. The Console's gradient spans its long
-       dashboard page; pinning the canvas to the Console's default page height
-       keeps the top of every setup step the same shade instead of stretching
-       the gradient over a short step. */
-    background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #1a2332 100%);
     background-color: #1a2332;
     background-repeat: no-repeat;
     background-size: 100% 3140px;
-    min-height: 100vh;
-    color: var(--text-primary);
 }
 
 a {
@@ -1544,29 +1492,6 @@ input[type="checkbox"]:checked::after {
 
 .dialog-hint code {
     color: var(--text-primary);
-}
-
-.setup-footer {
-    margin-top: 40px;
-    padding: 24px 0;
-    padding-right: calc(var(--pw-scrollbar-gutter) - (100vw - 100%));
-    border-top: 1px solid var(--border-color);
-    color: var(--text-muted);
-    font-size: 0.85em;
-    text-align: center;
-}
-
-.setup-footer p {
-    margin: 0;
-}
-
-.setup-footer a {
-    color: var(--accent-blue);
-    text-decoration: none;
-}
-
-.setup-footer a:hover {
-    text-decoration: underline;
 }
 
 .fleet-fields {

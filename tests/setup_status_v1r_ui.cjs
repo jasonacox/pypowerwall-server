@@ -47,12 +47,16 @@ function harness() {
                 text: async () => JSON.stringify({ ok: true }),
             };
         },
+        AbortController: global.AbortController,
         setTimeout: (fn, delay) => {
-            timers.push({ fn, delay });
-            return timers.length;
+            const id = timers.length + 1;
+            timers.push({ id, fn, delay });
+            return id;
         },
         clearTimeout(id) {
             cleared.push(id);
+            const index = timers.findIndex((timer) => timer.id === id);
+            if (index >= 0) timers.splice(index, 1);
         },
         console,
     };
@@ -196,15 +200,16 @@ test('setup status auto-refresh only schedules for unreachable gateways', () => 
     const first = api.state.statusRefreshTimer;
 
     api.scheduleStatusRefresh();
-    assert.equal(timers.length, 2);
+    assert.equal(timers.length, 1);
     assert.deepEqual(cleared, [first]);
 
     api.clearStatusRefresh();
     assert.equal(api.state.statusRefreshTimer, null);
+    assert.equal(timers.length, 0);
 
     api.state.token = '';
     api.scheduleStatusRefresh();
-    assert.equal(timers.length, 2);
+    assert.equal(timers.length, 0);
 });
 
 test('v1r status request keeps the existing payload and headers', async () => {

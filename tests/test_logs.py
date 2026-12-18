@@ -292,6 +292,12 @@ class TestLogsApi:
             == 401
         )
 
+    def test_setup_token_header_is_rejected(
+        self, client: TestClient, admin_token: str
+    ) -> None:
+        response = client.get("/api/logs", headers={"X-PW-Setup-Token": admin_token})
+        assert response.status_code == 401
+
     @pytest.mark.parametrize(
         "header",
         [
@@ -476,11 +482,11 @@ class TestLogsPage:
             "--bg-secondary:",
         ):
             assert rule in page_css, rule
-        assert "footer {" not in client.get("/console").text
         for page in ("/console", "/history"):
             page_html = client.get(page).text
             assert "/static/css/page.css" in page_html, page
             for rule in (
+                "footer {",
                 ".confirm-dialog {",
                 ".control-btn {",
                 "--bg-secondary:",
@@ -497,9 +503,7 @@ class TestLogsPage:
             assert not re.search(rule, logs_css, re.M), rule
         assert "syncScrollbarGutter" not in logs_js
 
-    def test_console_history_and_setup_link_logs(
-        self, client: TestClient
-    ) -> None:
+    def test_console_history_and_setup_link_logs(self, client: TestClient) -> None:
         for page in ("/console", "/history", "/setup"):
             html = client.get(page).text
             assert '<a href="/logs">Logs</a>' in html

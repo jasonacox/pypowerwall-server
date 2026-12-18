@@ -2,28 +2,11 @@
     "use strict";
 
     const $ = (id) => document.getElementById(id);
-
-    function syncScrollbarGutter() {
-        const root = document.documentElement;
-        if (!root || !root.style || !Number.isFinite(window.innerWidth)) return;
-        const previous = root.style.scrollbarGutter;
-        root.style.scrollbarGutter = "stable";
-        const gutter = Math.max(
-            0,
-            Math.round(window.innerWidth - root.getBoundingClientRect().width)
-        );
-        if (previous) {
-            root.style.scrollbarGutter = previous;
-        } else {
-            root.style.removeProperty("scrollbar-gutter");
-        }
-        root.style.setProperty("--pw-scrollbar-gutter", `${gutter}px`);
-    }
-
-    syncScrollbarGutter();
-
-    const SETUP_TOKEN_KEY = "pw_setup_token";
-    const SETUP_REMEMBER_KEY = "pw_setup_remember";
+    const PROXY_BASE = typeof window._BASE === "string" ? window._BASE : "";
+    const STORAGE_SUFFIX = PROXY_BASE ? `:${PROXY_BASE}` : "";
+    const SETUP_TOKEN_KEY = `pw_setup_token${STORAGE_SUFFIX}`;
+    const SETUP_REMEMBER_KEY = `pw_setup_remember${STORAGE_SUFFIX}`;
+    const REQUEST_TIMEOUT_MS = 15000;
     const state = {
         token: "",
         status: null,
@@ -192,23 +175,42 @@
             },
             opts.headers || {}
         );
-        const response = await fetch("/api/setup" + path, opts);
-        const text = await response.text();
-        let body = null;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        opts.signal = controller.signal;
         try {
-            body = text ? JSON.parse(text) : null;
-        } catch {
-            body = text;
+            let response;
+            let text;
+            try {
+                response = await fetch("/api/setup" + path, opts);
+                text = await response.text();
+            } catch (err) {
+                const error = new Error(
+                    controller.signal.aborted
+                        ? "Request timed out."
+                        : "Server unreachable."
+                );
+                error.status = 0;
+                throw error;
+            }
+            let body = null;
+            try {
+                body = text ? JSON.parse(text) : null;
+            } catch {
+                body = text;
+            }
+            if (!response.ok) {
+                const detail = body && body.detail ? body.detail : text;
+                const error = new Error(
+                    apiErrorText(detail) || ("HTTP " + response.status)
+                );
+                error.status = response.status;
+                throw error;
+            }
+            return body;
+        } finally {
+            clearTimeout(timer);
         }
-        if (!response.ok) {
-            const detail = body && body.detail ? body.detail : text;
-            const error = new Error(
-                apiErrorText(detail) || ("HTTP " + response.status)
-            );
-            error.status = response.status;
-            throw error;
-        }
-        return body;
     }
 
     const MODE_DESCRIPTIONS = {
@@ -679,6 +681,25 @@
                     localStorage.setItem(SETUP_REMEMBER_KEY, rememberBox.checked ? "1" : "0");
                 } catch {}
                 storeSetupToken(input ? input.value : "");
+            });
+        }
+        if (typeof window.addEventListener === "function") {
+            window.addEventListener("storage", (event) => {
+                if (!event || event.key !== SETUP_TOKEN_KEY || event.newValue !== null) {
+                    return;
+                }
+                if (input) input.value = "";
+                if (rememberBox) rememberBox.checked = false;
+                if (state.token) {
+                    state.token = "";
+                    clearStatusRefresh();
+                    const statusCard = $("status-card");
+                    if (statusCard) statusCard.hidden = true;
+                    message(
+                        "The setup token was cleared in another tab. Enter it again to reconnect.",
+                        "warning"
+                    );
+                }
             });
         }
     }

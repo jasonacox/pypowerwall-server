@@ -346,6 +346,21 @@ def test_setup_status_v1r_ui_behavior():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="Node.js is needed for UI behavior tests"
+)
+def test_setup_review_ui_behavior():
+    suite = Path(__file__).with_name("setup_review_ui.cjs")
+    result = subprocess.run(
+        [shutil.which("node"), "--test", str(suite)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_setup_v1r_fleetapi_registration_button_exists():
     root = Path(__file__).resolve().parent.parent
     html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
@@ -920,3 +935,18 @@ def test_setup_status_auto_refreshes_after_startup() -> None:
     assert "scheduleStatusRefresh();" in js
     assert "await refreshStatus({ silent: true });" in js
     assert 'addEventListener("click", () => refreshStatus())' in js
+
+
+def test_setup_uses_shared_page_chrome_without_scrollbar_gutter_script():
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "css" / "setup.css").read_text(encoding="utf-8")
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    history = (root / "app" / "static" / "history.html").read_text(encoding="utf-8")
+    assert "/static/css/page.css" in html
+    assert "syncScrollbarGutter" not in js
+    assert "syncScrollbarGutter" not in history
+    assert "--pw-scrollbar-gutter" not in css
+    assert "scrollbar-gutter" not in css
+    assert "--pw-scrollbar-gutter" not in history
+    assert "PROXY_BASE" in js and "STORAGE_SUFFIX" in js
