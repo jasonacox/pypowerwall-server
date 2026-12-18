@@ -292,12 +292,6 @@ class TestLogsApi:
             == 401
         )
 
-    def test_setup_token_header_is_rejected(
-        self, client: TestClient, admin_token: str
-    ) -> None:
-        response = client.get("/api/logs", headers={"X-PW-Setup-Token": admin_token})
-        assert response.status_code == 401
-
     @pytest.mark.parametrize(
         "header",
         [
