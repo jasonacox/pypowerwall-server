@@ -294,11 +294,11 @@ instance has its own buffer (use a single worker for complete logs).
 
 The viewer requires the admin token: `PW_CONTROL_SECRET` when set, otherwise a
 per-process **Logs page access token** printed once in the startup log (search
-for `Logs page access token`). Send it as `X-PW-Admin-Token`,
-`X-PW-Setup-Token` or `Authorization: Bearer <token>`. Logs can contain email
-addresses, site IDs, internal IPs and tracebacks, so the page is never
-unauthenticated. With multiple workers or server instances, set
-`PW_CONTROL_SECRET` so every worker accepts the same admin token.
+for `Logs page access token`). Send it as `X-PW-Admin-Token` or
+`Authorization: Bearer <token>`. Logs can contain email addresses, site IDs,
+internal IPs and tracebacks, so the page is never unauthenticated. With
+multiple workers or server instances, set `PW_CONTROL_SECRET` so every worker
+accepts the same admin token.
 
 ### Rate limiting
 
@@ -526,13 +526,17 @@ query values return `422`.
 
 Read the per-process in-memory log buffer described under **Logging** above.
 Records may contain sensitive data; every request needs the admin token in
-`X-PW-Admin-Token`, `X-PW-Setup-Token` or `Authorization: Bearer <token>`.
-Missing or invalid tokens return `401`. The buffer resets on restart and is
-per-worker, so `pid` identifies the worker that answered.
+`X-PW-Admin-Token` or `Authorization: Bearer <token>`. Missing or invalid
+tokens return `401`. The buffer resets on restart and is per-worker; `pid` is
+the OS process ID (which can repeat across container restarts), while
+`process_id` is a random per-process identifier that changes on every restart.
+Send the last `process_id` back with incremental polls; a mismatch makes the
+server return a full snapshot with `reset=true` instead of accepting an old
+cursor against the new buffer.
 
 | Method | Path | Auth | Response |
 |--------|------|------|----------|
-| GET | `/api/logs` | admin | Recent records oldest first: `entries` (`seq`, `time`, `level`, `logger`, `message`, `exc`), `next_seq`, `oldest_seq`, `latest_seq`, `reset`, `dropped`, `buffered`, `buffer_size`, `pid`. Query: `since` (last sequence seen; omit for the latest records), `limit` (1-1000, default 200), `level` (minimum level `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; invalid returns `400`). `reset` is true when `since` was omitted, older than the buffer or ahead of it (for example after a restart or worker switch); `dropped` counts older records lost before this response. |
+| GET | `/api/logs` | admin | Recent records oldest first: `entries` (`seq`, `time`, `level`, `logger`, `message`, `exc`), `next_seq`, `oldest_seq`, `latest_seq`, `reset`, `dropped`, `buffered`, `buffer_size`, `pid`, `process_id`. Query: `since` (last sequence seen; omit for the latest records), `limit` (1-1000, default 200), `level` (minimum level `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; invalid returns `400`), `process_id` (last response's `process_id`; a mismatch returns a full snapshot with `reset=true`). `reset` is true when `since` was omitted, older than the buffer, ahead of it, or `process_id` does not match (for example after a restart or worker switch); `dropped` counts older records lost before this response. Compare `process_id` between responses to detect a new server process even when a container restart keeps the same `pid` and the old cursor still fits the new buffer. |
 
 ### WebSockets
 

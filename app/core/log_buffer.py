@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import secrets
 import threading
 from collections import deque
 from datetime import datetime, timezone
@@ -40,12 +41,8 @@ LEVEL_RANK = {
 }
 # Bootstrap-token lines are intentionally printed to the container log so an
 # operator can sign in once.  Never mirror them into the in-app buffer: a
-# log viewer token should not be readable from inside the log viewer itself,
-# and after the setup wizard merges its bootstrap line must not leak either.
-_TOKEN_LINE_PREFIXES = (
-    "Logs page access token:",
-    "Setup wizard access token:",
-)
+# log viewer token should not be readable from inside the log viewer itself.
+_TOKEN_LINE_PREFIXES = ("Logs page access token:",)
 
 
 def _safe_text(text: str) -> str:
@@ -85,6 +82,10 @@ class LogBufferHandler(logging.Handler):
     def __init__(self, maxlen: int = BUFFER_MAX_ENTRIES) -> None:
         super().__init__()
         self.maxlen = maxlen
+        # Random per-handler identity. A container restart often keeps the
+        # same OS PID, so clients must use this id to notice a new process and
+        # reload the whole buffer instead of continuing with an old cursor.
+        self.process_id = secrets.token_hex(8)
         self._entries: Deque[Dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._next_seq = 1
@@ -134,6 +135,7 @@ class LogBufferHandler(logging.Handler):
         since: Optional[int] = None,
         limit: int = 200,
         level: Optional[str] = None,
+        client_process_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return a snapshot plus a cursor for the next poll.
 
@@ -141,10 +143,15 @@ class LogBufferHandler(logging.Handler):
             since: Last sequence number the client saw, or None for the latest.
             limit: Maximum number of records to return.
             level: Minimum level name (DEBUG..CRITICAL), or None for all.
+            client_process_id: Process ID from the client's previous response.
+                A mismatch means the buffer restarted and forces a full
+                snapshot with reset=True, even when the old cursor still fits
+                the new sequence range.
 
         Returns:
             Dict with entries, next/oldest/latest sequence numbers, reset and
-            dropped counters, buffer metadata and worker PID.
+            dropped counters, buffer metadata, worker PID and the random
+            per-handler process_id.
         """
         with self._lock:
             entries = list(self._entries)
@@ -159,7 +166,10 @@ class LogBufferHandler(logging.Handler):
 
         reset = False
         dropped = 0
-        if since is None:
+        process_mismatch = (
+            bool(client_process_id) and client_process_id != self.process_id
+        )
+        if since is None or process_mismatch:
             reset = True
             matched = [entry for entry in entries if matches(entry)]
             selected = matched[-limit:]
@@ -193,6 +203,7 @@ class LogBufferHandler(logging.Handler):
             "buffered": len(entries),
             "buffer_size": self.maxlen,
             "pid": os.getpid(),
+            "process_id": self.process_id,
         }
 
 

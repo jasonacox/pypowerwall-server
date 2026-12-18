@@ -3,6 +3,8 @@
 import json
 import logging
 import re
+import shutil
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -79,11 +81,14 @@ class TestLogBuffer:
         assert first["latest_seq"] == 5
         assert first["buffered"] == 3
         assert first["buffer_size"] == 3
+        assert first["pid"] > 0
+        assert re.fullmatch(r"[0-9a-f]{16}", first["process_id"])
 
         inc = handler.get_entries(since=3)
         assert [e["seq"] for e in inc["entries"]] == [4, 5]
         assert inc["reset"] is False
         assert inc["dropped"] == 0
+        assert inc["process_id"] == first["process_id"]
 
         # Cursor before the oldest retained record: old records were dropped.
         old = handler.get_entries(since=0)
@@ -101,6 +106,46 @@ class TestLogBuffer:
         assert empty["entries"] == []
         assert empty["reset"] is False
         assert empty["next_seq"] == 5
+
+    def test_process_id_changes_on_restart_even_when_old_cursor_fits(self) -> None:
+        old = LogBufferHandler(maxlen=100)
+        for i in range(20):
+            old.emit(make_record(message=f"old-{i}"))
+        before = old.get_entries()
+        assert before["next_seq"] == 20
+
+        # A new handler models a restart: sequence starts at 1 again. With 60
+        # startup lines, the old cursor 20 still fits the new range, so the
+        # sequence-only response is not a reset and starts at line 21. The
+        # random process_id is what lets the page notice and reload all lines.
+        new = LogBufferHandler(maxlen=100)
+        assert new.process_id != old.process_id
+        for i in range(60):
+            new.emit(make_record(message=f"startup-{i}"))
+        after = new.get_entries(since=before["next_seq"])
+        assert after["reset"] is False
+        assert after["dropped"] == 0
+        assert [e["seq"] for e in after["entries"]] == list(range(21, 61))
+        assert after["process_id"] != before["process_id"]
+
+        # Sending the previous process_id makes the server reject the stale
+        # cursor and return the complete new buffer in one response.
+        full = new.get_entries(
+            since=before["next_seq"],
+            client_process_id=before["process_id"],
+        )
+        assert full["reset"] is True
+        assert full["dropped"] == 0
+        assert [e["seq"] for e in full["entries"]] == list(range(1, 61))
+        assert full["next_seq"] == 60
+        assert full["process_id"] == new.process_id
+
+        matching = new.get_entries(
+            since=before["next_seq"],
+            client_process_id=new.process_id,
+        )
+        assert matching["reset"] is False
+        assert [e["seq"] for e in matching["entries"]] == list(range(21, 61))
 
     def test_level_filter_and_limit(self) -> None:
         handler = LogBufferHandler(maxlen=10)
@@ -244,7 +289,6 @@ class TestLogsApi:
         "header",
         [
             {"X-PW-Admin-Token": "test-admin-token"},
-            {"X-PW-Setup-Token": "test-admin-token"},
             {"Authorization": "Bearer test-admin-token"},
         ],
     )
@@ -261,6 +305,7 @@ class TestLogsApi:
         body = response.json()
         assert any(e["message"] == "header-check" for e in body["entries"])
         assert body["pid"] > 0
+        assert re.fullmatch(r"[0-9a-f]{16}", body["process_id"])
         assert body["next_seq"] == body["latest_seq"]
 
     def test_control_secret_skips_bootstrap_token(self, admin_token: str) -> None:
@@ -270,6 +315,24 @@ class TestLogsApi:
         assert auth.logs_auth_token() is None
         assert auth.verify_logs_token(admin_token) is True
         assert auth.verify_logs_token("wrong") is False
+
+    def test_initialize_and_getter_share_one_token(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        monkeypatch.setattr(settings, "control_secret", None)
+        with caplog.at_level(logging.WARNING, logger="app.api.auth"):
+            auth.initialize_logs_auth()
+            token = auth.logs_auth_token()
+            assert token
+            assert auth.logs_auth_token() == token
+        messages = [
+            r.message
+            for r in caplog.records
+            if r.name == "app.api.auth" and "Logs page access token:" in r.message
+        ]
+        assert len(messages) == 1
 
     def test_bootstrap_token_when_no_control_secret(
         self,
@@ -316,6 +379,30 @@ class TestLogsApi:
         invalid = client.get("/api/logs?level=LOUD", headers=headers)
         assert invalid.status_code == 400
 
+    def test_process_id_mismatch_returns_full_snapshot(
+        self, client: TestClient, admin_token: str
+    ) -> None:
+        handler = get_log_handler()
+        for i in range(5):
+            handler.emit(make_record(message=f"entry-{i}"))
+        headers = {"X-PW-Admin-Token": admin_token}
+
+        stale = client.get(
+            "/api/logs?since=3&process_id=0000000000000000",
+            headers=headers,
+        ).json()
+        assert stale["reset"] is True
+        assert [e["seq"] for e in stale["entries"]] == [1, 2, 3, 4, 5]
+        assert stale["next_seq"] == 5
+        assert stale["process_id"] == handler.process_id
+
+        current = client.get(
+            f"/api/logs?since=3&process_id={handler.process_id}",
+            headers=headers,
+        ).json()
+        assert current["reset"] is False
+        assert [e["seq"] for e in current["entries"]] == [4, 5]
+
     def test_reset_after_buffer_restart(
         self, client: TestClient, admin_token: str
     ) -> None:
@@ -347,21 +434,16 @@ class TestLogsPage:
         assert "PyPowerwall: v" in html
         assert "Logs page access token" in html
 
-    def test_gate_matches_setup_token_wording(self, client: TestClient) -> None:
+    def test_gate_wording_and_shared_controls(self, client: TestClient) -> None:
         logs = client.get("/logs").text
-        shared = (
+        for marker in (
             "Remember my token on this device",
             'class="control-remember"',
             "<code>PW_CONTROL_SECRET</code>",
             'class="field-row"',
             '<button type="submit" class="btn btn-primary">Connect</button>',
             "Docker: <code>docker logs pypowerwall-server</code>",
-        )
-        setup = client.get("/setup")
-        if setup.status_code == 200:
-            for marker in shared:
-                assert marker in setup.text, marker
-        for marker in shared:
+        ):
             assert marker in logs, marker
         assert "Logs API access" in logs
         assert "Control or logs token" in logs
@@ -372,6 +454,41 @@ class TestLogsPage:
         assert "Paste your admin token" not in logs
         assert "Authorization Token" not in logs
         assert "Remember this token" not in logs
+
+    def test_logs_page_uses_shared_page_css(self, client: TestClient) -> None:
+        html = client.get("/logs").text
+        assert "/static/css/page.css" in html
+        page_css = client.get("/static/css/page.css").text
+        logs_css = client.get("/static/css/logs.css").text
+        logs_js = client.get("/static/js/logs.js").text
+        for rule in (
+            "footer {",
+            ".confirm-dialog {",
+            ".control-btn {",
+            ".container {",
+            "--bg-secondary:",
+        ):
+            assert rule in page_css, rule
+        for page in ("/console", "/history"):
+            page_html = client.get(page).text
+            assert "/static/css/page.css" in page_html, page
+            for rule in (
+                "footer {",
+                ".confirm-dialog {",
+                ".control-btn {",
+                "--bg-secondary:",
+            ):
+                assert rule not in page_html, (page, rule)
+        for rule in (
+            r"^footer \{",
+            r"^\.confirm-dialog \{",
+            r"^\.control-btn \{",
+            r"^\.btn \{",
+            r"--pw-scrollbar-gutter",
+            r"scrollbar-gutter:",
+        ):
+            assert not re.search(rule, logs_css, re.M), rule
+        assert "syncScrollbarGutter" not in logs_js
 
     def test_console_and_history_link_logs(self, client: TestClient) -> None:
         for page in ("/console", "/history"):
@@ -447,6 +564,17 @@ class TestLogsPage:
         assert "innerHTML" not in js
         assert "textContent" in js
 
+    def test_review_edge_case_contracts(self, client: TestClient) -> None:
+        js = client.get("/static/js/logs.js").text
+        css = client.get("/static/css/logs.css").text
+        assert "process_id=${encodeURIComponent(processId)}" in js
+        assert "const PROXY_BASE =" in js
+        assert "LOGOUT_KEY" in js
+        assert "if (state.paused) return;" in js
+        assert "removeRowsBySeq(evicted)" in js
+        assert "white-space: pre-line;" in css
+        assert re.search(r"\.logs-table \.col-time\s*\{\s*width: 128px;", css)
+
     def test_remember_logout_and_single_flight_contract(
         self, client: TestClient
     ) -> None:
@@ -462,3 +590,18 @@ class TestLogsPage:
         paths = client.get("/openapi.json").json()["paths"]
         assert "/api/logs" in paths
         assert "/logs" in paths
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="Node.js is needed for UI behavior tests"
+)
+def test_logs_ui_behavior() -> None:
+    suite = Path(__file__).with_name("logs_ui.cjs")
+    result = subprocess.run(
+        [shutil.which("node") or "node", "--test", str(suite)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

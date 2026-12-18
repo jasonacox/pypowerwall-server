@@ -13,7 +13,10 @@
 (function () {
     'use strict';
 
-    const TOKEN_KEY = 'pw_logs_token';
+    const PROXY_BASE = typeof window._BASE === 'string' ? window._BASE : '';
+    const STORAGE_SUFFIX = PROXY_BASE ? `:${PROXY_BASE}` : '';
+    const TOKEN_KEY = `pw_logs_token${STORAGE_SUFFIX}`;
+    const LOGOUT_KEY = `pw_logs_logout${STORAGE_SUFFIX}`;
     const POLL_MS = 2000;
     const RETRY_MS = 3000;
     const INITIAL_LIMIT = 1000;
@@ -30,30 +33,12 @@
 
     const $ = id => document.getElementById(id);
 
-    function syncScrollbarGutter() {
-        const root = document.documentElement;
-        if (!root || !root.style || !Number.isFinite(window.innerWidth)) return;
-        const previous = root.style.scrollbarGutter;
-        root.style.scrollbarGutter = 'stable';
-        const gutter = Math.max(
-            0,
-            Math.round(window.innerWidth - root.getBoundingClientRect().width)
-        );
-        if (previous) {
-            root.style.scrollbarGutter = previous;
-        } else {
-            root.style.removeProperty('scrollbar-gutter');
-        }
-        root.style.setProperty('--pw-scrollbar-gutter', `${gutter}px`);
-    }
-
-    syncScrollbarGutter();
-
     const state = {
         token: '',
         entries: [],
         since: null,
         pid: null,
+        processId: null,
         paused: false,
         follow: true,
         loading: false,
@@ -119,36 +104,51 @@
     }
 
     // ---------------------------------------------------------------- API
-    async function requestLogs(token, since, limit) {
-        let url = `/api/logs?limit=${limit}`;
+    async function requestLogs(token, since, limit, processId) {
+        // Prepend the configured proxy base explicitly: the injected shared
+        // fetch wrapper only checks whether the URL starts with the base, so
+        // bases like "/api" or "/ap" would otherwise treat "/api/logs" as
+        // already prefixed.
+        let url = `${PROXY_BASE}/api/logs?limit=${limit}`;
         if (since !== null && since !== undefined) url += `&since=${since}`;
+        if (processId) url += `&process_id=${encodeURIComponent(processId)}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-        let resp;
         try {
-            resp = await fetch(url, {
-                headers: {
-                    'Accept': 'application/json',
-                    'X-PW-Admin-Token': token,
-                },
-                cache: 'no-store',
-                signal: controller.signal,
-            });
-        } catch (e) {
-            throw new Error('server unreachable');
+            let resp;
+            try {
+                resp = await fetch(url, {
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-PW-Admin-Token': token,
+                    },
+                    cache: 'no-store',
+                    signal: controller.signal,
+                });
+            } catch (e) {
+                throw new Error(
+                    controller.signal.aborted ? 'server timeout' : 'server unreachable'
+                );
+            }
+            if (resp.status === 401) return { unauthorized: true };
+            if (!resp.ok) {
+                let detail = '';
+                try {
+                    const error = await resp.json();
+                    if (error && error.detail) detail = String(error.detail);
+                } catch (e) { /* ignore */ }
+                throw new Error(detail || `HTTP ${resp.status}`);
+            }
+            try {
+                return await resp.json();
+            } catch (e) {
+                throw new Error(
+                    controller.signal.aborted ? 'server timeout' : 'server unreachable'
+                );
+            }
         } finally {
             clearTimeout(timer);
         }
-        if (resp.status === 401) return { unauthorized: true };
-        if (!resp.ok) {
-            let detail = '';
-            try {
-                const error = await resp.json();
-                if (error && error.detail) detail = String(error.detail);
-            } catch (e) { /* ignore */ }
-            throw new Error(detail || `HTTP ${resp.status}`);
-        }
-        return resp.json();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -166,7 +166,9 @@
             && d.getDate() === now.getDate()) {
             return time;
         }
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+        // Keep the date and time on separate wrapped lines in the narrow
+        // Time column instead of overflowing into the Level column.
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}\n${time}`;
     }
 
     function levelRank(level) {
@@ -327,9 +329,24 @@
         if (state.follow) scrollToBottom();
     }
 
+    function removeRowsBySeq(entries) {
+        if (!entries.length) return;
+        const rows = $('logs-rows');
+        const seqs = new Set(entries.map(entry => String(entry.seq)));
+        for (const row of Array.from(rows.children)) {
+            const seq = row.dataset && row.dataset.seq;
+            if (seq && seqs.has(seq)) {
+                row.remove();
+                if (state.visibleCount > 0) state.visibleCount -= 1;
+            }
+        }
+    }
+
     function ingest(data) {
-        const changedWorker = state.pid !== null && data.pid !== state.pid;
-        const replace = state.since === null || data.reset || changedWorker;
+        const changedProcess = state.processId !== null
+            && data.process_id !== state.processId;
+        const replace = state.since === null || data.reset || changedProcess;
+        state.processId = data.process_id;
         state.pid = data.pid;
         state.serverBuffered = data.buffered || 0;
         state.bufferSize = data.buffer_size || 0;
@@ -337,8 +354,8 @@
         if (data.dropped && data.dropped > 0) {
             const noun = data.dropped === 1 ? 'entry was' : 'entries were';
             state.notice = `${data.dropped} older log ${noun} dropped from the buffer.`;
-        } else if (changedWorker) {
-            state.notice = 'Worker PID changed; this view now follows that worker.';
+        } else if (changedProcess) {
+            state.notice = 'Server process changed; this view now follows the current process.';
         } else if (data.reset && state.since !== null) {
             state.notice = 'Log buffer reset; this view was refreshed.';
         } else {
@@ -361,13 +378,18 @@
             state.entries.push(...fresh);
         }
         state.since = data.next_seq;
-        if (state.entries.length > MAX_ENTRIES) {
-            state.entries = state.entries.slice(-MAX_ENTRIES);
-            renderAll();
-        } else if (fresh.length) {
+        const overflow = state.entries.length - MAX_ENTRIES;
+        if (overflow > 0) {
+            const evicted = state.entries.splice(0, overflow);
+            removeRowsBySeq(evicted);
+        }
+        if (fresh.length) {
             appendEntries(fresh);
         } else {
             setMeta();
+        }
+        if (state.visibleCount === 0 && !$('logs-empty')) {
+            renderAll();
         }
     }
 
@@ -395,13 +417,33 @@
         const tokenAtStart = state.token;
         state.loading = true;
         try {
-            const data = await requestLogs(tokenAtStart, state.since, POLL_LIMIT);
+            const data = await requestLogs(
+                tokenAtStart, state.since, POLL_LIMIT, state.processId
+            );
             if (!state.token || state.token !== tokenAtStart || !state.viewActive) return;
+            // Paused while the request was in flight: ignore the batch and
+            // leave the cursor untouched so Resume retrieves it.
+            if (state.paused) return;
             if (data.unauthorized) {
                 lock('Your logs token was rejected (the server may have restarted). Enter the current logs token.');
                 return;
             }
-            ingest(data);
+            let latest = data;
+            const processChanged = state.processId !== null
+                && data.process_id !== state.processId;
+            // The API resets on a process_id mismatch. Keep a client fallback
+            // for older responses: a new process starts at sequence 1, so if
+            // the old cursor still fits, reload the full snapshot.
+            if (processChanged && state.since !== null && !data.reset) {
+                latest = await requestLogs(tokenAtStart, null, INITIAL_LIMIT, null);
+                if (!state.token || state.token !== tokenAtStart || !state.viewActive) return;
+                if (state.paused) return;
+                if (latest.unauthorized) {
+                    lock('Your logs token was rejected (the server may have restarted). Enter the current logs token.');
+                    return;
+                }
+            }
+            ingest(latest);
             if (state.paused) {
                 setConnection('paused', 'Paused');
                 return;
@@ -453,11 +495,24 @@
         }
     }
 
+    function logout() {
+        // A localStorage write emits a storage event in the other tabs even
+        // when this tab keeps its token only in sessionStorage.
+        try {
+            localStorage.setItem(
+                LOGOUT_KEY,
+                `${Date.now()}:${Math.random().toString(36).slice(2)}`
+            );
+        } catch (e) { /* storage unavailable */ }
+        lock('');
+    }
+
     function lock(message) {
         clearPollTimer();
         state.token = '';
         state.viewActive = false;
         state.pid = null;
+        state.processId = null;
         state.paused = false;
         state.follow = true;
         state.entries = [];
@@ -500,7 +555,7 @@
         state.connecting = true;
         let data;
         try {
-            data = await requestLogs(token, null, INITIAL_LIMIT);
+            data = await requestLogs(token, null, INITIAL_LIMIT, null);
         } catch (err) {
             showGateError(`Could not reach the server: ${err.message}.`);
             return false;
@@ -528,6 +583,7 @@
         state.token = token;
         state.since = null;
         state.pid = null;
+        state.processId = null;
         state.entries = [];
         state.visibleCount = 0;
         state.notice = '';
@@ -597,7 +653,7 @@
         });
 
         $('logs-pause').addEventListener('click', () => setPaused(!state.paused));
-        $('logs-lock').addEventListener('click', () => lock(''));
+        $('logs-lock').addEventListener('click', logout);
         $('logs-clear').addEventListener('click', () => {
             state.entries = [];
             state.visibleCount = 0;
@@ -645,8 +701,16 @@
             }
         });
 
-        // Another tab logged out (removed the remembered device token).
+        // Another tab logged out. The dedicated marker covers the default
+        // sessionStorage token too (storage events for sessionStorage do not
+        // reach other tabs). Keep the remembered-token removal event as well.
         window.addEventListener('storage', event => {
+            if (!event) return;
+            if (event.key === LOGOUT_KEY) {
+                if (state.token) lock('');
+                else clearStoredToken();
+                return;
+            }
             if (event.key === TOKEN_KEY && event.newValue === null && state.token) {
                 lock('');
             }

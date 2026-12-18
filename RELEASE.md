@@ -2,7 +2,7 @@
 
 ## Version History
 
-### [0.18.1] - Upcoming
+### [0.19.0] - Upcoming
 
 **Added:**
 - **Server log viewer** - an admin-token-protected `/logs` page linked from the
@@ -13,6 +13,8 @@
   viewer resets on restart and each worker has its own buffer. Requires
   `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
   startup log.
+
+### [0.18.1] - Upcoming
 
 **Fixed:**
 - **Per-Powerwall energy fields no longer blank on firmware 27.2.0** - null

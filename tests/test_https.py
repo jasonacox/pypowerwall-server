@@ -119,7 +119,7 @@ def test_an_encrypted_user_key_is_rejected_without_prompting(tmp_path):
 
 def test_default_directory_is_the_data_volume(monkeypatch):
     monkeypatch.setattr(tls.os.path, "isdir", lambda path: path == "/data")
-    assert tls.default_tls_dir() == os.path.join("/data", "tls")
+    assert tls.default_tls_dir() == "/data/tls"
     monkeypatch.setattr(tls.os.path, "isdir", lambda path: False)
     assert tls.default_tls_dir() == os.path.join("data", "tls")
 

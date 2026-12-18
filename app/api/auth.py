@@ -17,30 +17,19 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 # Per-process bootstrap token for the read-only /logs page when no persistent
-# admin token (PW_CONTROL_SECRET) is configured.  Mirrors the setup wizard's
-# admin-token model; the two can share one token once the setup branch lands.
+# admin token (PW_CONTROL_SECRET) is configured.
 _LOGS_TOKEN: Optional[str] = None
 
 
-def initialize_logs_auth() -> None:
-    """Generate the per-process logs token once when no control secret exists."""
+def logs_auth_token() -> Optional[str]:
+    """Current logs bootstrap token, if PW_CONTROL_SECRET is not configured.
+
+    This is the one place that generates and logs the token; startup calls it
+    through ``initialize_logs_auth()`` and token checks call it lazily.
+    """
     global _LOGS_TOKEN
     if settings.control_secret:
         _LOGS_TOKEN = None
-        return
-    if _LOGS_TOKEN is None:
-        _LOGS_TOKEN = secrets.token_urlsafe(32)
-        logger.warning(
-            "Logs page access token: %s (set PW_CONTROL_SECRET to use a "
-            "persistent admin token instead)",
-            _LOGS_TOKEN,
-        )
-
-
-def logs_auth_token() -> Optional[str]:
-    """Current logs bootstrap token, if PW_CONTROL_SECRET is not configured."""
-    global _LOGS_TOKEN
-    if settings.control_secret:
         return None
     if _LOGS_TOKEN is None:
         _LOGS_TOKEN = secrets.token_urlsafe(32)
@@ -50,6 +39,11 @@ def logs_auth_token() -> Optional[str]:
             _LOGS_TOKEN,
         )
     return _LOGS_TOKEN
+
+
+def initialize_logs_auth() -> None:
+    """Generate the per-process logs token once at startup when needed."""
+    logs_auth_token()
 
 
 def verify_logs_token(token: Optional[str]) -> bool:
