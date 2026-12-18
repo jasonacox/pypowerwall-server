@@ -30,6 +30,12 @@ Module Organization:
         • Purpose: Push updates every second without polling
         • Design: Auto-cleanup dead connections, graceful disconnect handling
 
+    logs.py - Admin-token-protected in-memory server log viewer
+        • Prefix: /api/logs
+        • Routes: / (latest or incremental entries)
+        • Purpose: Show recent app/uvicorn/pypowerwall logs in the browser
+        • Design: Read-only, bounded per-process ring buffer, polling cursor
+
 Adding New Routers:
     
     1. Create new file in app/api/ following naming convention (lowercase, descriptive)
@@ -80,6 +86,6 @@ Route Conflict Detection:
         2. Routers with prefixes don't overlap (e.g., /api/x and /api/x/y is OK)
         3. Direct @app routes in main.py don't conflict with router paths
 """
-from . import legacy, gateways, aggregates, websockets, setup
+from . import legacy, gateways, aggregates, websockets, setup, logs
 
-__all__ = ["legacy", "gateways", "aggregates", "websockets", "setup"]
+__all__ = ["legacy", "gateways", "aggregates", "websockets", "setup", "logs"]

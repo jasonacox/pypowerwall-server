@@ -111,6 +111,7 @@ class TestSharedChartCode:
             "Console",
             "History",
             "Setup",
+            "Logs",
             "API Docs",
             "Gateways API",
             "GitHub",

@@ -34,6 +34,7 @@ The **MQTT** panel shows the live MQTT settings if the `MQTT_HOST` environment v
 - **Complete API** - Full backward compatibility with pypowerwall proxy plus new multi-gateway and aggregate endpoints
 - **Console Web UI** - Tesla Power Flow animation, management console, and auto-generated API documentation at /docs
 - **History** - Daily energy totals for any date range plus Powerwall temperature and fan history at `/history`, stored locally in SQLite
+- **Server logs** - Admin-token-protected `/logs` page showing recent app, uvicorn and pypowerwall logs from a bounded in-memory buffer, with level filter, multi-term search, pause and autoscroll
 - **Optional Control Mode** - Token-protected `/control/*` API to set backup reserve and operating mode, plus a Powerwall Control card in the web Console (enabled by `PW_CONTROL_SECRET`; read-only by default)
 - **MQTT Integration** - Publish live Powerwall metrics to any MQTT broker; built-in Home Assistant auto-discovery; optional Home Assistant controls (opt-in with `MQTT_CONTROLS`, use at your own risk); see [mqtt-tools/README.md](mqtt-tools/README.md)
 
@@ -554,6 +555,33 @@ saving it. There is no URL parameter for cards here, since `hide=` already
 lists the switched-off series. The header, Cards menu and kiosk mode are
 shared by both pages in `app/static/js/page.js` and `app/static/css/page.css`.
 
+**Logs page (`/logs`).** The **Logs** link in the Console, History and Setup
+header opens the server log viewer. It shows recent Python log records from the app,
+uvicorn and pypowerwall captured in a bounded in-memory ring buffer (latest
+1000 records), with minimum-level filter, multi-term text search (terms are
+ANDed; quote phrases), pause, autoscroll and clear-view controls. The same log
+output still goes to stderr/stdout for `docker logs`; the page adds a browser
+view without reading the Docker socket
+or writing a log file.
+
+The page and `/api/logs` require the admin token: `PW_CONTROL_SECRET` when set,
+otherwise a per-process **Logs page access token** printed once in the startup
+log. With the default container start, find it with:
+
+```bash
+docker logs pypowerwall-server | grep "Logs page access token"
+```
+
+Enter the token on the `/logs` page; it is stored for the browser session, or
+in local storage only when **Remember my token on this device** is checked.
+**Logout** forgets the stored token on this device and returns to the token gate.
+Logs can contain sensitive data such as email addresses, site IDs, internal
+IPs and tracebacks, so the viewer is never unauthenticated. The buffer is
+per-process and resets on restart: with multiple uvicorn/Gunicorn workers or
+server instances, each worker has its own buffer and bootstrap token, so set
+`PW_CONTROL_SECRET` to share one admin token and prefer a single worker for
+complete logs. Under `PROXY_BASE_URL` the page is at `<base>/logs`.
+
 ### Configuration File (gateways.yaml)
 
 Pass a YAML (or JSON) config file with `--config gateways.yaml` or
@@ -758,6 +786,8 @@ in an iframe (for example `/?style=clear`, as the Console's Power Flow card
 does); see `/example.html` for a working embed example.
 The **History** link in the console header (and on the Daily Energy card)
 opens the History page at `/history` (see **History page** under Environment Variables).
+The **Logs** link opens the admin-token-protected log viewer at `/logs` (see
+**Logs page** under Environment Variables).
 
 ### Card Visibility and Kiosk Mode
 
