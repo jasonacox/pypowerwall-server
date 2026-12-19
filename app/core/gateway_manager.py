@@ -127,6 +127,16 @@ _LOCKED_READS = frozenset({"get_backup_events"})
 # which would terminate the refresh task even though the delay is capped.
 _CLOUD_ENERGY_BACKOFF_MAX_EXPONENT = 10
 
+# Stored Cloud lifetime counters included in the refresh log, in display order.
+_CLOUD_ENERGY_LOG_FIELDS = (
+    ("lifetime grid import", "grid_import"),
+    ("lifetime grid export", "grid_export"),
+    ("lifetime solar generation", "solar_generation"),
+    ("lifetime battery charge", "battery_charge"),
+    ("lifetime battery discharge", "battery_discharge"),
+    ("lifetime home usage", "home_usage"),
+)
+
 
 def _cloud_energy_retry_delay(failures: int, refresh: float) -> float:
     """Return the capped Cloud-energy retry delay for a failure count."""
@@ -1387,13 +1397,13 @@ class GatewayManager:
         else:
             self._cloud_energy_last_error.pop(gateway_id, None)
 
-        logger.info(
-            "Cloud energy refreshed for %s: lifetime grid import %.1f kWh, "
-            "lifetime grid export %.1f kWh",
-            gateway_id,
-            merged.get("grid_import", 0.0) / 1000.0,
-            merged.get("grid_export", 0.0) / 1000.0,
+        summary = ", ".join(
+            f"{label} {merged[key] / 1000.0:.1f} kWh"
+            if key in merged
+            else f"{label} n/a"
+            for label, key in _CLOUD_ENERGY_LOG_FIELDS
         )
+        logger.info("Cloud energy refreshed for %s: %s", gateway_id, summary)
         return True
 
     def _apply_cloud_energy(self, gateway_id: str, data: PowerwallData) -> None:
