@@ -2,6 +2,20 @@
 
 ## Version History
 
+### [0.18.2] - 2026-12-18
+
+Solar strings, inverter power and per-Powerwall power and voltage are back on gateway
+firmware 27.2.0. Thanks @DMBlakeley and @youzer-name, whose gateway output showed
+that the data was still there!
+
+**Changed:**
+- **pypowerwall 0.28.4** - firmware 27.2.0 no longer sends the block these values came
+  from, so the library requests them another way, only when that block is missing.
+  Other firmware is unchanged. Checked on a Powerwall 3 with the block removed from a
+  live reply, not yet on a 27.2.0 gateway; if you run it, please tell us how it looks
+  in pypowerwall#503. Still missing there: device alerts that came with that block, and
+  site voltage and current in `/api/meters/aggregates`.
+
 ### [0.18.1] - 2026-12-18
 
 Fixes for gateway firmware 26.42.2 and 27.2.0. Thanks @rtho782, @youzer-name and
