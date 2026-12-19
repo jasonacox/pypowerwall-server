@@ -1,0 +1,745 @@
+/* Server Logs page (/logs) styles. Base tokens, layout, scrollbar, header,
+   footer and shared controls/dialogs come from page.css. */
+
+/* Keep the Console's pinned gradient canvas on the short token-gate page so
+   its background shade matches the Console instead of stretching the gradient
+   over the viewport height. */
+body {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.45;
+    background-color: #1a2332;
+    background-repeat: no-repeat;
+    background-size: 100% 3140px;
+}
+
+.container {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+}
+
+main {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+}
+
+/* ---- Buttons and form controls -------------------------------------- */
+
+.btn[aria-pressed="true"] {
+    background: rgba(88, 166, 255, 0.15);
+    color: var(--text-primary);
+}
+
+.logs-toolbar .btn {
+    white-space: nowrap;
+}
+
+input::placeholder {
+    color: var(--text-muted);
+}
+
+/* ---- Token gate ------------------------------------------------------ */
+
+/* Self-contained token gate card using the shared page tokens and controls. */
+.logs-gate {
+    width: 100%;
+    max-width: 686px;
+    min-width: 0;
+    margin: 0 auto;
+    padding: 20px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    backdrop-filter: blur(10px);
+    line-height: normal;
+    transition: all 0.3s ease;
+}
+
+.logs-gate:hover {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 20px var(--glow-blue);
+}
+
+.logs-gate > h2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 36px;
+    margin: 0 0 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    line-height: normal;
+    text-transform: uppercase;
+}
+
+.logs-gate > p {
+    margin: 0 0 12px;
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.logs-gate code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.logs-gate-form {
+    display: grid;
+    gap: 10px;
+    padding: 16px;
+    background: var(--bg-secondary);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.logs-gate-form label:not(.control-remember) {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.75em;
+    font-weight: 400;
+    letter-spacing: 0.5px;
+    line-height: normal;
+    text-transform: uppercase;
+}
+
+.field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+}
+
+/* page.css supplies the flex row; keep it shrinkable beside the submit button. */
+.control-token-row {
+    min-width: 0;
+}
+
+.control-token-row input {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    min-height: 35px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-primary);
+    padding: 8px 10px;
+    font-family: Arial, sans-serif;
+    font-size: 0.95em;
+    font-weight: 400;
+}
+
+.control-token-row input:focus {
+    outline: none;
+    border-color: var(--accent-blue);
+}
+
+/* page.css supplies the control button base; the token gate and info dialog
+   use the slightly taller inline-flex controls shared with the Console. */
+.logs-gate .control-btn,
+.confirm-dialog .control-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 35px;
+    font-family: Arial, sans-serif;
+}
+
+.logs-gate .control-label-row .control-icon-btn {
+    min-height: 22px;
+}
+
+.control-icon-btn svg[hidden] {
+    display: none;
+}
+
+/* Primary Connect button. */
+.logs-gate .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 35px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: Arial, sans-serif;
+    font-size: 0.9em;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.logs-gate .btn:hover:not(:disabled) {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.logs-gate .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.logs-gate .btn-primary {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.15);
+    color: var(--accent-green);
+    font-weight: 600;
+}
+
+.logs-gate .btn-primary:hover:not(:disabled) {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.25);
+    color: var(--accent-green);
+}
+
+/* page.css supplies the checkbox label; reset form-label styling and keep the
+   native green check aligned with the other form controls. */
+.control-remember {
+    font-weight: 400;
+    letter-spacing: normal;
+    line-height: normal;
+    text-transform: none;
+}
+
+.control-remember input[type="checkbox"] {
+    position: relative;
+    appearance: auto;
+    -webkit-appearance: auto;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text-primary);
+    font-family: Arial, sans-serif;
+    font-size: 0.95em;
+    font-weight: 400;
+    accent-color: var(--accent-green);
+    color-scheme: light;
+    cursor: pointer;
+}
+
+.logs-gate-form .hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.logs-gate-form .hint.error {
+    color: var(--accent-red);
+}
+
+/* ---- Log viewer ------------------------------------------------------ */
+
+/* Same soft status badge as the Console's MQTT status badge. */
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 23px;
+    padding: 0 10px;
+    border-radius: 12px;
+    border: none;
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.status-pill::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-muted);
+}
+
+.status-pill[data-state="ok"] {
+    background: rgba(63, 185, 80, 0.15);
+    color: var(--accent-green);
+}
+
+.status-pill[data-state="ok"]::before {
+    background: var(--accent-green);
+}
+
+.status-pill[data-state="paused"] {
+    background: rgba(210, 153, 34, 0.15);
+    color: var(--accent-yellow);
+}
+
+.status-pill[data-state="paused"]::before {
+    background: var(--accent-yellow);
+}
+
+.status-pill[data-state="error"] {
+    background: rgba(248, 81, 73, 0.15);
+    color: var(--accent-red);
+}
+
+.status-pill[data-state="error"]::before {
+    background: var(--accent-red);
+}
+
+.status-pill[data-state="connecting"] {
+    background: rgba(88, 166, 255, 0.15);
+    color: var(--accent-blue);
+}
+
+.status-pill[data-state="connecting"]::before {
+    background: var(--accent-blue);
+    animation: logs-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes logs-pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .status-pill[data-state="connecting"]::before {
+        animation: none;
+    }
+}
+
+.logs-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    margin-bottom: 8px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    backdrop-filter: blur(10px);
+}
+
+.logs-toolbar .status-pill {
+    flex: 0 0 auto;
+    margin-left: auto;
+}
+
+.toolbar-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.toolbar-group > label {
+    color: var(--text-secondary);
+    font-size: 0.85em;
+}
+
+.toolbar-search {
+    flex: 1 1 240px;
+    max-width: none;
+}
+
+.toolbar-search input[type="search"] {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+}
+
+.toolbar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.toolbar-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--border-color);
+    margin: 0 2px;
+}
+
+.toolbar-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    line-height: normal;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.toolbar-check input {
+    accent-color: var(--accent-green);
+}
+
+.logs-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    min-height: 1em;
+    margin: 0 2px 8px;
+    color: var(--text-muted);
+    font-size: 0.8em;
+}
+
+.logs-meta .meta-warning {
+    color: var(--accent-yellow);
+}
+
+.logs-error {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid rgba(248, 81, 73, 0.5);
+    background: rgba(248, 81, 73, 0.12);
+    color: #ffb3ad;
+    font-size: 0.86em;
+}
+
+.logs-card {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 300px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    overflow: hidden;
+    backdrop-filter: blur(10px);
+}
+
+#logs-view:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+}
+
+.logs-scroll {
+    flex: 1 1 0;
+    min-height: 300px;
+    height: auto;
+    max-height: none;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.logs-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    font-size: 1em;
+}
+
+.logs-table .col-time {
+    width: 128px;
+}
+
+.logs-table .col-level {
+    width: 86px;
+}
+
+.logs-table .col-logger {
+    width: 205px;
+}
+
+.logs-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 7px 12px;
+    text-align: left;
+    background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+    font-size: 0.85em;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+}
+
+.logs-table tbody td {
+    padding: 4px 12px;
+    border-bottom: 1px solid rgba(48, 54, 61, 0.45);
+    vertical-align: top;
+    text-align: left;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    font-size: 0.8em;
+    line-height: 1.5;
+}
+
+.logs-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.logs-table tbody tr.level-warning td {
+    background: rgba(210, 153, 34, 0.045);
+}
+
+.logs-table tbody tr.level-warning td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent-yellow);
+}
+
+.logs-table tbody tr.level-error td,
+.logs-table tbody tr.level-critical td {
+    background: rgba(248, 81, 73, 0.06);
+}
+
+.logs-table tbody tr.level-error td:first-child,
+.logs-table tbody tr.level-critical td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent-red);
+}
+
+.logs-table tbody tr.log-row:hover td {
+    background: rgba(88, 166, 255, 0.06);
+}
+
+.logs-table tbody tr.logs-empty-row:hover td {
+    background: transparent;
+}
+
+.log-time {
+    color: var(--text-muted);
+    /* Previous-day timestamps break between date and time from formatTime();
+       keep both lines inside the 128px column. */
+    white-space: pre-line;
+    font-variant-numeric: tabular-nums;
+}
+
+.log-level {
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+}
+
+.level-debug .log-level {
+    color: var(--text-muted);
+}
+
+.level-info .log-level {
+    color: var(--accent-blue);
+}
+
+.level-warning .log-level {
+    color: var(--accent-yellow);
+}
+
+.level-error .log-level {
+    color: #ff7b72;
+}
+
+.level-critical .log-level {
+    color: #ff7b72;
+    text-decoration: underline;
+}
+
+.log-logger {
+    color: #a5d6ff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.log-message {
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.log-exc {
+    display: block;
+    margin: 5px 0 2px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(248, 81, 73, 0.25);
+    background: rgba(248, 81, 73, 0.08);
+    color: #ffdcd7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
+}
+
+.logs-table tbody tr.logs-empty-row td {
+    padding: 36px 12px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
+    font-size: 0.9em;
+}
+
+#logs-view[hidden],
+.logs-gate[hidden],
+.logs-error[hidden],
+.logs-gate-form .hint[hidden] {
+    display: none;
+}
+
+@media (max-width: 900px) {
+    .logs-gate {
+        max-width: none;
+    }
+
+    .logs-toolbar {
+        padding: 10px 12px;
+        gap: 8px;
+    }
+
+    .logs-toolbar .status-pill {
+        order: -1;
+        margin-left: 0;
+    }
+
+    .toolbar-search {
+        flex-basis: 100%;
+        max-width: none;
+    }
+
+    .toolbar-actions {
+        width: 100%;
+        margin-left: 0;
+        gap: 6px;
+    }
+
+    .toolbar-actions .btn {
+        padding: 5px 10px;
+    }
+
+    .toolbar-divider {
+        margin: 0;
+    }
+
+    .logs-scroll {
+        min-height: 280px;
+    }
+
+    .logs-table,
+    .logs-table tbody,
+    .logs-table tr,
+    .logs-table td {
+        display: block;
+        width: auto;
+    }
+
+    .logs-table colgroup,
+    .logs-table thead {
+        display: none;
+    }
+
+    .logs-table tbody tr.log-row {
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .logs-table tbody tr.log-row:last-child {
+        border-bottom: none;
+    }
+
+    .logs-table tbody tr.level-warning {
+        background: rgba(210, 153, 34, 0.045);
+    }
+
+    .logs-table tbody tr.level-error,
+    .logs-table tbody tr.level-critical {
+        background: rgba(248, 81, 73, 0.06);
+    }
+
+    .logs-table tbody tr.level-warning {
+        border-left: 3px solid var(--accent-yellow);
+        padding-left: 7px;
+    }
+
+    .logs-table tbody tr.level-error,
+    .logs-table tbody tr.level-critical {
+        border-left: 3px solid var(--accent-red);
+        padding-left: 7px;
+    }
+
+    .logs-table tbody tr.log-row:hover {
+        background: rgba(88, 166, 255, 0.06);
+    }
+
+    .logs-table tbody tr td {
+        padding: 0;
+        border: 0;
+        background: transparent !important;
+        box-shadow: none !important;
+    }
+
+    .logs-table tbody td.log-time,
+    .logs-table tbody td.log-level {
+        display: inline-block;
+    }
+
+    .logs-table tbody td.log-level {
+        margin-left: 10px;
+    }
+
+    .logs-table tbody td.log-logger {
+        display: block;
+        margin-top: 2px;
+        color: var(--text-muted);
+        white-space: normal;
+        overflow: visible;
+        text-overflow: clip;
+    }
+
+    .logs-table tbody td.log-message {
+        display: block;
+        margin-top: 4px;
+    }
+
+    .logs-table tbody tr.logs-empty-row td {
+        padding: 32px 12px;
+    }
+}
+
+@media (max-width: 600px) {
+    .container {
+        padding: 12px;
+    }
+
+    .logs-gate {
+        padding: 16px;
+    }
+
+    .field-row {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 360px) {
+    .logs-toolbar {
+        padding: 10px;
+    }
+
+    .toolbar-actions {
+        gap: 4px;
+    }
+
+    .toolbar-actions .btn {
+        padding: 5px 8px;
+    }
+}
+
+@media (max-width: 340px) {
+    .control-token-row input {
+        padding: 8px;
+        font-size: 0.9em;
+    }
+}

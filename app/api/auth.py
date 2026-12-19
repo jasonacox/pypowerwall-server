@@ -6,11 +6,54 @@ Keeping the check in one place ensures every write surface enforces the same
 rules — see the "no unauthenticated writes" principle in AGENTS.md.
 """
 import hmac
+import logging
+import secrets
 from typing import Optional
 
 from fastapi import Header, HTTPException
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+# Per-process bootstrap token for the read-only /logs page when no persistent
+# admin token (PW_CONTROL_SECRET) is configured.
+_LOGS_TOKEN: Optional[str] = None
+
+
+def logs_auth_token() -> Optional[str]:
+    """Current logs bootstrap token, if PW_CONTROL_SECRET is not configured.
+
+    This is the one place that generates and logs the token; startup calls it
+    through ``initialize_logs_auth()`` and token checks call it lazily.
+    """
+    global _LOGS_TOKEN
+    if settings.control_secret:
+        _LOGS_TOKEN = None
+        return None
+    if _LOGS_TOKEN is None:
+        _LOGS_TOKEN = secrets.token_urlsafe(32)
+        logger.warning(
+            "Logs page access token: %s (set PW_CONTROL_SECRET to use a "
+            "persistent admin token instead)",
+            _LOGS_TOKEN,
+        )
+    return _LOGS_TOKEN
+
+
+def initialize_logs_auth() -> None:
+    """Generate the per-process logs token once at startup when needed."""
+    logs_auth_token()
+
+
+def verify_logs_token(token: Optional[str]) -> bool:
+    """Constant-time check against PW_CONTROL_SECRET or the logs bootstrap token."""
+    if not token:
+        return False
+    expected = settings.control_secret or logs_auth_token()
+    if not expected:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
 
 def bearer_token(authorization: Optional[str]) -> Optional[str]:

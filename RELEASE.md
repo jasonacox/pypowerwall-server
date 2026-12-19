@@ -2,6 +2,18 @@
 
 ## Version History
 
+### [0.19.0] - Upcoming
+
+**Added:**
+- **Server log viewer** - an admin-token-protected `/logs` page linked from the
+  Console/History header. Shows recent app, uvicorn and pypowerwall log records
+  from a bounded per-process in-memory buffer (latest 1000), with minimum-level
+  filter, multi-term text search (AND; quoted phrases), pause, autoscroll and
+  incremental refresh. Logs still go to the normal container output; the
+  viewer resets on restart and each worker has its own buffer. Requires
+  `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
+  startup log.
+
 ### [0.18.2] - 2026-12-18
 
 Solar strings, inverter power and per-Powerwall power and voltage are back on gateway

@@ -59,19 +59,19 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
+import pypowerwall
 from fastapi import FastAPI, HTTPException, Request, Response, Header
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from typing import Optional
-
-from app.api.auth import verify_control_token
-
+from app.api.auth import initialize_logs_auth, verify_control_token
+from app.api import legacy, gateways, aggregates, websockets, timeseries, logs
 from app.config import settings, SERVER_VERSION
-from app.api import legacy, gateways, aggregates, websockets, timeseries
 from app.core.gateway_manager import gateway_manager
+from app.core.log_buffer import install_log_capture
 from app.utils.transform import get_static
 from app.utils.stats_tracker import stats_tracker
 
@@ -119,6 +119,10 @@ if not settings.debug:
     logging.getLogger("uvicorn.error").addFilter(_SuppressWebSocketConnectionMessages())
 logger = logging.getLogger(__name__)
 
+# Mirror recent Python log records into the admin-only /logs viewer.  This
+# adds a passive handler in addition to the normal stderr/container output.
+install_log_capture()
+
 
 def _log_battery_dispatch_opt_in() -> None:
     """Log a startup warning when PW_BATTERY_DISPATCH is on."""
@@ -141,6 +145,10 @@ def _log_battery_dispatch_opt_in() -> None:
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup and shutdown events."""
     # Startup
+    # Re-attach after uvicorn.run() applies its own logging config (the
+    # import-time call covers the Docker `uvicorn app.main:app` path).
+    install_log_capture()
+    initialize_logs_auth()
     logger.info(f"Starting PyPowerwall Server v{SERVER_VERSION}...")
     logger.info(f"Configured for {len(settings.gateways)} gateway(s)")
     if settings._mode_source:
@@ -410,6 +418,7 @@ static_path = Path(__file__).parent / "static"
 app.include_router(gateways.router, prefix="/api/gateways", tags=["Gateways"])
 app.include_router(aggregates.router, prefix="/api/aggregate", tags=["Aggregates"])
 app.include_router(timeseries.router, prefix="/api/timeseries", tags=["TimeSeries"])
+app.include_router(logs.router, prefix="/api/logs", tags=["Logs"])
 app.include_router(websockets.router, prefix="/ws", tags=["WebSockets"])
 
 app.include_router(legacy.router, tags=["Legacy Proxy Compatibility"])
@@ -603,7 +612,7 @@ async def console():
     """Serve the management console UI."""
     index_path = Path(__file__).parent / "static" / "index.html"
     if index_path.exists():
-        content = index_path.read_text()
+        content = index_path.read_text(encoding="utf-8")
         # When running under a proxy sub-path (PROXY_BASE_URL), inject a fetch
         # monkey-patch so all root-relative API calls get the prefix prepended
         # automatically, without modifying every call site in index.html.
@@ -667,10 +676,31 @@ async def history():
     page_path = Path(__file__).parent / "static" / "history.html"
     if not page_path.exists():
         return HTMLResponse(content="History page not installed", status_code=404)
-    content = page_path.read_text()
+    content = page_path.read_text(encoding="utf-8")
     content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
     content = content.replace("{PROXY_BASE}", _proxy_base)
     content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    return HTMLResponse(content=content)
+
+
+@app.get("/logs", response_class=HTMLResponse, tags=["UI"])
+async def logs_page() -> HTMLResponse:
+    """Serve the admin-token-protected server log viewer page.
+
+    The HTML shell is public like /console and /history; log records come
+    from the token-gated /api/logs endpoint.
+    """
+    page_path = Path(__file__).parent / "static" / "logs.html"
+    if not page_path.exists():
+        return HTMLResponse(content="Logs page not installed", status_code=404)
+    content = page_path.read_text(encoding="utf-8")
+    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
+    content = content.replace("{PROXY_BASE}", _proxy_base)
+    content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    content = content.replace(
+        "{PYPOWERWALL_VERSION}",
+        getattr(pypowerwall, "__version__", "unknown"),
+    )
     return HTMLResponse(content=content)
 
 
@@ -680,7 +710,7 @@ async def example():
     """Serve the Power Flow iFrame example page."""
     example_path = Path(__file__).parent / "static" / "example.html"
     if example_path.exists():
-        content = example_path.read_text()
+        content = example_path.read_text(encoding="utf-8")
         content = content.replace("{PROXY_BASE}", _proxy_base)
         return HTMLResponse(content=content)
     return HTMLResponse(
@@ -980,6 +1010,7 @@ For more information, visit: https://github.com/jasonacox/pypowerwall-server
     print(f"Server will listen on http://{settings.server_host}:{settings.server_port}")
     print(f"Console UI: http://{settings.server_host}:{settings.server_port}/console")
     print(f"History:    http://{settings.server_host}:{settings.server_port}/history")
+    print(f"Logs:       http://{settings.server_host}:{settings.server_port}/logs")
     print(f"API Docs: http://{settings.server_host}:{settings.server_port}/docs")
     if settings.https_mode:
         print(f"HTTPS:    https://{settings.server_host}:{settings.https_port}/console")

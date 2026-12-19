@@ -286,6 +286,20 @@ Durations accept a number of seconds or a suffix: `90s`, `30m`, `48h`, `7d`,
 |----------|---------|:-----:|-------------|
 | `PW_DEBUG` | `no` | ✓ | Debug logging, including one access log line per HTTP request. |
 
+**Server log viewer (`/logs`).** The Logs page and `GET /api/logs` read a
+per-process in-memory ring buffer that mirrors the latest 1000 Python log
+records from the app, uvicorn and pypowerwall. Existing stderr/stdout container
+logging is unchanged. The buffer resets on restart, and each worker or server
+instance has its own buffer (use a single worker for complete logs).
+
+The viewer requires the admin token: `PW_CONTROL_SECRET` when set, otherwise a
+per-process **Logs page access token** printed once in the startup log (search
+for `Logs page access token`). Send it as `X-PW-Admin-Token` or
+`Authorization: Bearer <token>`. Logs can contain email addresses, site IDs,
+internal IPs and tracebacks, so the page is never unauthenticated. With
+multiple workers or server instances, set `PW_CONTROL_SECRET` so every worker
+accepts the same admin token.
+
 ### Rate limiting
 
 A per-client-IP fixed-window limit on every HTTP route. Over the limit a
@@ -328,11 +342,12 @@ The server does not read the proxy's `PW_FIRMWARE_CHECK_INTERVAL`,
 
 ## Routes
 
-All routes return JSON unless noted. **Auth** is blank for open routes and
-**token** for routes that need the control token. Legacy, `/pw` and control
-routes serve the **default gateway**: the one with id `default`, otherwise the
-first configured. Unless marked on demand, data comes from the poll cache, so
-a request never waits on the gateway.
+All routes return JSON unless noted. **Auth** is blank for open routes,
+**token** for routes that need the control token, and **admin** for routes
+that need the admin token (`PW_CONTROL_SECRET` or the logs bootstrap token).
+Legacy, `/pw` and control routes serve the **default gateway**: the one with
+id `default`, otherwise the first configured. Unless marked on demand, data
+comes from the poll cache, so a request never waits on the gateway.
 
 ### Legacy proxy-compatible
 
@@ -507,6 +522,22 @@ query values return `422`.
 | GET | `/api/timeseries/signals` | | Recorded temperature/fan series with their time ranges and `powerwall` labels, plus the metric and chart-group catalog. Query: `gateway` (one id). |
 | GET | `/api/timeseries/signal_trend` | | Temperature/fan history (avg/min/max/count per point). Query: `metrics` and `devices` (comma lists), `gateway` (one id), `start`/`end` (epoch seconds up to 2100-01-01), `hours`, `resolution` (`auto`, `raw` or `daily`). |
 
+### Logs
+
+Read the per-process in-memory log buffer described under **Logging** above.
+Records may contain sensitive data; every request needs the admin token in
+`X-PW-Admin-Token` or `Authorization: Bearer <token>`. Missing or invalid
+tokens return `401`. The buffer resets on restart and is per-worker; `pid` is
+the OS process ID (which can repeat across container restarts), while
+`process_id` is a random per-process identifier that changes on every restart.
+Send the last `process_id` back with incremental polls; a mismatch makes the
+server return a full snapshot with `reset=true` instead of accepting an old
+cursor against the new buffer.
+
+| Method | Path | Auth | Response |
+|--------|------|------|----------|
+| GET | `/api/logs` | admin | Recent records oldest first: `entries` (`seq`, `time`, `level`, `logger`, `message`, `exc`), `next_seq`, `oldest_seq`, `latest_seq`, `reset`, `dropped`, `buffered`, `buffer_size`, `pid`, `process_id`. Query: `since` (last sequence seen; omit for the latest records), `limit` (1-1000, default 200), `level` (minimum level `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`; invalid returns `400`), `process_id` (last response's `process_id`; a mismatch returns a full snapshot with `reset=true`). `reset` is true when `since` was omitted, older than the buffer, ahead of it, or `process_id` does not match (for example after a restart or worker switch); `dropped` counts older records lost before this response. Compare `process_id` between responses to detect a new server process even when a container restart keeps the same `pid` and the old cursor still fits the new buffer. |
+
 ### WebSockets
 
 Each pushes one JSON message per second.
@@ -532,6 +563,7 @@ Each pushes one JSON message per second.
 | GET | `/` | Power Flow animation (HTML). Query: `style` overrides `PW_STYLE`. |
 | GET | `/console` | Management console (HTML). |
 | GET | `/history` | Daily energy and temperature/fan history (HTML). |
+| GET | `/logs` | Server log viewer (HTML shell; records come from the admin-token-protected `/api/logs`). |
 | GET | `/example` | Power Flow iframe example (HTML). |
 | GET | `/example.html` | Same as `/example`. |
 | GET | `/docs` | Swagger UI. |
