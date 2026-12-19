@@ -2,7 +2,19 @@
 
 ## Version History
 
-### [0.18.1] - Upcoming
+### [0.18.1] - 2026-12-18
+
+Fixes for gateway firmware 26.42.2 and 27.2.0. Thanks @rtho782, @youzer-name and
+@jakekeeys, whose reports and logs from live gateways pinned these down, and
+@jasonacox-sam for the fixes!
+
+**Changed:**
+- **pypowerwall 0.28.3** - Powerwall 3 vitals survive a blank solar string reading
+  (seen on 26.42.2), the grid status during an outage is read again on 27.2.0, and
+  after the gateway rate-limits v1r logins, the server waits instead of logging in
+  again with every request (pypowerwall#495, pypowerwall#498, pypowerwall#501).
+  Solar strings and inverter power are still missing on 27.2.0; a fix is being
+  tested (pypowerwall#503).
 
 **Fixed:**
 - **Per-Powerwall energy fields no longer blank on firmware 27.2.0** - null
