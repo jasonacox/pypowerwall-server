@@ -93,6 +93,16 @@ All API endpoints read from the in-memory cache populated by background polling.
 > (TEDAPI v1r backup events) is unauthenticated too: it caches the result (or
 > the failure) for 30 seconds, and one lock serializes every max_backup read
 > and write.
+>
+> **Setup admin exception**: the admin-token-protected `/api/setup/*` API is an
+> explicit configuration and diagnostics surface, not a monitoring data path.
+> Read-only diagnostic actions (`test-connection`, `network-status`,
+> `v1r/clients`, `v1r/register/status`) may make live, bounded gateway or Tesla
+> Cloud calls because they must verify credentials, connectivity or on-demand
+> key state instead of serving polled cache data. These calls must run through
+> `run_in_threadpool`, use bounded timeouts, serialize per gateway and must not
+> issue control, MQTT or key-removal commands from the diagnostic path. All
+> normal monitoring endpoints remain cache-first.
 
 ```python
 # ✅ Correct - read from cache
@@ -410,6 +420,15 @@ The `track_requests` middleware in `app/main.py` does double duty: request stati
 | `app/api/gateways.py` | Multi-gateway REST API |
 | `app/api/aggregates.py` | Combined data from all gateways |
 | `app/api/websockets.py` | Real-time streaming |
+| `app/api/setup.py` | Setup wizard status, validation, diagnostics and save API |
+| `app/core/setup.py` | Setup token, config persistence, default path and diagnostics |
+| `app/models/setup.py` | Setup request/response models |
+| `app/static/setup.html` | Setup wizard page |
+| `app/api/logs.py` | Admin-token-protected in-memory server log viewer API (`GET /api/logs`) |
+| `app/core/log_buffer.py` | Bounded in-memory log ring buffer and logging handler for `/logs` |
+| `app/static/logs.html` | Logs page (`/logs`) — admin-token gate and incremental log viewer |
+| `app/static/js/logs.js` | Logs page polling, filtering and textContent-only rendering |
+| `app/static/css/logs.css` | Logs page styles; shared page chrome lives in `page.css` |
 | `app/models/gateway.py` | Pydantic models |
 | `app/utils/transform.py` | Static file serving and JS injection into HTML |
 | `app/utils/stats_tracker.py` | Request statistics |
@@ -421,7 +440,7 @@ The `track_requests` middleware in `app/main.py` does double duty: request stati
 | `app/static/js/charts.js` | `window.PWCharts` — the Energy Trend (`energyTrend`, `trendNote`), the generic chart (`makeChart`, `drawChart`, `prune`) and shared helpers (`DAY`, `TREND_SERIES`, `esc`, `pad`, `parseDay`, `dayX`, `xDay`, `fmtDayLong`, `fmtTimeLong`), used by the Console and History pages; fix chart bugs here once |
 | `app/static/css/charts.css` | Chart styles shared by the Console and History pages (pairs with `charts.js`) |
 | `app/static/js/page.js` | `window.PWPage.cardsAndKiosk({ hiddenKey, kioskKey, urlHideParam, onLayout })` — the header's Cards menu and kiosk mode for the Console and History pages (cards are every `.card[data-card-id]`); both pages carry identical header markup |
-| `app/static/css/page.css` | Header, Cards menu and kiosk styles shared by the Console and History pages (pairs with `page.js`), so the two headers can't drift |
+| `app/static/css/page.css` | Base tokens/layout, scrollbar, header/footer, shared controls and Cards/kiosk styles shared by the Console, History and Logs pages (pairs with `page.js`) |
 | `app/core/timeseries.py` | SQLite time-series store — power samples, daily kWh, Powerwall temperature/fan signal series. The `SIGNAL_METRICS` registry (one entry per metric — signals, label, unit, group, order; `SIGNAL_GROUPS` chart groups) lives in `app/core/signals.py`, shared with MQTT. Metric ids are stored and are HA unique IDs, so they are permanent once released |
 | `app/static/powerflow/app.js` | ⚠️ **PATCHED** vendored Tesla Gateway web UI — `isAuthenticated` always returns `true` (issue #7). **Do NOT replace with a clean copy.** |
 | `mqtt-tools/README.md` | Broker setup guide, CLI monitoring, GUI usage, HA integration steps |

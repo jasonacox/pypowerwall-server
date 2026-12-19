@@ -1,0 +1,210 @@
+﻿// Exercise setup token storage scoping/cross-tab cleanup and API timeouts.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const setupSource = fs.readFileSync(
+    path.join(__dirname, '../app/static/js/setup.js'),
+    'utf8'
+);
+const exposed = setupSource.replace(
+    /\}\)\(\);\s*$/,
+    'globalThis.__PWSetupTest = { initSetupTokenStorage, storeSetupToken, clearStoredSetupToken, api, state, SETUP_TOKEN_KEY, SETUP_REMEMBER_KEY };\n})();\n'
+);
+assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
+
+class Element {
+    constructor(id) {
+        this.id = id;
+        this.value = '';
+        this.checked = false;
+        this.hidden = false;
+        this.className = '';
+        this.textContent = '';
+        this.listeners = {};
+    }
+    addEventListener(type, fn) {
+        if (!this.listeners[type]) this.listeners[type] = [];
+        this.listeners[type].push(fn);
+    }
+    dispatch(type, event = {}) {
+        event.target = event.target || this;
+        for (const fn of this.listeners[type] || []) fn(event);
+    }
+}
+
+class FakeStorage {
+    constructor() { this.data = new Map(); }
+    getItem(key) { return this.data.has(key) ? this.data.get(key) : null; }
+    setItem(key, value) { this.data.set(key, String(value)); }
+    removeItem(key) { this.data.delete(key); }
+}
+
+function fixture({ base = '', fetchImpl = null } = {}) {
+    const elements = {
+        'setup-token': new Element('setup-token'),
+        'setup-remember': new Element('setup-remember'),
+        'global-message': new Element('global-message'),
+        'status-card': new Element('status-card'),
+    };
+    elements['status-card'].hidden = true;
+    const document = {
+        listeners: {},
+        getElementById(id) { return elements[id] || null; },
+        addEventListener(type, fn) {
+            if (!this.listeners[type]) this.listeners[type] = [];
+            this.listeners[type].push(fn);
+        },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        body: { contains() { return true; } },
+    };
+    const window = {
+        _BASE: base || undefined,
+        listeners: {},
+        matchMedia: () => ({ matches: false }),
+        scrollTo() {},
+        addEventListener(type, fn) {
+            if (!this.listeners[type]) this.listeners[type] = [];
+            this.listeners[type].push(fn);
+        },
+    };
+    const localStorage = new FakeStorage();
+    const sessionStorage = new FakeStorage();
+    let nextTimer = 1;
+    const timers = new Map();
+    const fetchCalls = [];
+    const fetchMock = async (url, opts) => {
+        fetchCalls.push({ url, opts });
+        if (fetchImpl) return fetchImpl(url, opts);
+        return { ok: true, status: 200, text: async () => '{"ok":true}' };
+    };
+    const context = {
+        window,
+        document,
+        localStorage,
+        sessionStorage,
+        fetch: fetchMock,
+        AbortController: global.AbortController,
+        setTimeout: (fn, delay) => {
+            const id = nextTimer;
+            nextTimer += 1;
+            timers.set(id, { fn, delay });
+            return id;
+        },
+        clearTimeout: id => timers.delete(id),
+        console,
+    };
+    vm.createContext(context);
+    vm.runInContext(exposed, context, { filename: 'setup.js' });
+    const api = context.__PWSetupTest;
+    api.initSetupTokenStorage();
+    const runTimer = async delay => {
+        const entry = [...timers.entries()].find(([, timer]) => timer.delay === delay);
+        assert.ok(entry, `expected a ${delay}ms timer`);
+        timers.delete(entry[0]);
+        await entry[1].fn();
+        await new Promise(setImmediate);
+    };
+    return {
+        api,
+        elements,
+        window,
+        localStorage,
+        sessionStorage,
+        fetchCalls,
+        timers,
+        runTimer,
+    };
+}
+
+test('setup token and remember keys are scoped by proxy base', () => {
+    const f = fixture({ base: '/api' });
+    f.elements['setup-remember'].checked = true;
+    f.elements['setup-remember'].dispatch('change');
+    f.elements['setup-token'].value = ' setup-secret ';
+    f.elements['setup-token'].dispatch('input');
+    assert.equal(f.localStorage.getItem('pw_setup_token:/api'), 'setup-secret');
+    assert.equal(f.localStorage.getItem('pw_setup_remember:/api'), '1');
+    assert.equal(f.localStorage.getItem('pw_setup_token'), null);
+    assert.equal(f.localStorage.getItem('pw_setup_remember'), null);
+    assert.equal(f.sessionStorage.getItem('pw_setup_token:/api'), null);
+
+    const other = fixture({ base: '/ap' });
+    other.elements['setup-token'].value = 'other-secret';
+    other.elements['setup-token'].dispatch('input');
+    assert.equal(other.sessionStorage.getItem('pw_setup_token:/ap'), 'other-secret');
+    assert.equal(other.sessionStorage.getItem('pw_setup_token'), null);
+
+    const plain = fixture();
+    plain.elements['setup-remember'].checked = true;
+    plain.elements['setup-remember'].dispatch('change');
+    plain.elements['setup-token'].value = 'plain-secret';
+    plain.elements['setup-token'].dispatch('input');
+    assert.equal(plain.localStorage.getItem('pw_setup_token'), 'plain-secret');
+    assert.equal(plain.localStorage.getItem('pw_setup_remember'), '1');
+});
+
+test('cross-tab removal clears the saved setup token and active session', () => {
+    const f = fixture({ base: '/pws' });
+    f.elements['setup-remember'].checked = true;
+    f.elements['setup-token'].value = 'secret';
+    f.elements['setup-token'].dispatch('input');
+    f.api.state.token = 'secret';
+    f.elements['setup-token'].value = '';
+    f.elements['setup-token'].value = 'secret';
+    f.elements['status-card'].hidden = false;
+
+    // A different base's removal is ignored.
+    for (const fn of f.window.listeners.storage || []) {
+        fn({ key: 'pw_setup_token:/other', newValue: null });
+    }
+    assert.equal(f.api.state.token, 'secret');
+    assert.equal(f.elements['setup-token'].value, 'secret');
+
+    for (const fn of f.window.listeners.storage || []) {
+        fn({ key: 'pw_setup_token:/pws', newValue: null });
+    }
+    assert.equal(f.api.state.token, '');
+    assert.equal(f.elements['setup-token'].value, '');
+    assert.equal(f.elements['setup-remember'].checked, false);
+    assert.equal(f.elements['status-card'].hidden, true);
+    assert.match(f.elements['global-message'].textContent, /cleared in another tab/);
+    assert.match(f.elements['global-message'].className, /warning/);
+});
+
+test('setup API timeout remains active while reading the response body', async () => {
+    let rejectBody;
+    const f = fixture({
+        fetchImpl: (url, opts) => {
+            const body = new Promise((resolve, reject) => {
+                rejectBody = reject;
+                opts.signal.addEventListener('abort', () => {
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                });
+            });
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: () => body,
+            });
+        },
+    });
+    f.api.state.token = 'token';
+    const request = f.api.api('/status').then(
+        () => ({ ok: true }),
+        error => ({ ok: false, error })
+    );
+    await new Promise(setImmediate);
+    assert.equal(f.fetchCalls.length, 1);
+    assert.ok([...f.timers.values()].some(timer => timer.delay === 15000));
+    await f.runTimer(15000);
+    const result = await request;
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /Request timed out/);
+    assert.equal(result.error.status, 0);
+    assert.equal(typeof rejectBody, 'function');
+    assert.equal(f.timers.size, 0);
+});

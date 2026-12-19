@@ -8,6 +8,9 @@ server:
     - http://localhost:3000
     - http://localhost:8675
 
+# Optional writable Settings overrides can be added here (for example failover,
+# mqtt_host or timeseries_retention). Matching environment/CLI values win.
+
 gateways:
   # Example 1: Local TEDAPI connection (most common)
   - id: home

@@ -54,24 +54,37 @@ Routing Structure:
     The @app.get("/") route does NOT conflict with router.get("/") 
     because routers use prefixes or have no "/" route defined.
 """
+import hashlib
 import logging
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
+import pypowerwall
 from fastapi import FastAPI, HTTPException, Request, Response, Header
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
-from typing import Optional
-
-from app.api.auth import verify_control_token
-
+from app.api.auth import initialize_logs_auth, verify_control_token
+from app.api import (
+    legacy,
+    gateways,
+    aggregates,
+    websockets,
+    timeseries,
+    setup,
+    logs,
+)
 from app.config import settings, SERVER_VERSION
-from app.api import legacy, gateways, aggregates, websockets, timeseries
 from app.core.gateway_manager import gateway_manager
+from app.core.log_buffer import install_log_capture
+from app.core.setup import initialize_setup_auth
 from app.utils.transform import get_static
 from app.utils.stats_tracker import stats_tracker
 
@@ -119,6 +132,10 @@ if not settings.debug:
     logging.getLogger("uvicorn.error").addFilter(_SuppressWebSocketConnectionMessages())
 logger = logging.getLogger(__name__)
 
+# Mirror recent Python log records into the admin-only /logs viewer.  This
+# adds a passive handler in addition to the normal stderr/container output.
+install_log_capture()
+
 
 def _log_battery_dispatch_opt_in() -> None:
     """Log a startup warning when PW_BATTERY_DISPATCH is on."""
@@ -141,6 +158,10 @@ def _log_battery_dispatch_opt_in() -> None:
 async def lifespan(app: FastAPI):
     """Lifespan context manager for startup and shutdown events."""
     # Startup
+    # Re-attach after uvicorn.run() applies its own logging config (the
+    # import-time call covers the Docker `uvicorn app.main:app` path).
+    install_log_capture()
+    initialize_logs_auth()
     logger.info(f"Starting PyPowerwall Server v{SERVER_VERSION}...")
     logger.info(f"Configured for {len(settings.gateways)} gateway(s)")
     if settings._mode_source:
@@ -151,6 +172,7 @@ async def lifespan(app: FastAPI):
     if _proxy_base:
         logger.info(f"Reverse proxy base path (PROXY_BASE_URL): {_proxy_base}")
     _log_battery_dispatch_opt_in()
+    initialize_setup_auth()
 
     # Initialize gateway manager
     await gateway_manager.initialize(
@@ -221,6 +243,23 @@ app = FastAPI(
     openapi_url=f"{_proxy_base}/openapi.json" if _proxy_base else "/openapi.json",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _sanitize_setup_validation(request: Request, exc: RequestValidationError):
+    """Do not echo request bodies (which can contain secrets) for setup errors."""
+    if request.url.path.startswith("/api/setup"):
+        safe = [
+            {
+                "loc": list(error.get("loc", [])),
+                "msg": error.get("msg", "invalid value"),
+                "type": error.get("type", "value_error"),
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": safe})
+    return await request_validation_exception_handler(request, exc)
+
 
 # Configure CORS.
 # The CORS spec forbids allow_credentials=True combined with allow_origins=["*"]
@@ -410,6 +449,8 @@ static_path = Path(__file__).parent / "static"
 app.include_router(gateways.router, prefix="/api/gateways", tags=["Gateways"])
 app.include_router(aggregates.router, prefix="/api/aggregate", tags=["Aggregates"])
 app.include_router(timeseries.router, prefix="/api/timeseries", tags=["TimeSeries"])
+app.include_router(setup.router, prefix="/api/setup", tags=["Setup"])
+app.include_router(logs.router, prefix="/api/logs", tags=["Logs"])
 app.include_router(websockets.router, prefix="/ws", tags=["WebSockets"])
 
 app.include_router(legacy.router, tags=["Legacy Proxy Compatibility"])
@@ -575,16 +616,22 @@ async def root(style: str = None):
     )
 
 
-def _proxy_base_script() -> str:
-    """Fetch monkey-patch injected into UI pages under PROXY_BASE_URL.
+def _proxy_base_script(nonce: Optional[str] = None) -> str:
+    """Fetch the monkey-patch injected into UI pages under PROXY_BASE_URL.
 
-    Prepends the sub-path to every root-relative fetch() so the pages'
-    API calls work behind a reverse proxy without editing each call site.
-    Empty when no PROXY_BASE_URL is configured.
+    Prepends the sub-path to every root-relative fetch() so the pages' API calls
+    work behind a reverse proxy without editing each call site.
+
+    Args:
+        nonce: Optional CSP nonce added to the injected script tag.
+
+    Returns:
+        The script tag, or an empty string when no proxy base is configured.
     """
     if not _proxy_base:
         return ""
-    return f"""<script>
+    nonce_attr = f' nonce="{nonce}"' if nonce else ""
+    return f"""<script{nonce_attr}>
 (function() {{
     var _BASE = "{_proxy_base}";
     window._BASE = _BASE;
@@ -603,7 +650,7 @@ async def console():
     """Serve the management console UI."""
     index_path = Path(__file__).parent / "static" / "index.html"
     if index_path.exists():
-        content = index_path.read_text()
+        content = index_path.read_text(encoding="utf-8")
         # When running under a proxy sub-path (PROXY_BASE_URL), inject a fetch
         # monkey-patch so all root-relative API calls get the prefix prepended
         # automatically, without modifying every call site in index.html.
@@ -657,6 +704,46 @@ async def console():
     )
 
 
+@app.get("/setup", response_class=HTMLResponse, tags=["UI"])
+async def setup_page():
+    """Serve the first-run setup and reconfiguration wizard."""
+    setup_path = Path(__file__).parent / "static" / "setup.html"
+    if not setup_path.exists():
+        raise HTTPException(status_code=404, detail="Setup UI not found")
+    content = setup_path.read_text(encoding="utf-8")
+    try:
+        setup_asset_version = hashlib.sha256(
+            (static_path / "js" / "setup.js").read_bytes()
+            + (static_path / "css" / "setup.css").read_bytes()
+        ).hexdigest()[:12]
+    except OSError:
+        setup_asset_version = SERVER_VERSION
+    nonce = secrets.token_urlsafe(16)
+    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script(nonce))
+    content = content.replace("{PROXY_BASE}", _proxy_base)
+    content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    content = content.replace("{SETUP_ASSET_VERSION}", setup_asset_version)
+    content = content.replace(
+        "{PYPOWERWALL_VERSION}",
+        getattr(pypowerwall, "__version__", "unknown"),
+    )
+    return HTMLResponse(
+        content=content,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'self'; "
+                f"script-src 'self' 'nonce-{nonce}'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'"
+            ),
+        },
+    )
+
+
 @app.get("/history", response_class=HTMLResponse, tags=["UI"])
 async def history():
     """Serve the historical data lookup page.
@@ -667,10 +754,31 @@ async def history():
     page_path = Path(__file__).parent / "static" / "history.html"
     if not page_path.exists():
         return HTMLResponse(content="History page not installed", status_code=404)
-    content = page_path.read_text()
+    content = page_path.read_text(encoding="utf-8")
     content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
     content = content.replace("{PROXY_BASE}", _proxy_base)
     content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    return HTMLResponse(content=content)
+
+
+@app.get("/logs", response_class=HTMLResponse, tags=["UI"])
+async def logs_page() -> HTMLResponse:
+    """Serve the admin-token-protected server log viewer page.
+
+    The HTML shell is public like /console and /history; log records come
+    from the token-gated /api/logs endpoint.
+    """
+    page_path = Path(__file__).parent / "static" / "logs.html"
+    if not page_path.exists():
+        return HTMLResponse(content="Logs page not installed", status_code=404)
+    content = page_path.read_text(encoding="utf-8")
+    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script())
+    content = content.replace("{PROXY_BASE}", _proxy_base)
+    content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    content = content.replace(
+        "{PYPOWERWALL_VERSION}",
+        getattr(pypowerwall, "__version__", "unknown"),
+    )
     return HTMLResponse(content=content)
 
 
@@ -680,7 +788,7 @@ async def example():
     """Serve the Power Flow iFrame example page."""
     example_path = Path(__file__).parent / "static" / "example.html"
     if example_path.exists():
-        content = example_path.read_text()
+        content = example_path.read_text(encoding="utf-8")
         content = content.replace("{PROXY_BASE}", _proxy_base)
         return HTMLResponse(content=content)
     return HTMLResponse(
@@ -980,6 +1088,7 @@ For more information, visit: https://github.com/jasonacox/pypowerwall-server
     print(f"Server will listen on http://{settings.server_host}:{settings.server_port}")
     print(f"Console UI: http://{settings.server_host}:{settings.server_port}/console")
     print(f"History:    http://{settings.server_host}:{settings.server_port}/history")
+    print(f"Logs:       http://{settings.server_host}:{settings.server_port}/logs")
     print(f"API Docs: http://{settings.server_host}:{settings.server_port}/docs")
     if settings.https_mode:
         print(f"HTTPS:    https://{settings.server_host}:{settings.https_port}/console")

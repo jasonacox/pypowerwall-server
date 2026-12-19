@@ -2,6 +2,34 @@
 
 ## Version History
 
+### [0.19.0] - Upcoming
+
+**Added:**
+- **Graphical setup wizard** - a browser-based `/setup` flow for first-run setup
+  and reconfiguration without hand-editing YAML or environment variables.
+  Supports TEDAPI, TEDAPI v1r, Local, Basic LAN, Hybrid TEDAPI, Cloud, FleetAPI,
+  Hybrid and Hybrid FleetAPI, multiple gateways and a persistent settings block.
+- **Setup diagnostics and authentication** - read-only test-connection checks for
+  every supported mode, read-only network status (without MAC, IP or SSID),
+  authorized-key listing with opt-in details, Cloud/FleetAPI/v1r sign-in and
+  auth-file import, v1r/FleetAPI key generation, and environment configuration
+  migration.
+- **Safe configuration handling** - atomic YAML writes with backups and revision
+  checks, a default `/data/gateways.yaml` path, read-only detection, and the
+  Review/Activate flow. Read-only status applies to configuration-file writes
+  only; token-gated gateway write actions remain separate.
+- **Setup page security and status** - setup-token authentication, a per-request
+  CSP nonce for the inline Proxy-Base script, `connect-src 'self'`, and an
+  automatic Configuration status refresh after the gateway manager connects.
+- **Server log viewer** - an admin-token-protected `/logs` page linked from the
+  Console, History and Setup headers. Shows recent app, uvicorn and pypowerwall
+  log records from a bounded per-process in-memory buffer (latest 1000), with
+  minimum-level filter, multi-term text search (AND; quoted phrases), pause,
+  autoscroll and incremental refresh. Logs still go to the normal container
+  output; the viewer resets on restart and each worker has its own buffer.
+  Requires `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
+  startup log.
+
 ### [0.18.2] - 2026-12-18
 
 Solar strings, inverter power and per-Powerwall power and voltage are back on gateway
@@ -78,7 +106,6 @@ and PR reviews!
   Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer. (#209)
-
 **Changed:**
 - **pypowerwall upgraded to 0.28.2** (from 0.28.0; `requirements.txt` pin and
   `pyproject.toml` minimum).
