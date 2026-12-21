@@ -1374,3 +1374,223 @@ def test_stats_config_reports_cloud_hybrid(client, monkeypatch, value):
 
     monkeypatch.setattr(settings, "cloud_hybrid", value)
     assert client.get("/stats").json()["config"]["PW_CLOUD_HYBRID"] is value
+
+
+# ---------------------------------------------------------------------------
+# Battery energy debounce (issue #235)
+# ---------------------------------------------------------------------------
+
+
+def _energy_debounce_status(full_pack=27000, remaining=25000, blocks=2):
+    """Build a system_status payload for the energy debounce tests."""
+    return {
+        "nominal_full_pack_energy": full_pack,
+        "nominal_energy_remaining": remaining,
+        "battery_blocks": [
+            {"nominal_full_pack_energy": 13500, "nominal_energy_remaining": 12500}
+            for _ in range(blocks)
+        ],
+    }
+
+
+def _debounce_call(mock_gateway_manager, system_status, gateway_id="debounce-test"):
+    """Run one poll's system_status through the debounce and return it."""
+    from app.models.gateway import PowerwallData
+
+    data = PowerwallData(system_status=system_status)
+    result = mock_gateway_manager._debounce_battery_energy(gateway_id, data)
+    return result.system_status
+
+
+def test_debounce_battery_energy_passes_small_drift_through(mock_gateway_manager):
+    """Normal cycling/degradation drift must never be held."""
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 25000), gateway_id
+    )
+
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(26950, 24940), gateway_id
+    )
+
+    assert result["nominal_full_pack_energy"] == 26950
+    assert result["nominal_energy_remaining"] == 24940
+
+
+def test_debounce_battery_energy_holds_transient_halving(mock_gateway_manager):
+    """A halved aggregate is held at the previous value for both fields."""
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 25000), gateway_id
+    )
+
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(13500, 12500), gateway_id
+    )
+
+    assert result["nominal_full_pack_energy"] == 27000
+    assert result["nominal_energy_remaining"] == 25000
+    state = mock_gateway_manager._energy_debounce[gateway_id]
+    assert set(state["pending"]) == {
+        "nominal_full_pack_energy",
+        "nominal_energy_remaining",
+    }
+
+    # The blip reverts — the recovered value is served and the hold clears.
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(26990, 24990), gateway_id
+    )
+    assert result["nominal_full_pack_energy"] == 26990
+    assert result["nominal_energy_remaining"] == 24990
+    assert mock_gateway_manager._energy_debounce[gateway_id]["pending"] == {}
+
+
+def test_debounce_battery_energy_accepts_persistent_step(mock_gateway_manager):
+    """A suspect value that persists past the confirm window is accepted."""
+    import time as _time
+
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 25000), gateway_id
+    )
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(13500, 12500), gateway_id
+    )
+
+    # Age the pending entries past the confirm window, then poll same values.
+    pending = mock_gateway_manager._energy_debounce[gateway_id]["pending"]
+    for entry in pending.values():
+        entry["since"] = (
+            _time.time() - mock_gateway_manager._ENERGY_CONFIRM_SECONDS - 1
+        )
+
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(13500, 12500), gateway_id
+    )
+
+    assert result["nominal_full_pack_energy"] == 13500
+    assert result["nominal_energy_remaining"] == 12500
+    assert mock_gateway_manager._energy_debounce[gateway_id]["pending"] == {}
+
+
+def test_debounce_battery_energy_accepts_drift_away(mock_gateway_manager):
+    """A value that keeps moving away from the accepted value is real drift."""
+    gateway_id = "debounce-test"
+    # No battery_blocks: pack capacity unknown, relative threshold only.
+    _debounce_call(
+        mock_gateway_manager,
+        {"nominal_full_pack_energy": 27000, "nominal_energy_remaining": 600},
+        gateway_id,
+    )
+
+    # Crosses the 25% relative threshold -> held once...
+    result = _debounce_call(
+        mock_gateway_manager,
+        {"nominal_full_pack_energy": 27000, "nominal_energy_remaining": 800},
+        gateway_id,
+    )
+    assert result["nominal_energy_remaining"] == 600
+
+    # ...but keeps charging away from the accepted value -> accepted.
+    result = _debounce_call(
+        mock_gateway_manager,
+        {"nominal_full_pack_energy": 27000, "nominal_energy_remaining": 900},
+        gateway_id,
+    )
+    assert result["nominal_energy_remaining"] == 900
+
+
+def test_debounce_battery_energy_low_soe_halving_caught(mock_gateway_manager):
+    """A halved remaining value is suspect even at low state of charge."""
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 5000), gateway_id
+    )
+
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 2500), gateway_id
+    )
+
+    assert result["nominal_energy_remaining"] == 5000
+
+
+def test_debounce_battery_energy_gap_reset_accepts_fresh_value(mock_gateway_manager):
+    """After missed polls (offline/backoff) the next value is accepted."""
+    import time as _time
+
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 25000), gateway_id
+    )
+
+    state = mock_gateway_manager._energy_debounce[gateway_id]
+    state["last_poll"] = (
+        _time.time() - mock_gateway_manager._ENERGY_GAP_RESET_SECONDS - 1
+    )
+
+    # Battery drained during the outage — a large real change.
+    result = _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 5000), gateway_id
+    )
+
+    assert result["nominal_energy_remaining"] == 5000
+    assert state["pending"] == {}
+
+
+def test_debounce_battery_energy_ignores_missing_fields(mock_gateway_manager):
+    """Missing values clear tracking instead of being treated as steps."""
+    gateway_id = "debounce-test"
+    _debounce_call(
+        mock_gateway_manager, _energy_debounce_status(27000, 25000), gateway_id
+    )
+
+    result = _debounce_call(mock_gateway_manager, {"battery_blocks": []}, gateway_id)
+
+    assert "nominal_full_pack_energy" not in result
+    assert mock_gateway_manager._energy_debounce[gateway_id]["accepted"] == {}
+
+
+@pytest.mark.asyncio
+async def test_polling_debounces_transient_battery_energy_halving(
+    mock_gateway_manager, mock_pypowerwall
+):
+    """The debounce runs in the poll path: a halved aggregate never reaches cache."""
+    from app.models.gateway import Gateway, GatewayStatus, PowerwallData
+
+    gateway = Gateway(
+        id="energy-blip",
+        name="Energy Blip Test",
+        host="192.168.1.100",
+        gw_pwd="password123",
+    )
+    mock_gateway_manager.gateways["energy-blip"] = gateway
+    mock_gateway_manager.connections["energy-blip"] = mock_pypowerwall
+    mock_gateway_manager.cache["energy-blip"] = GatewayStatus(
+        gateway=gateway, online=False
+    )
+    mock_gateway_manager._last_successful_data["energy-blip"] = PowerwallData(
+        system_status=_energy_debounce_status(27000, 25000),
+        timestamp=1111.0,
+    )
+
+    # First poll establishes the true values through the debounce.
+    mock_pypowerwall.system_status.return_value = _energy_debounce_status(
+        27000, 25000
+    )
+    mock_pypowerwall.vitals.return_value = {}
+    mock_pypowerwall.tedapi.get_config.return_value = {}
+
+    await mock_gateway_manager._poll_gateway("energy-blip")
+
+    # Next poll: halved aggregate, per-battery blocks still reporting full
+    # values — exactly the transient gateway aggregate glitch from #235.
+    mock_pypowerwall.system_status.return_value = _energy_debounce_status(
+        13500, 12500
+    )
+
+    await mock_gateway_manager._poll_gateway("energy-blip")
+
+    status = mock_gateway_manager.get_gateway("energy-blip")
+    assert status.online is True
+    assert status.data.system_status["nominal_full_pack_energy"] == 27000
+    assert status.data.system_status["nominal_energy_remaining"] == 25000

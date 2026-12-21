@@ -347,6 +347,10 @@ class GatewayManager:
         # Gateways whose current vitals were copied from the previous poll by
         # the multi-PW guard: not fresh readings, so not recorded as history.
         self._vitals_preserved: Set[str] = set()
+        # Battery energy debounce state (issue #235): per-gateway
+        # hold-and-confirm tracking for nominal_full_pack_energy /
+        # nominal_energy_remaining.
+        self._energy_debounce: Dict[str, Dict[str, Any]] = {}
 
         # TEDAPI SolarOnly fallback tracking (per gateway).
         # Distinct from _consecutive_failures: is_degraded = transient transport
@@ -466,6 +470,27 @@ class GatewayManager:
     # partial data through.  Prevents stale follower data from living forever.
     _PRESERVE_STALENESS_CAP = 3
 
+    # Battery energy debounce (issue #235): the gateway's own aggregate
+    # (nominal_full_pack_energy / nominal_energy_remaining) can transiently
+    # step to a fraction of the correct value for a few polls while the
+    # per-battery blocks stay correct. A step change larger than half a single
+    # pack's capacity, or 25% of the previous value (the low-charge case where
+    # halving is a small absolute change), is held at the previous value until
+    # it either persists for _ENERGY_CONFIRM_SECONDS (accepted as real, e.g. a
+    # battery going offline) or reverts (blip discarded). Normal drift from
+    # cycling and degradation always passes straight through.
+    _ENERGY_DEBOUNCE_FIELDS = (
+        "nominal_full_pack_energy",
+        "nominal_energy_remaining",
+    )
+    _ENERGY_SUSPECT_RELATIVE = 0.25
+    _ENERGY_SUSPECT_HALF_PACK = 0.5
+    _ENERGY_CONFIRM_SECONDS = 60.0
+    # Reset tracking (accept the next value immediately) when polls have been
+    # missing this long — offline, backoff, restart — so post-outage values
+    # are not held against a stale reference.
+    _ENERGY_GAP_RESET_SECONDS = 90.0
+
     # Consecutive cloud-control call failures before the hybrid cloud link
     # is reported "unavailable" rather than "degraded" (issue #87). Mirrors
     # the TEDAPI fallback threshold so both links use the same convention.
@@ -566,6 +591,146 @@ class GatewayManager:
         else:
             # Current poll was complete — reset staleness.
             self._preserve_stale_count.pop(stale_key, None)
+
+        return data
+
+    @staticmethod
+    def _to_float(value: Any) -> Optional[float]:
+        """Coerce a gateway energy value to float; bools and junk give None."""
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value)
+
+    @staticmethod
+    def _estimate_pack_capacity(
+        system_status: Dict[str, Any],
+    ) -> Optional[float]:
+        """Estimate a single battery pack's capacity (Wh) from battery blocks."""
+        blocks = system_status.get("battery_blocks")
+        if not isinstance(blocks, list):
+            return None
+        values = [
+            capacity
+            for block in blocks
+            if isinstance(block, dict)
+            for capacity in [
+                GatewayManager._to_float(block.get("nominal_full_pack_energy"))
+            ]
+            if capacity is not None and capacity > 0
+        ]
+        return sum(values) / len(values) if values else None
+
+    def _debounce_battery_energy(
+        self, gateway_id: str, data: PowerwallData
+    ) -> PowerwallData:
+        """Hold-and-confirm filter for the top-level battery energy values (#235).
+
+        When the controller aggregate briefly counts only the primary, both
+        nominal_full_pack_energy and nominal_energy_remaining step to a
+        fraction of their true value and then recover on their own — while the
+        per-battery blocks keep reporting correct values. Without this filter
+        every consumer (REST, MQTT, HA discovery, WebSocket) sees a halved
+        capacity and charge that bounces back.
+
+        A step change larger than half a single pack's capacity or 25% of the
+        previous value is held at the previous value. The held value is
+        accepted as real once it persists for _ENERGY_CONFIRM_SECONDS (a
+        battery actually going offline, a genuine capacity change) or once it
+        keeps drifting farther from the previous value; a blip that reverts is
+        discarded. Small changes always pass straight through. Only the two
+        top-level aggregate fields are touched — per-battery block values are
+        served exactly as reported.
+        """
+        status = data.system_status
+        if not isinstance(status, dict):
+            return data
+
+        now = time.time()
+        state = self._energy_debounce.get(gateway_id)
+        if state is None:
+            state = {"accepted": {}, "pending": {}, "last_poll": now}
+            self._energy_debounce[gateway_id] = state
+
+        # Polls went missing (offline / backoff): drop the stale reference so
+        # the next value is accepted immediately.
+        if now - state["last_poll"] > self._ENERGY_GAP_RESET_SECONDS:
+            state["accepted"].clear()
+            state["pending"].clear()
+        state["last_poll"] = now
+
+        pack_wh = self._estimate_pack_capacity(status)
+
+        for field in self._ENERGY_DEBOUNCE_FIELDS:
+            new = self._to_float(status.get(field))
+            if new is None:
+                # Field missing this poll — restart tracking when it returns.
+                state["accepted"].pop(field, None)
+                state["pending"].pop(field, None)
+                continue
+
+            last = state["accepted"].get(field)
+            if last is None:
+                state["accepted"][field] = new
+                continue
+
+            change = abs(new - last)
+            relative = self._ENERGY_SUSPECT_RELATIVE * abs(last)
+            suspect = change > relative or (
+                pack_wh is not None
+                and change > self._ENERGY_SUSPECT_HALF_PACK * pack_wh
+            )
+
+            if suspect:
+                pending = state["pending"].get(field)
+                if (
+                    pending is not None
+                    and abs(new - last) > abs(pending["value"] - last)
+                ):
+                    # The value keeps moving away from the accepted value —
+                    # real drift that crossed the threshold, not a step.
+                    state["accepted"][field] = new
+                    state["pending"].pop(field, None)
+                    continue
+                if (
+                    pending is not None
+                    and pending["value"] == new
+                    and now - pending["since"] >= self._ENERGY_CONFIRM_SECONDS
+                ):
+                    # The new value persisted — accept it as a real change.
+                    state["accepted"][field] = new
+                    state["pending"].pop(field, None)
+                    logger.warning(
+                        "Battery %s for %s settled at %.0f Wh after %.0fs — "
+                        "accepting as a real change",
+                        field,
+                        gateway_id,
+                        new,
+                        self._ENERGY_CONFIRM_SECONDS,
+                    )
+                    continue
+                if pending is None:
+                    logger.warning(
+                        "Holding transient battery %s for %s: %.0f Wh -> %.0f Wh",
+                        field,
+                        gateway_id,
+                        last,
+                        new,
+                    )
+                if pending is None or pending["value"] != new:
+                    state["pending"][field] = {"value": new, "since": now}
+                status[field] = last
+            else:
+                # Within normal drift — pass through; also ends any hold.
+                pending = state["pending"].get(field)
+                if pending is not None:
+                    logger.info(
+                        "Battery %s for %s recovered to %.0f Wh — blip discarded",
+                        field,
+                        gateway_id,
+                        new,
+                    )
+                    state["pending"].pop(field, None)
+                state["accepted"][field] = new
 
         return data
 
@@ -1945,7 +2110,11 @@ class GatewayManager:
             return data
         # Guard against partial TEDAPI follower snapshots replacing a complete
         # multi-Powerwall view for a single poll cycle.
-        return self._preserve_complete_multi_pw_snapshot(gateway_id, data)
+        data = self._preserve_complete_multi_pw_snapshot(gateway_id, data)
+        # Hold transient battery energy step changes at their previous value
+        # (issue #235) before the data reaches the cache and every consumer
+        # (REST, MQTT, HA discovery, WebSocket).
+        return self._debounce_battery_energy(gateway_id, data)
 
     def _new_cloud_read_state(self) -> Dict[str, Any]:
         """Create the per-gateway cloud read fallback state."""
