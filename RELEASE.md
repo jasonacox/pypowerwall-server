@@ -2,6 +2,22 @@
 
 ## Version History
 
+### [0.18.3] - Upcoming
+
+**Fixed:**
+- **Transient battery capacity/charge dropouts no longer reach consumers** -
+  the gateway's own aggregate (`nominal_full_pack_energy` /
+  `nominal_energy_remaining`) can briefly report only the primary's
+  contribution for a few polls and then recover, while the per-battery
+  blocks stay correct. Home Assistant and direct API users saw Total Battery
+  Capacity and Current Battery Charge halve and bounce back. The poll cache
+  now holds large step changes (more than half a single pack's capacity, or
+  25% of the previous value) at their previous value: a blip that reverts is
+  discarded, a change that persists for 60s or keeps drifting is accepted as
+  real (e.g. a battery going offline). Normal cycling drift and slow
+  degradation always pass straight through, and per-battery block values are
+  served exactly as reported (#235).
+
 ### [0.18.2] - 2026-12-18
 
 Solar strings, inverter power and per-Powerwall power and voltage are back on gateway
