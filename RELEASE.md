@@ -14,6 +14,14 @@
   `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
   startup log.
 
+### [0.18.3] - Upcoming
+
+**Changed:**
+- **Cloud energy refresh log includes all lifetime counters** - the periodic
+  `Cloud energy refreshed` INFO line now reports lifetime solar generation,
+  battery charge/discharge and home usage in addition to grid import/export;
+  missing counters are shown as `n/a`. (#231)
+
 ### [0.18.2] - 2026-12-18
 
 Solar strings, inverter power and per-Powerwall power and voltage are back on gateway
