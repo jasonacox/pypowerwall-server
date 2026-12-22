@@ -655,6 +655,102 @@ async def test_refresh_cloud_energy_caches_totals(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_refresh_cloud_energy_logs_all_totals(monkeypatch, caplog):
+    gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
+    totals = {
+        "grid_import": 11100.0,
+        "grid_export": 22200.0,
+        "solar_generation": 33300.0,
+        "battery_charge": 44400.0,
+        "battery_discharge": 55500.0,
+        "home_usage": 66600.0,
+    }
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(
+        gm_module, "fetch_cloud_energy", lambda cloud, timeout=None: totals
+    )
+
+    try:
+        with caplog.at_level("INFO"):
+            assert await gm._refresh_cloud_energy("gw", Mock()) is True
+    finally:
+        gm._executor.shutdown(wait=True)
+
+    assert (
+        "Cloud energy refreshed for gw: lifetime grid import 11.1 kWh, "
+        "lifetime grid export 22.2 kWh, lifetime solar generation 33.3 kWh, "
+        "lifetime battery charge 44.4 kWh, lifetime battery discharge 55.5 kWh, "
+        "lifetime home usage 66.6 kWh"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refresh_cloud_energy_logs_missing_totals_as_na(monkeypatch, caplog):
+    gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
+    totals = {
+        "grid_import": 11100.0,
+        "grid_export": 22200.0,
+        "battery_charge": 44400.0,
+        "battery_discharge": 55500.0,
+        "home_usage": 66600.0,
+    }
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(
+        gm_module, "fetch_cloud_energy", lambda cloud, timeout=None: totals
+    )
+
+    try:
+        with caplog.at_level("INFO"):
+            assert await gm._refresh_cloud_energy("gw", Mock()) is True
+    finally:
+        gm._executor.shutdown(wait=True)
+
+    assert (
+        "Cloud energy refreshed for gw: lifetime grid import 11.1 kWh, "
+        "lifetime grid export 22.2 kWh, lifetime solar generation n/a, "
+        "lifetime battery charge 44.4 kWh, lifetime battery discharge 55.5 kWh, "
+        "lifetime home usage 66.6 kWh"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_refresh_cloud_energy_logs_retained_totals(monkeypatch, caplog):
+    gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
+    gm._cloud_energy_totals["gw"] = {"solar_generation": 99900.0}
+    gm._cloud_energy_updated["gw"] = 1.0
+    totals = {
+        "grid_import": 11100.0,
+        "grid_export": 22200.0,
+        "battery_charge": 44400.0,
+        "battery_discharge": 55500.0,
+        "home_usage": 66600.0,
+    }
+    gm_module = importlib.import_module("app.core.gateway_manager")
+    monkeypatch.setattr(
+        gm_module, "fetch_cloud_energy", lambda cloud, timeout=None: totals
+    )
+    monkeypatch.setattr(settings, "cloud_energy", False)
+
+    try:
+        with caplog.at_level("INFO"):
+            assert await gm._refresh_cloud_energy("gw", Mock()) is True
+    finally:
+        gm._executor.shutdown(wait=True)
+
+    assert gm._cloud_energy_totals["gw"]["solar_generation"] == 99900.0
+    assert (
+        "Cloud energy refreshed for gw: lifetime grid import 11.1 kWh, "
+        "lifetime grid export 22.2 kWh, lifetime solar generation 99.9 kWh, "
+        "lifetime battery charge 44.4 kWh, lifetime battery discharge 55.5 kWh, "
+        "lifetime home usage 66.6 kWh"
+    ) in caplog.text
+    assert "lifetime solar generation n/a" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_refresh_cloud_energy_wrapper_timeout_tracks_history_timeout(
     monkeypatch,
 ):
