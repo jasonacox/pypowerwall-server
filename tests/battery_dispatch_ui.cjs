@@ -7,6 +7,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../app/static/js/battery-dispatch.js'), 'utf8');
 const consoleSource = fs.readFileSync(path.join(__dirname, '../app/static/index.html'), 'utf8');
+const formattedFiveThousand = (5000).toLocaleString();
 
 function consoleFunction(name) {
     // Run the actual Console functions so their availability wiring is covered
@@ -177,9 +178,25 @@ for (const [direction, watts] of [['discharge', 5000], ['charge', -5000]]) {
         await f.fire('form', 'submit');
         assert.deepEqual(f.requests, [{ route: 'dispatch', body: { power_watts: watts, duration_seconds: 30 }, auth: 'test-token' }]);
         assert.equal(f.remembered, 'test-token');
-        assert.match(f.message, new RegExp(`^${direction === 'charge' ? 'Charge' : 'Discharge'} at 5,000 W accepted, until about `));
+        assert.ok(f.message.startsWith(`${direction === 'charge' ? 'Charge' : 'Discharge'} at ${formattedFiveThousand} W accepted, until about `), f.message);
         assert.match(f.message, /actual battery power/);
         assert.equal(f.confirmations.length, 1);
+    });
+}
+
+// 10,000 W gets a separator even in locales where 5,000 does not
+// (es-ES/pl-PL), so a dropped toLocaleString() is caught there too.
+for (const direction of ['discharge', 'charge']) {
+    test(`larger watt values keep locale formatting (${direction})`, async () => {
+        const f = fixture();
+        f.controller.setAvailable(true);
+        f.setDirection(direction);
+        f.elements['control-dispatch-power'].value = '10000';
+        await f.fire('form', 'submit');
+        const formatted = (10000).toLocaleString();
+        assert.ok(f.confirmations[0].body.includes(`${formatted} W for 30 seconds`), f.confirmations[0].body);
+        assert.ok(f.message.startsWith(`${direction === 'charge' ? 'Charge' : 'Discharge'} at ${formatted} W accepted, until about `), f.message);
+        assert.match(f.message, /actual battery power/);
     });
 }
 
@@ -202,7 +219,7 @@ test('discharge confirmation warns about export and backup reserve; cancelling s
     await f.fire('form', 'submit');
     assert.equal(f.confirmations.length, 1);
     const dialog = f.confirmations[0];
-    assert.match(dialog.body, /5,000 W for 30 seconds/);
+    assert.ok(dialog.body.includes(`${formattedFiveThousand} W for 30 seconds`), dialog.body);
     assert.match(dialog.body, /export electricity to the grid/);
     assert.match(dialog.body, /Solar or Never/);
     assert.match(dialog.body, /below your Backup Reserve/);
@@ -340,7 +357,7 @@ test('charge confirmation warns about grid draw and Grid Charging; cancelling se
     await f.fire('form', 'submit');
     const dialog = f.confirmations[0];
     assert.equal(dialog.title, 'Start battery charge?');
-    assert.match(dialog.body, /5,000 W for 30 seconds/);
+    assert.ok(dialog.body.includes(`${formattedFiveThousand} W for 30 seconds`), dialog.body);
     assert.match(dialog.body, /draw power from the grid/);
     assert.match(dialog.body, /Grid Charging/);
     assert.match(dialog.body, /Use at your own risk/);
