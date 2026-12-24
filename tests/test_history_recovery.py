@@ -1,0 +1,178 @@
+"""A damaged history database is kept aside and replaced; anything else isn't."""
+
+import asyncio
+import os
+import sqlite3
+import time
+
+import pytest
+
+from app.core import timeseries
+from app.core.timeseries import TimeSeriesStore
+
+
+async def _record(store, count=3, start=0):
+    now = time.time() - 60
+    for i in range(start, start + count):
+        await store.record_sample("g", now + i, 100.0, 200.0, 0.0, 100.0, 50.0, "UTC")
+
+
+async def _samples(store):
+    return len((await store.get_samples(gateway="g"))["samples"])
+
+
+def _kept(tmp_path):
+    return sorted(
+        p.name
+        for p in tmp_path.glob("ts.db.damaged-*")
+        if not p.name.endswith(("-wal", "-shm"))
+    )
+
+
+async def _healthy_file(path, count=200, start=0):
+    store = TimeSeriesStore(str(path))
+    await _record(store, count, start)
+    await store.stop()
+
+
+def _garbage(path):
+    path.write_bytes(os.urandom(50_000))
+
+
+def _truncated(path):
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [_garbage, _truncated])
+async def test_damaged_file_is_kept_and_history_restarts(tmp_path, damage):
+    path = tmp_path / "ts.db"
+    await _healthy_file(path)
+    damage(path)
+    before = path.read_bytes()
+
+    store = TimeSeriesStore(str(path))
+    try:
+        await _record(store, 4)  # the first write finds the damage
+        assert await _samples(store) == 3
+        kept = _kept(tmp_path)
+        assert len(kept) == 1
+        assert (tmp_path / kept[0]).read_bytes() == before
+    finally:
+        await store.stop()
+
+    reopened = TimeSeriesStore(str(path))
+    try:
+        assert await _samples(reopened) == 3
+        assert _kept(tmp_path) == kept
+    finally:
+        await reopened.stop()
+
+
+@pytest.mark.asyncio
+async def test_query_that_finds_damage_starts_recovery(tmp_path):
+    """Damage in old rows breaks the charts while new samples still save."""
+    path = tmp_path / "ts.db"
+    await _healthy_file(path, 2000, start=-3000)
+    conn = sqlite3.connect(path)
+    roots = [r[0] for r in conn.execute("SELECT rootpage FROM sqlite_master")]
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    conn.close()
+    store = TimeSeriesStore(str(path))
+    assert (await store.get_samples(limit=1))["count"] == 1  # reader is open
+    with open(path, "r+b") as f:
+        middle = range(max(roots) + 5, pages - 5)
+        assert len(middle) > 10
+        for page in middle:
+            f.seek((page - 1) * 4096)
+            f.write(os.urandom(4096))
+    try:
+        await _record(store, 1)
+        assert store._write_failures == 0  # recording doesn't notice
+        with pytest.raises(sqlite3.DatabaseError):
+            await store.get_samples(limit=10_000)
+        await _record(store, 3)
+        assert len(_kept(tmp_path)) == 1
+        assert (await store.get_samples(limit=10_000))["count"] == 3
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_damage_while_running_with_a_reader_open(tmp_path):
+    path = tmp_path / "ts.db"
+    store = TimeSeriesStore(str(path))
+    signal = {("PW1", "temp"): 25.0}
+    now = time.time()
+    try:
+        await _record(store, 5)
+        assert await store.record_signal_sample("g", now - 600, signal)
+        assert await _samples(store) == 5  # opens the read connection
+        store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with open(path, "r+b") as f:
+            f.write(os.urandom(path.stat().st_size))
+        store._damaged = True
+        queries = [_samples(store) for _ in range(20)]
+        results = await asyncio.gather(
+            _record(store, 3, start=10), *queries, return_exceptions=True
+        )
+        assert results[0] is None  # recording never raises
+        for result in results[1:]:  # a query can still hit the old file
+            assert isinstance(result, sqlite3.DatabaseError) or result <= 5
+        assert await _samples(store) == 3  # the new file, not the old one
+        assert await store.record_signal_sample("g", now, signal)
+        series = (await store.get_signal_series())["series"]
+        assert [s["metric"] for s in series] == ["temp"]
+        assert len(_kept(tmp_path)) == 1
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_sound_file_is_never_moved(tmp_path):
+    """A passing read error reported as damage keeps the history."""
+    store = TimeSeriesStore(str(tmp_path / "ts.db"))
+    try:
+        await _record(store, 3)
+        store._note_write_failure(sqlite3.DatabaseError("malformed"))
+        assert store._damaged
+        await _record(store, 2, start=10)
+        assert await _samples(store) == 5
+        assert _kept(tmp_path) == []
+    finally:
+        await store.stop()
+
+
+@pytest.mark.parametrize(
+    "code, message, damaged",
+    [
+        (13, "database or disk is full", False),
+        (5, "database is locked", False),
+        (10, "disk I/O error", False),
+        (11, "database disk image is malformed", True),
+        (26, "file is not a database", True),
+    ],
+)
+def test_only_damage_counts_as_damage(code, message, damaged):
+    error = sqlite3.DatabaseError(message)  # Python 3.10: message only
+    assert timeseries._is_damage(error) is damaged
+    error.sqlite_errorcode = code
+    assert timeseries._is_damage(error) is damaged
+
+
+@pytest.mark.asyncio
+async def test_stops_after_three_damaged_copies(tmp_path, caplog):
+    path = tmp_path / "ts.db"
+    for day in (1, 2, 3):
+        (tmp_path / f"ts.db.damaged-2026120{day}-000000").write_bytes(b"x")
+    _garbage(path)
+    before = path.read_bytes()
+    store = TimeSeriesStore(str(path))
+    try:
+        await _record(store, 5)
+        assert len(_kept(tmp_path)) == 3
+        assert path.read_bytes() == before
+        assert caplog.text.count("could not be moved") == 1
+    finally:
+        await store.stop()

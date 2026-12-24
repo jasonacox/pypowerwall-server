@@ -14,6 +14,12 @@
   `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
   startup log.
 
+**Fixed:**
+- **History recovers from a damaged database** - when a power cut or failing disk
+  damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
+  even after a restart. The server now keeps the damaged file as
+  `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over.
+
 ### [0.18.3] - Upcoming
 
 **Changed:**

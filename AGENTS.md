@@ -480,6 +480,15 @@ Update version in **both** files when releasing:
 
 Then change the `Upcoming` label in `RELEASE.md` to the release date.
 
+Before publishing to PyPI or Docker, or tagging, a maintainer or Sam must test the exact
+release commit on a real Powerwall and compare it with the last release:
+
+- over Wi-Fi TEDAPI and wired v1r, with the API routes returning matching data
+- at least 30 minutes each, watching for errors, memory growth and rising thread counts
+- read-only, unless a maintainer asks for a control test
+
+If the commit changes afterwards, test again.
+
 ## Issues Knowledge Base
 
 A local (git-ignored) knowledge base lives in `issues/`. Check `issues/index.md` for a table of known issues and their resolutions before investigating bugs — the root cause and fix may already be documented.
