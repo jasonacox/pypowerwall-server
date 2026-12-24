@@ -92,6 +92,9 @@ logger = logging.getLogger(__name__)
 # reading the field it wasn't given from the 5-second poll cache. Two
 # concurrent writes both see the same stale cache value and the last one to
 # land on the gateway clobbers whichever field it didn't own.
+# Threads per pool: one per gateway, plus the shared one for Tesla cloud calls
+_POOL_WORKERS = 10
+
 _WRITE_METHODS = frozenset(
     {
         "set_reserve",
@@ -121,6 +124,9 @@ _ISLANDING_METHODS = frozenset({"go_off_grid", "reconnect_grid"})
 # timed-out schedule or cancel that is still running, or a cleanup could
 # decide on stale events and cancel the event that just got scheduled.
 _LOCKED_READS = frozenset({"get_backup_events"})
+
+# FleetAPI requests can be billable, so polls read it at most this often.
+_FLEETAPI_READ_INTERVAL = 30.0  # seconds
 
 # Cloud energy refresh failures back off exponentially, but the exponent must
 # stay bounded: 2 ** (failures - 1) overflows a float after ~1023 failures,
@@ -333,7 +339,7 @@ class GatewayManager:
         self._consecutive_failures: Dict[str, int] = {}  # Track failure count
         self._next_poll_time: Dict[
             str, float
-        ] = {}  # Track when to poll next (Unix timestamp)
+        ] = {}  # When to poll next (time.monotonic(); 0 = now)
         # Battery hardware per gateway (True = Powerwall 3), learned from
         # tedapi_config; hardware can't change while the server runs.
         self._hw_pw3: Dict[str, bool] = {}
@@ -366,9 +372,12 @@ class GatewayManager:
         self._tedapi_probe_failures: Dict[str, int] = {}
         self._probe_tasks: Dict[str, asyncio.Task] = {}  # Per-gateway TEDAPI probe tasks
 
-        # Dedicated thread pool for blocking pypowerwall operations
-        # Will be sized during initialize() based on gateway count
+        # Threads for blocking calls. Each gateway gets its own pool (created
+        # in initialize()): a gateway that stops answering can hold its threads
+        # long after we stop waiting, and must not starve the others. The
+        # shared pool runs Tesla cloud calls and state file writes.
         self._executor: Optional[ThreadPoolExecutor] = None
+        self._gateway_executors: Dict[str, ThreadPoolExecutor] = {}
 
         # Serializes concurrent write operations to prevent set_operation()
         # from reading stale cache when two control calls race.
@@ -406,7 +415,7 @@ class GatewayManager:
         # Opt-in cloud read fallback state and the lock that serializes its
         # full cloud reads. Cloud writes keep their existing finality path.
         self._cloud_read_state: Dict[str, Dict] = {}
-        self._next_cloud_read_time: Dict[str, float] = {}
+        self._next_cloud_read_time: Dict[str, float] = {}  # time.monotonic()
         # True when PW_CLOUD_READ_FALLBACK is the only reason the shared
         # cloud connection exists (no PW_CONTROL_SECRET, no PW_CLOUD_HYBRID,
         # no PW_CLOUD_ENERGY).
@@ -448,6 +457,11 @@ class GatewayManager:
         self._cloud_grid_charging_time: Optional[float] = None
         self._cloud_grid_export: Optional[str] = None
         self._cloud_grid_export_time: Optional[float] = None
+        # FleetAPI values that polls reuse until _hybrid_held_until, and when
+        # holding may start again after a write (see _hybrid_cloud_value)
+        self._hybrid_held: Dict[str, Any] = {}
+        self._hybrid_held_until = 0.0
+        self._hybrid_settle_until = 0.0
 
     @staticmethod
     def _expected_battery_block_count(data: Optional[PowerwallData]) -> int:
@@ -611,16 +625,17 @@ class GatewayManager:
                     "wifi_host and rsa_key_path; the flag has no effect"
                 )
 
-        # Size thread pool based on gateway count
-        # Formula: max(10, num_gateways * 3) to support concurrent API calls
-        num_gateways = len(gateway_configs)
-        pool_size = max(10, num_gateways * 3)
+        # Threads start only when needed, so an idle pool costs nothing
         self._executor = ThreadPoolExecutor(
-            max_workers=pool_size, thread_name_prefix="pypowerwall"
+            max_workers=_POOL_WORKERS, thread_name_prefix="pypowerwall"
         )
-        logger.info(
-            f"Thread pool initialized with {pool_size} workers for {num_gateways} gateway(s)"
-        )
+        self._gateway_executors = {
+            config.id: ThreadPoolExecutor(
+                max_workers=_POOL_WORKERS,
+                thread_name_prefix=f"pypowerwall-{config.id}",
+            )
+            for config in gateway_configs
+        }
 
         for config in gateway_configs:
             try:
@@ -1052,6 +1067,10 @@ class GatewayManager:
         )
         return False
 
+    def _executor_for(self, gateway_id: str) -> Optional[ThreadPoolExecutor]:
+        """The gateway's own thread pool, or the shared one if it has none."""
+        return self._gateway_executors.get(gateway_id, self._executor)
+
     async def _cancel_task_with_retry(
         self,
         task: asyncio.Task,
@@ -1136,9 +1155,10 @@ class GatewayManager:
         await get_timeseries_store().stop()
         reset_timeseries_store()
 
-        # Shutdown thread pool executor
-        if self._executor:
-            self._executor.shutdown(wait=False)
+        # Shutdown thread pools
+        for executor in (self._executor, *self._gateway_executors.values()):
+            if executor:
+                executor.shutdown(wait=False)
         logger.info("Gateway manager shutdown complete")
 
     async def _poll_gateway_loop(self, gateway_id: str):
@@ -1175,7 +1195,7 @@ class GatewayManager:
             try:
                 await self._maybe_cloud_read(gateway_id)
                 due = self._next_cloud_read_time.get(gateway_id)
-                delay = due - time.time() if due else self._poll_interval
+                delay = due - time.monotonic() if due else self._poll_interval
                 await asyncio.sleep(min(max(delay, 0.5), self._poll_interval))
             except asyncio.CancelledError:
                 break
@@ -1457,6 +1477,8 @@ class GatewayManager:
 
         # Run blocking pypowerwall calls in dedicated executor with timeout protection
         loop = asyncio.get_running_loop()
+        # A cloud fallback read uses the shared Tesla connection
+        executor = self._executor if cloud_fallback else self._executor_for(gateway_id)
 
         # Basic LAN is decided on connect from a failed /api/status, which a
         # Powerwall 2 can also hit transiently. Re-check now and then: once
@@ -1468,7 +1490,7 @@ class GatewayManager:
         if basic_lan and now >= due:
             try:
                 full_api = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.is_connected),
+                    loop.run_in_executor(executor, pw.is_connected),
                     timeout=step_timeout,
                 )
             except (asyncio.TimeoutError, Exception):
@@ -1487,7 +1509,7 @@ class GatewayManager:
         try:
             aggregates = await asyncio.wait_for(
                 loop.run_in_executor(
-                    self._executor, pw.poll, "/api/meters/aggregates"
+                    executor, pw.poll, "/api/meters/aggregates"
                 ),
                 timeout=long_timeout,
             )
@@ -1534,14 +1556,14 @@ class GatewayManager:
         if not basic_lan:
             try:
                 data.vitals = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.vitals), timeout=long_timeout
+                    loop.run_in_executor(executor, pw.vitals), timeout=long_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Vitals not available for {gateway_id}: {e}")
 
             try:
                 data.strings = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.strings), timeout=long_timeout
+                    loop.run_in_executor(executor, pw.strings), timeout=long_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Strings not available for {gateway_id}: {e}")
@@ -1549,7 +1571,7 @@ class GatewayManager:
         # Try to get additional data
         try:
             data.soe_raw = await asyncio.wait_for(
-                loop.run_in_executor(self._executor, pw.level), timeout=step_timeout
+                loop.run_in_executor(executor, pw.level), timeout=step_timeout
             )
             data.soe = raw_to_tesla_battery_percent(data.soe_raw)
         except (asyncio.TimeoutError, Exception) as e:
@@ -1558,35 +1580,35 @@ class GatewayManager:
         if not basic_lan:
             try:
                 data.freq = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.freq), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.freq), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Frequency not available for {gateway_id}: {e}")
 
             try:
                 data.status = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.status), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.status), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Status not available for {gateway_id}: {e}")
 
             try:
                 data.version = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.version), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.version), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Version not available for {gateway_id}: {e}")
 
             try:
                 data.din = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.din), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.din), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"DIN not available for {gateway_id}: {e}")
 
             try:
                 data.uptime = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.uptime), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.uptime), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Uptime not available for {gateway_id}: {e}")
@@ -1597,7 +1619,7 @@ class GatewayManager:
             # Try to get alerts (for caching)
             try:
                 data.alerts = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.alerts), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.alerts), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Alerts not available for {gateway_id}: {e}")
@@ -1605,7 +1627,7 @@ class GatewayManager:
             # Try to get temps (for caching)
             try:
                 data.temps = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.temps), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.temps), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Temps not available for {gateway_id}: {e}")
@@ -1613,7 +1635,7 @@ class GatewayManager:
             # Try to get site name (for caching)
             try:
                 data.site_name = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.site_name), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.site_name), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"Site name not available for {gateway_id}: {e}")
@@ -1628,7 +1650,7 @@ class GatewayManager:
                 ok = False
                 try:
                     site_info = await asyncio.wait_for(
-                        loop.run_in_executor(self._executor, pw.poll, "/api/site_info"), timeout=step_timeout
+                        loop.run_in_executor(executor, pw.poll, "/api/site_info"), timeout=step_timeout
                     )
                     if isinstance(site_info, dict):
                         self._site_info[gateway_id] = site_info
@@ -1657,7 +1679,7 @@ class GatewayManager:
         try:
             if hasattr(pw, "tedapi") and pw.tedapi and hasattr(pw.tedapi, "get_config"):
                 tedapi_config = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.tedapi.get_config),
+                    loop.run_in_executor(executor, pw.tedapi.get_config),
                     timeout=long_timeout,
                 )
                 if tedapi_config and isinstance(tedapi_config, dict):
@@ -1684,7 +1706,7 @@ class GatewayManager:
         # Try to get grid status (for caching)
         try:
             data.grid_status = await asyncio.wait_for(
-                loop.run_in_executor(self._executor, pw.grid_status), timeout=step_timeout
+                loop.run_in_executor(executor, pw.grid_status), timeout=step_timeout
             )
         except (asyncio.TimeoutError, Exception) as e:
             logger.debug(f"Grid status not available for {gateway_id}: {e}")
@@ -1693,7 +1715,7 @@ class GatewayManager:
         try:
             grid_status_response = await asyncio.wait_for(
                 loop.run_in_executor(
-                    self._executor, pw.poll, "/api/system_status/grid_status"
+                    executor, pw.poll, "/api/system_status/grid_status"
                 ),
                 timeout=step_timeout,
             )
@@ -1729,80 +1751,14 @@ class GatewayManager:
             # hybrid cloud-control connection is available, refresh mode/reserve
             # from the cloud so the Console reflects the real system state.
             if self._hybrid_reads_enabled():
-                try:
-                    cloud_mode = await self.cloud_control(
-                        "get_mode", timeout=step_timeout
-                    )
-                    if cloud_mode:
-                        data.mode = cloud_mode
-                        # Remember the last cloud-sourced value so /api/operation
-                        # can serve it stale-marked (not silently frozen) if the
-                        # cloud link later drops (issue #87).
-                        self._cloud_mode = cloud_mode
-                        self._cloud_mode_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Operation mode not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    cloud_reserve = await self.cloud_control(
-                        "get_reserve", timeout=step_timeout, scale=True
-                    )
-                    if cloud_reserve is not None:
-                        data.reserve = cloud_reserve
-                        self._cloud_reserve = cloud_reserve
-                        self._cloud_reserve_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Reserve not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    # Supplementary read: must not disturb the cloud-link
-                    # health counters (issue #87) — those stay driven by the
-                    # mode/reserve path so failure thresholds keep their
-                    # 2-calls-per-cycle semantics.
-                    grid_func = (
-                        getattr(self._cloud_control, "get_grid_charging", None)
-                        if _grid_controls_supported(self._cloud_control)
-                        else None
-                    )
-                    if grid_func is not None:
-                        cloud_grid_charging = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, grid_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_charging, bool):
-                            data.grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Grid charging not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    # Same supplementary-read contract as grid charging above.
-                    export_func = (
-                        getattr(self._cloud_control, "get_grid_export", None)
-                        if _grid_controls_supported(self._cloud_control)
-                        else None
-                    )
-                    if export_func is not None:
-                        cloud_grid_export = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, export_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_export, str) and cloud_grid_export:
-                            data.grid_export = cloud_grid_export
-                            self._cloud_grid_export = cloud_grid_export
-                            self._cloud_grid_export_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Grid export unavailable via cloud for {gateway_id}: {e}"
-                    )
+                for name in ("mode", "reserve", "grid_charging", "grid_export"):
+                    value = await self._hybrid_cloud_value(name, step_timeout)
+                    if value is not None:
+                        setattr(data, name, value)
         if not basic_lan:
             try:
                 data.mode = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.get_mode),
+                    loop.run_in_executor(executor, pw.get_mode),
                     timeout=step_timeout,
                 )
             except (asyncio.TimeoutError, Exception) as e:
@@ -1812,10 +1768,10 @@ class GatewayManager:
             try:
                 # Request the Tesla App scaled reserve setting (scale=True)
                 data.reserve = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, lambda: pw.get_reserve(scale=True)), timeout=step_timeout
+                    loop.run_in_executor(executor, lambda: pw.get_reserve(scale=True)), timeout=step_timeout
                 )
                 data.time_remaining = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.get_time_remaining),
+                    loop.run_in_executor(executor, pw.get_time_remaining),
                     timeout=step_timeout,
                 )
             except (asyncio.TimeoutError, Exception) as e:
@@ -1834,26 +1790,15 @@ class GatewayManager:
                 local_grid_charging = None
                 if _grid_controls_supported(pw):
                     local_grid_charging = await asyncio.wait_for(
-                        loop.run_in_executor(self._executor, pw.get_grid_charging),
+                        loop.run_in_executor(executor, pw.get_grid_charging),
                         timeout=step_timeout,
                     )
                 if isinstance(local_grid_charging, bool):
                     data.grid_charging = local_grid_charging
-                elif (
-                    local_grid_charging is None
-                    and self._hybrid_reads_enabled()
-                    and _grid_controls_supported(self._cloud_control)
-                ):
-                    grid_func = getattr(self._cloud_control, "get_grid_charging", None)
-                    if grid_func is not None:
-                        cloud_grid_charging = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, grid_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_charging, bool):
-                            data.grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging_time = time.time()
+                elif local_grid_charging is None and self._hybrid_reads_enabled():
+                    data.grid_charging = await self._hybrid_cloud_value(
+                        "grid_charging", step_timeout
+                    )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(
                     f"Grid charging not available for {gateway_id}: {e}"
@@ -1866,26 +1811,15 @@ class GatewayManager:
                 local_grid_export = None
                 if _grid_controls_supported(pw):
                     local_grid_export = await asyncio.wait_for(
-                        loop.run_in_executor(self._executor, pw.get_grid_export),
+                        loop.run_in_executor(executor, pw.get_grid_export),
                         timeout=step_timeout,
                     )
                 if isinstance(local_grid_export, str) and local_grid_export:
                     data.grid_export = local_grid_export
-                elif (
-                    local_grid_export is None
-                    and self._hybrid_reads_enabled()
-                    and _grid_controls_supported(self._cloud_control)
-                ):
-                    export_func = getattr(self._cloud_control, "get_grid_export", None)
-                    if export_func is not None:
-                        cloud_grid_export = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, export_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_export, str) and cloud_grid_export:
-                            data.grid_export = cloud_grid_export
-                            self._cloud_grid_export = cloud_grid_export
-                            self._cloud_grid_export_time = time.time()
+                elif local_grid_export is None and self._hybrid_reads_enabled():
+                    data.grid_export = await self._hybrid_cloud_value(
+                        "grid_export", step_timeout
+                    )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(
                     f"Grid export not available for {gateway_id}: {e}"
@@ -1894,7 +1828,7 @@ class GatewayManager:
             # Try to get system status for /pod endpoint (for caching)
             try:
                 data.system_status = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.system_status), timeout=step_timeout
+                    loop.run_in_executor(executor, pw.system_status), timeout=step_timeout
                 )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"System status not available for {gateway_id}: {e}")
@@ -1905,7 +1839,7 @@ class GatewayManager:
         try:
             if hasattr(pw, "tedapi") and pw.tedapi and hasattr(pw.tedapi, "get_fan_speeds"):
                 data.fan_speeds = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, pw.tedapi.get_fan_speeds),
+                    loop.run_in_executor(executor, pw.tedapi.get_fan_speeds),
                     timeout=step_timeout,
                 )
         except (asyncio.TimeoutError, Exception) as e:
@@ -1916,7 +1850,7 @@ class GatewayManager:
             try:
                 networks_result = await asyncio.wait_for(
                     loop.run_in_executor(
-                        self._executor, lambda: pw.poll("/api/networks")
+                        executor, lambda: pw.poll("/api/networks")
                     ),
                     timeout=step_timeout,
                 )
@@ -1934,7 +1868,7 @@ class GatewayManager:
             try:
                 powerwalls_result = await asyncio.wait_for(
                     loop.run_in_executor(
-                        self._executor, lambda: pw.poll("/api/powerwalls")
+                        executor, lambda: pw.poll("/api/powerwalls")
                     ),
                     timeout=step_timeout,
                 )
@@ -2092,12 +2026,80 @@ class GatewayManager:
     def _cloud_read_interval(self) -> float:
         """Cloud fallback cadence: PW_CACHE_EXPIRE, with a 30 s FleetAPI floor."""
         interval = max(1.0, float(self._poll_interval))
+        if self._cloud_is_fleetapi():
+            return max(interval, _FLEETAPI_READ_INTERVAL)
+        return interval
+
+    def _cloud_is_fleetapi(self) -> bool:
+        """True when the shared cloud connection uses FleetAPI."""
         cloud = self._cloud_control
-        fleetapi = bool(
+        return bool(
             getattr(cloud, "fleetapi", False)
             or getattr(cloud, "mode", None) == "fleetapi"
         )
-        return max(interval, 30.0) if fleetapi else interval
+
+    async def _hybrid_cloud_value(self, name: str, timeout: float) -> Optional[Any]:
+        """Read one setting for a local poll from the shared cloud connection.
+
+        On FleetAPI, polls reuse values for _FLEETAPI_READ_INTERVAL (#207).
+        They expire together, because one site_info request returns them all.
+        Failed reads are not held, so the next poll retries. Tesla can take a
+        moment to apply a write, so for the same time after one, every poll
+        reads again instead of holding a value from before the change.
+
+        Args:
+            name: "mode", "reserve", "grid_charging" or "grid_export".
+            timeout: Timeout for the read in seconds.
+
+        Returns:
+            The value, or None when it isn't available.
+        """
+        started = time.monotonic()
+        if started >= self._hybrid_held_until:
+            self._hybrid_held.clear()
+        if name in self._hybrid_held:
+            return self._hybrid_held[name]
+        value = None
+        try:
+            if name == "mode":
+                value = await self.cloud_control("get_mode", timeout=timeout) or None
+            elif name == "reserve":
+                value = await self.cloud_control(
+                    "get_reserve", timeout=timeout, scale=True
+                )
+            elif _grid_controls_supported(self._cloud_control):
+                # Not through cloud_control(): this extra read must not change
+                # the cloud-link health counters (#87), which follow the
+                # mode/reserve reads.
+                getter = getattr(self._cloud_control, f"get_{name}", None)
+                if getter is not None:
+                    value = await asyncio.wait_for(
+                        asyncio.get_running_loop().run_in_executor(
+                            self._executor, getter
+                        ),
+                        timeout=timeout,
+                    )
+                expected = bool if name == "grid_charging" else str
+                if not isinstance(value, expected) or value == "":
+                    value = None
+        except Exception as e:
+            logger.debug(f"{name} not available via the cloud connection: {e}")
+        if value is None:
+            return None
+        # Last known values, served stale-marked by /api/operation if the
+        # cloud link drops later (#87)
+        setattr(self, f"_cloud_{name}", value)
+        setattr(self, f"_cloud_{name}_time", time.time())
+        if self._cloud_is_fleetapi() and started >= self._hybrid_settle_until:
+            if not self._hybrid_held:
+                self._hybrid_held_until = started + _FLEETAPI_READ_INTERVAL
+            self._hybrid_held[name] = value
+        return value
+
+    def _hybrid_write_finished(self, _future: Any = None) -> None:
+        """Drop held cloud values after a cloud write and let it settle."""
+        self._hybrid_held.clear()
+        self._hybrid_settle_until = time.monotonic() + _FLEETAPI_READ_INTERVAL
 
     async def _maybe_cloud_read(self, gateway_id: str) -> Optional[bool]:
         """Read from cloud when fallback is due, independently of local backoff.
@@ -2116,7 +2118,7 @@ class GatewayManager:
             return None
         if not self._cloud_read_fallback_allowed(gateway_id):
             return None
-        now = time.time()
+        now = time.monotonic()
         if (
             gateway_id in self._cloud_read_inflight
             or now < self._next_cloud_read_time.get(gateway_id, 0)
@@ -2245,7 +2247,7 @@ class GatewayManager:
         """Poll a single gateway for data with exponential backoff on failures."""
         try:
             # Check if we're in backoff period
-            now = datetime.now().timestamp()
+            now = time.monotonic()  # a clock change must not stretch the wait
             next_poll = self._next_poll_time.get(gateway_id, 0)
 
             if now < next_poll:
@@ -2292,13 +2294,13 @@ class GatewayManager:
                             cloud_kwargs["siteid"] = _siteid_kwarg(settings.siteid)
                         pw = await asyncio.wait_for(
                             loop.run_in_executor(
-                                self._executor,
+                                self._executor_for(gateway_id),
                                 lambda kw=cloud_kwargs: pypowerwall.Powerwall(**kw),
                             ),
                             timeout=15.0,
                         )
                         connected = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, pw.is_connected),
+                            loop.run_in_executor(self._executor_for(gateway_id), pw.is_connected),
                             timeout=10.0,
                         )
                         if not connected:
@@ -2311,7 +2313,7 @@ class GatewayManager:
                         # connection is built exactly like this one.
                         pw = await self._create_local_connection(config)
                         connected = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, pw.is_connected),
+                            loop.run_in_executor(self._executor_for(gateway_id), pw.is_connected),
                             timeout=10.0,
                         )
                         password_only = bool(
@@ -2330,7 +2332,7 @@ class GatewayManager:
                             basic_lan = not connected
                             if basic_lan:
                                 grid_probe = await asyncio.wait_for(
-                                    loop.run_in_executor(self._executor, pw.grid_status),
+                                    loop.run_in_executor(self._executor_for(gateway_id), pw.grid_status),
                                     timeout=10.0,
                                 )
                                 connected = grid_probe is not None
@@ -2532,7 +2534,7 @@ class GatewayManager:
             backoff_seconds = backoff_intervals[backoff_index]
 
             now = datetime.now().timestamp()
-            self._next_poll_time[gateway_id] = now + backoff_seconds
+            self._next_poll_time[gateway_id] = time.monotonic() + backoff_seconds
 
             if failure_count >= self._CLOUD_READ_FALLBACK_THRESHOLD:
                 # _cloud_read_loop() does the cloud reads; awaiting one here
@@ -2839,7 +2841,7 @@ class GatewayManager:
         tedapi_kwargs = self._local_connection_kwargs(config)
         return await asyncio.wait_for(
             loop.run_in_executor(
-                self._executor,
+                self._executor_for(config.id),
                 lambda kw=tedapi_kwargs: pypowerwall.Powerwall(**kw),
             ),
             timeout=max(self._CONNECTION_BUILD_TIMEOUT, settings.timeout + 5.0),
@@ -2919,7 +2921,7 @@ class GatewayManager:
                     try:
                         loop = asyncio.get_running_loop()
                         version = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, pw.version),
+                            loop.run_in_executor(self._executor_for(gateway_id), pw.version),
                             timeout=max(5.0, settings.timeout + 2.0),
                         )
                     except Exception as probe_exc:
@@ -2976,7 +2978,7 @@ class GatewayManager:
                             loop = asyncio.get_running_loop()
                             verify_version = await asyncio.wait_for(
                                 loop.run_in_executor(
-                                    self._executor, fresh_pw.version
+                                    self._executor_for(gateway_id), fresh_pw.version
                                 ),
                                 timeout=max(5.0, settings.timeout + 2.0),
                             )
@@ -3152,6 +3154,7 @@ class GatewayManager:
         func: Callable[[], Any],
         timeout: float,
         on_dispatch: Optional[Callable[[asyncio.Future], None]] = None,
+        executor: Optional[ThreadPoolExecutor] = None,
     ) -> Any:
         """Run a write (or a locked read) in the executor under _write_lock.
 
@@ -3163,11 +3166,12 @@ class GatewayManager:
         runs out before its worker starts it raises asyncio.TimeoutError and
         never reaches the site after its caller gave up. ``on_dispatch`` sees
         the future right after submission (islanding's cooldown bookkeeping).
+        ``executor`` is the gateway's pool; the default is the shared one.
         """
         deadline = time.monotonic() + timeout
 
         def run_if_in_time():
-            # The shared executor may be busy with reads: check again when
+            # The pool may be busy with reads: check again when
             # a worker picks the call up
             if time.monotonic() >= deadline:
                 raise asyncio.TimeoutError("expired before a worker started it")
@@ -3176,7 +3180,7 @@ class GatewayManager:
         await asyncio.wait_for(self._write_lock.acquire(), timeout=timeout)
         try:
             future = asyncio.get_running_loop().run_in_executor(
-                self._executor, run_if_in_time
+                executor or self._executor, run_if_in_time
             )
         except BaseException:
             self._write_lock.release()
@@ -3246,12 +3250,14 @@ class GatewayManager:
             )
             if method in _WRITE_METHODS:
                 result = await self._locked_call(
-                    lambda: method_func(*args, **kwargs), timeout
+                    lambda: method_func(*args, **kwargs),
+                    timeout,
+                    executor=self._executor_for(gateway_id),
                 )
             else:
                 result = await asyncio.wait_for(
                     loop.run_in_executor(
-                        self._executor, lambda: method_func(*args, **kwargs)
+                        self._executor_for(gateway_id), lambda: method_func(*args, **kwargs)
                     ),
                     timeout=timeout,
                 )
@@ -3339,8 +3345,13 @@ class GatewayManager:
             method_func = getattr(self._cloud_control, method)
             loop = asyncio.get_running_loop()
             if method in _WRITE_METHODS:
+                # The callback runs when the write ends, even after a timeout
                 result = await self._locked_call(
-                    lambda: method_func(*args, **kwargs), timeout
+                    lambda: method_func(*args, **kwargs),
+                    timeout,
+                    on_dispatch=lambda future: future.add_done_callback(
+                        self._hybrid_write_finished
+                    ),
                 )
             else:
                 result = await asyncio.wait_for(
@@ -3472,12 +3483,15 @@ class GatewayManager:
                         future.add_done_callback(clear_after_completion)
 
                 result = await self._locked_call(
-                    lambda: method_func(*args, **kwargs), timeout, on_dispatch
+                    lambda: method_func(*args, **kwargs),
+                    timeout,
+                    on_dispatch,
+                    self._executor_for(gateway_id),
                 )
             else:
                 result = await asyncio.wait_for(
                     loop.run_in_executor(
-                        self._executor, lambda: method_func(*args, **kwargs)
+                        self._executor_for(gateway_id), lambda: method_func(*args, **kwargs)
                     ),
                     timeout=timeout,
                 )
@@ -3563,7 +3577,7 @@ class GatewayManager:
             loop = asyncio.get_running_loop()
             return bool(
                 await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, probe), timeout=timeout
+                    loop.run_in_executor(self._executor_for(gateway_id), probe), timeout=timeout
                 )
             )
         except Exception as e:
@@ -3681,7 +3695,7 @@ class GatewayManager:
             )
             result = await asyncio.wait_for(
                 loop.run_in_executor(
-                    self._executor, lambda: method_func(*args, **kwargs)
+                    self._executor_for(gateway_id), lambda: method_func(*args, **kwargs)
                 ),
                 timeout=timeout,
             )

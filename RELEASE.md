@@ -19,6 +19,21 @@
   damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
   even after a restart. The server now keeps the damaged file as
   `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over.
+- **One unresponsive gateway no longer affects the others** - all gateways shared
+  10 threads, and a gateway that stopped answering could hold them for up to 90
+  seconds per read, taking healthy gateways offline too. Each gateway now has its
+  own threads.
+- **A clock correction no longer delays reconnecting** - when the system clock was set
+  back while a gateway was offline, the server waited that much longer to retry it.
+- **`/stats` lists at most 1000 paths** - requests for made-up paths under
+  `/api/gateways/{id}/api/` could grow the list, and memory use, without limit.
+- **Fewer FleetAPI requests in hybrid mode** - with local monitoring and a
+  FleetAPI connection for control, every poll asked Tesla for the mode, reserve
+  or grid settings that the local connection can't provide: about 8,600 requests
+  a day at `PW_CACHE_EXPIRE=10`. Polls now read them at most every 30 seconds.
+  Local data keeps its normal pace, and changes made through the server still
+  show on the next polls. A change made in the Tesla app can take up to 30
+  seconds plus one poll to show. Thanks @need-tech-support for the report! (#207)
 
 ### [0.18.3] - Upcoming
 
