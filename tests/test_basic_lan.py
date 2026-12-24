@@ -493,7 +493,7 @@ async def test_tedapi_local_none_grid_falls_back_to_cloud_no_prefill(
     mock_pypowerwall.get_grid_charging.return_value = None
     mock_pypowerwall.get_grid_export.return_value = None
 
-    mock_cloud = Mock()
+    mock_cloud = Mock(fleetapi=False, mode="cloud")
     mock_cloud.get_grid_charging.return_value = False
     mock_cloud.get_grid_export.return_value = "battery_ok"
     gateway_manager._cloud_control = mock_cloud
