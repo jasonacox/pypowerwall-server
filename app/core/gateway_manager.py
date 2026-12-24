@@ -125,6 +125,9 @@ _ISLANDING_METHODS = frozenset({"go_off_grid", "reconnect_grid"})
 # decide on stale events and cancel the event that just got scheduled.
 _LOCKED_READS = frozenset({"get_backup_events"})
 
+# FleetAPI requests can be billable, so polls read it at most this often.
+_FLEETAPI_READ_INTERVAL = 30.0  # seconds
+
 # Cloud energy refresh failures back off exponentially, but the exponent must
 # stay bounded: 2 ** (failures - 1) overflows a float after ~1023 failures,
 # which would terminate the refresh task even though the delay is capped.
@@ -454,6 +457,11 @@ class GatewayManager:
         self._cloud_grid_charging_time: Optional[float] = None
         self._cloud_grid_export: Optional[str] = None
         self._cloud_grid_export_time: Optional[float] = None
+        # FleetAPI values that polls reuse until _hybrid_held_until, and when
+        # holding may start again after a write (see _hybrid_cloud_value)
+        self._hybrid_held: Dict[str, Any] = {}
+        self._hybrid_held_until = 0.0
+        self._hybrid_settle_until = 0.0
 
     @staticmethod
     def _expected_battery_block_count(data: Optional[PowerwallData]) -> int:
@@ -1743,76 +1751,10 @@ class GatewayManager:
             # hybrid cloud-control connection is available, refresh mode/reserve
             # from the cloud so the Console reflects the real system state.
             if self._hybrid_reads_enabled():
-                try:
-                    cloud_mode = await self.cloud_control(
-                        "get_mode", timeout=step_timeout
-                    )
-                    if cloud_mode:
-                        data.mode = cloud_mode
-                        # Remember the last cloud-sourced value so /api/operation
-                        # can serve it stale-marked (not silently frozen) if the
-                        # cloud link later drops (issue #87).
-                        self._cloud_mode = cloud_mode
-                        self._cloud_mode_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Operation mode not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    cloud_reserve = await self.cloud_control(
-                        "get_reserve", timeout=step_timeout, scale=True
-                    )
-                    if cloud_reserve is not None:
-                        data.reserve = cloud_reserve
-                        self._cloud_reserve = cloud_reserve
-                        self._cloud_reserve_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Reserve not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    # Supplementary read: must not disturb the cloud-link
-                    # health counters (issue #87) — those stay driven by the
-                    # mode/reserve path so failure thresholds keep their
-                    # 2-calls-per-cycle semantics.
-                    grid_func = (
-                        getattr(self._cloud_control, "get_grid_charging", None)
-                        if _grid_controls_supported(self._cloud_control)
-                        else None
-                    )
-                    if grid_func is not None:
-                        cloud_grid_charging = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, grid_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_charging, bool):
-                            data.grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Grid charging not available via cloud control for {gateway_id}: {e}"
-                    )
-                try:
-                    # Same supplementary-read contract as grid charging above.
-                    export_func = (
-                        getattr(self._cloud_control, "get_grid_export", None)
-                        if _grid_controls_supported(self._cloud_control)
-                        else None
-                    )
-                    if export_func is not None:
-                        cloud_grid_export = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, export_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_export, str) and cloud_grid_export:
-                            data.grid_export = cloud_grid_export
-                            self._cloud_grid_export = cloud_grid_export
-                            self._cloud_grid_export_time = time.time()
-                except (asyncio.TimeoutError, Exception) as e:
-                    logger.debug(
-                        f"Grid export unavailable via cloud for {gateway_id}: {e}"
-                    )
+                for name in ("mode", "reserve", "grid_charging", "grid_export"):
+                    value = await self._hybrid_cloud_value(name, step_timeout)
+                    if value is not None:
+                        setattr(data, name, value)
         if not basic_lan:
             try:
                 data.mode = await asyncio.wait_for(
@@ -1853,21 +1795,10 @@ class GatewayManager:
                     )
                 if isinstance(local_grid_charging, bool):
                     data.grid_charging = local_grid_charging
-                elif (
-                    local_grid_charging is None
-                    and self._hybrid_reads_enabled()
-                    and _grid_controls_supported(self._cloud_control)
-                ):
-                    grid_func = getattr(self._cloud_control, "get_grid_charging", None)
-                    if grid_func is not None:
-                        cloud_grid_charging = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, grid_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_charging, bool):
-                            data.grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging = cloud_grid_charging
-                            self._cloud_grid_charging_time = time.time()
+                elif local_grid_charging is None and self._hybrid_reads_enabled():
+                    data.grid_charging = await self._hybrid_cloud_value(
+                        "grid_charging", step_timeout
+                    )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(
                     f"Grid charging not available for {gateway_id}: {e}"
@@ -1885,21 +1816,10 @@ class GatewayManager:
                     )
                 if isinstance(local_grid_export, str) and local_grid_export:
                     data.grid_export = local_grid_export
-                elif (
-                    local_grid_export is None
-                    and self._hybrid_reads_enabled()
-                    and _grid_controls_supported(self._cloud_control)
-                ):
-                    export_func = getattr(self._cloud_control, "get_grid_export", None)
-                    if export_func is not None:
-                        cloud_grid_export = await asyncio.wait_for(
-                            loop.run_in_executor(self._executor, export_func),
-                            timeout=step_timeout,
-                        )
-                        if isinstance(cloud_grid_export, str) and cloud_grid_export:
-                            data.grid_export = cloud_grid_export
-                            self._cloud_grid_export = cloud_grid_export
-                            self._cloud_grid_export_time = time.time()
+                elif local_grid_export is None and self._hybrid_reads_enabled():
+                    data.grid_export = await self._hybrid_cloud_value(
+                        "grid_export", step_timeout
+                    )
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(
                     f"Grid export not available for {gateway_id}: {e}"
@@ -2106,12 +2026,80 @@ class GatewayManager:
     def _cloud_read_interval(self) -> float:
         """Cloud fallback cadence: PW_CACHE_EXPIRE, with a 30 s FleetAPI floor."""
         interval = max(1.0, float(self._poll_interval))
+        if self._cloud_is_fleetapi():
+            return max(interval, _FLEETAPI_READ_INTERVAL)
+        return interval
+
+    def _cloud_is_fleetapi(self) -> bool:
+        """True when the shared cloud connection uses FleetAPI."""
         cloud = self._cloud_control
-        fleetapi = bool(
+        return bool(
             getattr(cloud, "fleetapi", False)
             or getattr(cloud, "mode", None) == "fleetapi"
         )
-        return max(interval, 30.0) if fleetapi else interval
+
+    async def _hybrid_cloud_value(self, name: str, timeout: float) -> Optional[Any]:
+        """Read one setting for a local poll from the shared cloud connection.
+
+        On FleetAPI, polls reuse values for _FLEETAPI_READ_INTERVAL (#207).
+        They expire together, because one site_info request returns them all.
+        Failed reads are not held, so the next poll retries. Tesla can take a
+        moment to apply a write, so for the same time after one, every poll
+        reads again instead of holding a value from before the change.
+
+        Args:
+            name: "mode", "reserve", "grid_charging" or "grid_export".
+            timeout: Timeout for the read in seconds.
+
+        Returns:
+            The value, or None when it isn't available.
+        """
+        started = time.monotonic()
+        if started >= self._hybrid_held_until:
+            self._hybrid_held.clear()
+        if name in self._hybrid_held:
+            return self._hybrid_held[name]
+        value = None
+        try:
+            if name == "mode":
+                value = await self.cloud_control("get_mode", timeout=timeout) or None
+            elif name == "reserve":
+                value = await self.cloud_control(
+                    "get_reserve", timeout=timeout, scale=True
+                )
+            elif _grid_controls_supported(self._cloud_control):
+                # Not through cloud_control(): this extra read must not change
+                # the cloud-link health counters (#87), which follow the
+                # mode/reserve reads.
+                getter = getattr(self._cloud_control, f"get_{name}", None)
+                if getter is not None:
+                    value = await asyncio.wait_for(
+                        asyncio.get_running_loop().run_in_executor(
+                            self._executor, getter
+                        ),
+                        timeout=timeout,
+                    )
+                expected = bool if name == "grid_charging" else str
+                if not isinstance(value, expected) or value == "":
+                    value = None
+        except Exception as e:
+            logger.debug(f"{name} not available via the cloud connection: {e}")
+        if value is None:
+            return None
+        # Last known values, served stale-marked by /api/operation if the
+        # cloud link drops later (#87)
+        setattr(self, f"_cloud_{name}", value)
+        setattr(self, f"_cloud_{name}_time", time.time())
+        if self._cloud_is_fleetapi() and started >= self._hybrid_settle_until:
+            if not self._hybrid_held:
+                self._hybrid_held_until = started + _FLEETAPI_READ_INTERVAL
+            self._hybrid_held[name] = value
+        return value
+
+    def _hybrid_write_finished(self, _future: Any = None) -> None:
+        """Drop held cloud values after a cloud write and let it settle."""
+        self._hybrid_held.clear()
+        self._hybrid_settle_until = time.monotonic() + _FLEETAPI_READ_INTERVAL
 
     async def _maybe_cloud_read(self, gateway_id: str) -> Optional[bool]:
         """Read from cloud when fallback is due, independently of local backoff.
@@ -3357,8 +3345,13 @@ class GatewayManager:
             method_func = getattr(self._cloud_control, method)
             loop = asyncio.get_running_loop()
             if method in _WRITE_METHODS:
+                # The callback runs when the write ends, even after a timeout
                 result = await self._locked_call(
-                    lambda: method_func(*args, **kwargs), timeout
+                    lambda: method_func(*args, **kwargs),
+                    timeout,
+                    on_dispatch=lambda future: future.add_done_callback(
+                        self._hybrid_write_finished
+                    ),
                 )
             else:
                 result = await asyncio.wait_for(
