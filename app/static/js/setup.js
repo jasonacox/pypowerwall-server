@@ -182,7 +182,7 @@
             let response;
             let text;
             try {
-                response = await fetch("/api/setup" + path, opts);
+                response = await fetch(`${PROXY_BASE}/api/setup${path}`, opts);
                 text = await response.text();
             } catch (err) {
                 const error = new Error(

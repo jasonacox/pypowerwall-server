@@ -147,6 +147,22 @@ test('setup token and remember keys are scoped by proxy base', () => {
     assert.equal(plain.localStorage.getItem('pw_setup_remember'), '1');
 });
 
+test('setup API URLs include the proxy base when needed', async () => {
+    for (const [base, expected] of [
+        ['', '/api/setup/status'],
+        ['/pws', '/pws/api/setup/status'],
+        ['/api', '/api/api/setup/status'],
+        ['/ap', '/ap/api/setup/status'],
+    ]) {
+        const f = fixture({ base });
+        f.api.state.token = 'test-token';
+        await f.api.api('/status');
+        assert.equal(f.fetchCalls.length, 1);
+        assert.equal(f.fetchCalls[0].url, expected);
+        assert.equal(f.fetchCalls[0].opts.headers['X-PW-Setup-Token'], 'test-token');
+    }
+});
+
 test('cross-tab removal clears the saved setup token and active session', () => {
     const f = fixture({ base: '/pws' });
     f.elements['setup-remember'].checked = true;
