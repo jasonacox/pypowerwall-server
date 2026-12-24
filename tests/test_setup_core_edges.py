@@ -2154,6 +2154,207 @@ def test_new_gateway_does_not_inherit_unknown_fields(core_env):
     assert "future_field" not in by_id["new"]
 
 
+def test_rename_and_reuse_old_id_does_not_inherit_existing_gateway(core_env):
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "gateways": [
+                    {
+                        "id": "home",
+                        "host": "192.168.91.1",
+                        "gw_pwd": "old-secret",
+                        "email": "old@example.com",
+                        "authpath": str(core_env.authpath),
+                        "future_field": "old-meta",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings._config_source = "default_file"
+    settings._config_path = str(core_env.config_path)
+    settings._config_revision = setup_core._revision(core_env.config_path.read_bytes())
+    settings.gateways = []
+
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    before = core_env.config_path.read_bytes()
+    with pytest.raises(ValueError, match="Gateway password is required"):
+        setup_core.apply_setup_request(
+            _request(
+                gateways=[
+                    {
+                        "id": "renamed",
+                        "original_id": "home",
+                        "mode": "tedapi",
+                        "host": "192.168.91.1",
+                    },
+                    {
+                        "id": "home",
+                        "mode": "tedapi",
+                        "host": "192.168.91.2",
+                    },
+                ],
+                expected_revision=revision,
+            )
+        )
+    assert core_env.config_path.read_bytes() == before
+
+    result = setup_core.apply_setup_request(
+        _request(
+            gateways=[
+                {
+                    "id": "renamed",
+                    "original_id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.1",
+                },
+                {
+                    "id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.2",
+                    "gw_pwd": "new-secret",
+                },
+            ],
+            expected_revision=revision,
+        )
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    by_id = {gateway["id"]: gateway for gateway in doc["gateways"]}
+    renamed = by_id["renamed"]
+    reused = by_id["home"]
+    assert renamed["gw_pwd"] == "old-secret"
+    assert renamed["future_field"] == "old-meta"
+    assert reused["gw_pwd"] == "new-secret"
+    assert "email" not in reused
+    assert "authpath" not in reused
+    assert "future_field" not in reused
+
+
+def test_duplicate_original_gateway_id_is_rejected(core_env):
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "gateways": [
+                    {
+                        "id": "home",
+                        "host": "192.168.91.1",
+                        "gw_pwd": "secret",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result, _, _ = setup_core.validate_setup_request(
+        _request(
+            gateways=[
+                {
+                    "id": "first",
+                    "original_id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.1",
+                },
+                {
+                    "id": "second",
+                    "original_id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.2",
+                },
+            ],
+            expected_revision=revision,
+        ),
+        yaml.safe_load(core_env.config_path.read_text(encoding="utf-8")),
+    )
+    assert result.valid is False
+    assert any(
+        issue.field == "original_id" and "Duplicate" in issue.message
+        for issue in result.errors
+    )
+
+
+def test_write_setup_yaml_preserves_unknown_gateway_fields_on_rename(core_env):
+    runtime = _gateway(name="Home")
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings.gateways = [runtime]
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "custom_top": {"keep": True},
+                "gateways": [
+                    {
+                        "id": "home",
+                        "host": "192.168.91.1",
+                        "gw_pwd": "old-secret",
+                        "future_field": "keep-me",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result = setup_core.write_setup_yaml(
+        _request(
+            gateways=[
+                {
+                    "id": "renamed",
+                    "original_id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.1",
+                }
+            ],
+            expected_revision=revision,
+        )
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    gateway = doc["gateways"][0]
+    assert gateway["id"] == "renamed"
+    assert gateway["gw_pwd"] == "secret"
+    assert gateway["future_field"] == "keep-me"
+    assert doc["custom_top"] == {"keep": True}
+
+
+def test_env_import_activate_preserves_unknown_gateway_fields(core_env):
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings.gateways = [_gateway(name="Home")]
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "settings": {"future_setting": "keep"},
+                "gateways": [
+                    {
+                        "id": "home",
+                        "host": "192.168.91.1",
+                        "gw_pwd": "old-secret",
+                        "future_field": "keep-me",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result = setup_core.env_import_activate(
+        SetupEnvImportRequest(expected_revision=revision)
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    gateway = doc["gateways"][0]
+    assert gateway["id"] == "home"
+    assert gateway["gw_pwd"] == "secret"
+    assert gateway["future_field"] == "keep-me"
+    assert doc["settings"]["future_setting"] == "keep"
+
+
+
+
+
 def test_status_never_returns_bootstrap_token(core_env, monkeypatch):
     monkeypatch.setattr(setup_core, "_SETUP_TOKEN", "bootstrap-secret")
     settings.control_secret = None

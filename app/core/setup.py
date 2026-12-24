@@ -563,9 +563,10 @@ def _validate_gateway(
     item: SetupGatewayInput,
     existing: Dict[str, Any],
     issues: List[SetupValidationIssue],
+    allow_runtime_fallback: bool = True,
 ) -> Optional[GatewayConfig]:
     before = len(issues)
-    if not existing:
+    if not existing and allow_runtime_fallback:
         lookup_id = item.original_id or item.id
         for runtime_config in settings.gateways:
             if runtime_config.id == lookup_id:
@@ -1688,6 +1689,13 @@ def validate_setup_request(
         for gw in existing_entries
         if isinstance(gw, dict) and gw.get("id")
     }
+    if not existing_doc:
+        # No config document (for example an environment-managed setup):
+        # resolve omitted secrets from the running gateway list.
+        existing_by_id = {
+            str(config.id): config.model_dump(exclude_none=True)
+            for config in settings.gateways
+        }
     if not request.gateways:
         issues.append(
             SetupValidationIssue(
@@ -1699,7 +1707,13 @@ def validate_setup_request(
                 severity="warning",
             )
         )
+    claimed_originals = {
+        str(item.original_id)
+        for item in request.gateways
+        if item.original_id and str(item.original_id) in existing_by_id
+    }
     seen = set()
+    seen_originals = set()
     configs: List[GatewayConfig] = []
     for item in request.gateways:
         if item.id in seen:
@@ -1709,13 +1723,28 @@ def validate_setup_request(
                 )
             )
             continue
+        if item.original_id:
+            original_id = str(item.original_id)
+            if original_id in seen_originals:
+                issues.append(
+                    SetupValidationIssue(
+                        field="original_id",
+                        message=(
+                            f"Duplicate original gateway ID {original_id!r}."
+                        ),
+                    )
+                )
+                continue
+            seen_originals.add(original_id)
         seen.add(item.id)
         existing = {}
         if item.original_id:
-            existing = existing_by_id.get(item.original_id, {})
-        if not existing:
+            existing = existing_by_id.get(str(item.original_id), {})
+        if not existing and str(item.id) not in claimed_originals:
             existing = existing_by_id.get(item.id, {})
-        config = _validate_gateway(item, existing, issues)
+        config = _validate_gateway(
+            item, existing, issues, allow_runtime_fallback=False
+        )
         if config is not None:
             configs.append(config)
 
@@ -1935,6 +1964,33 @@ def _gateway_dict_with_unknown(
     return data
 
 
+def _existing_gateways_for_items(
+    items: List[SetupGatewayInput],
+    existing_by_id: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Map request gateway IDs to prior entries, respecting rename claims.
+
+    A renamed entry claims its ``original_id``. A new entry that reuses that
+    old ID in the same request must not inherit the old entry's secrets,
+    cloud fields or unknown metadata.
+    """
+    claimed = {
+        str(item.original_id)
+        for item in items
+        if item.original_id and str(item.original_id) in existing_by_id
+    }
+    previous_by_id: Dict[str, Dict[str, Any]] = {}
+    for item in items:
+        previous: Optional[Dict[str, Any]] = None
+        if item.original_id:
+            previous = existing_by_id.get(str(item.original_id))
+        if previous is None and str(item.id) not in claimed:
+            previous = existing_by_id.get(str(item.id))
+        if previous is not None:
+            previous_by_id[item.id] = previous
+    return previous_by_id
+
+
 def _write_atomic(path: str, doc: Dict[str, Any]) -> Tuple[str, Optional[str]]:
     directory = Path(path).parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -2009,13 +2065,9 @@ def apply_setup_request(
             for gw in existing_entries
             if isinstance(gw, dict) and gw.get("id")
         }
-        existing_for_id: Dict[str, Dict[str, Any]] = {}
-        for item in request.gateways:
-            previous = existing_by_id.get(str(item.original_id or ""))
-            if not previous:
-                previous = existing_by_id.get(item.id)
-            if previous:
-                existing_for_id[item.id] = previous
+        existing_for_id = _existing_gateways_for_items(
+            request.gateways, existing_by_id
+        )
 
         doc = dict(existing_doc)
         doc["gateways"] = [
@@ -2124,9 +2176,12 @@ def write_setup_yaml(
             for gw in existing_entries
             if isinstance(gw, dict) and gw.get("id")
         }
+        existing_for_id = _existing_gateways_for_items(
+            request.gateways, existing_by_id
+        )
         doc = dict(existing_doc)
         doc["gateways"] = [
-            _gateway_dict_with_unknown(config, existing_by_id.get(config.id))
+            _gateway_dict_with_unknown(config, existing_for_id.get(config.id))
             for config in configs
         ]
 
@@ -3687,7 +3742,18 @@ def env_import_activate(request: SetupEnvImportRequest) -> SetupEnvImportResult:
 
         doc = dict(existing_doc)
         current = _env_import_document()
-        doc["gateways"] = current["gateways"]
+        existing_entries = existing_doc.get("gateways", [])
+        if not isinstance(existing_entries, list):
+            existing_entries = []
+        existing_by_id = {
+            str(gw.get("id")): gw
+            for gw in existing_entries
+            if isinstance(gw, dict) and gw.get("id")
+        }
+        doc["gateways"] = [
+            _gateway_dict_with_unknown(config, existing_by_id.get(config.id))
+            for config in settings.gateways
+        ]
         server_doc = doc.get("server")
         if not isinstance(server_doc, dict):
             server_doc = {}
