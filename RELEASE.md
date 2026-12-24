@@ -30,6 +30,15 @@
   Requires `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
   startup log.
 
+**Fixed:**
+- **Fewer FleetAPI requests in hybrid mode** - with local monitoring and a
+  FleetAPI connection for control, every poll asked Tesla for the mode, reserve
+  or grid settings that the local connection can't provide: about 8,600 requests
+  a day at `PW_CACHE_EXPIRE=10`. Polls now read them at most every 30 seconds.
+  Local data keeps its normal pace, and changes made through the server still
+  show on the next polls. A change made in the Tesla app can take up to 30
+  seconds plus one poll to show. Thanks @need-tech-support for the report! (#207)
+
 ### [0.18.3] - Upcoming
 
 **Changed:**
