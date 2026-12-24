@@ -274,7 +274,8 @@ async def _sanitize_setup_validation(request: Request, exc: RequestValidationErr
 #   deployments that genuinely need credentialed cross-origin access.
 _cors_wildcard = "*" in settings.cors_origins
 # Guard the setup API (auth, failed-auth rate limit, body cap, no-store)
-# before CORS and long before FastAPI parses a request body.
+# inside CORS so preflight is handled first, and long before FastAPI parses a
+# request body.
 app.add_middleware(setup.SetupGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,

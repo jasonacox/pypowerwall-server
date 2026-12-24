@@ -9,6 +9,7 @@ must not issue control, MQTT or key-removal commands. All monitoring endpoints
 remain cache-first.
 """
 
+import logging
 import threading
 import time
 from typing import Any, Dict, Optional
@@ -95,6 +96,8 @@ from app.models.setup import (
     SetupV1rStatusRequest,
     SetupValidationResult,
 )
+
+logger = logging.getLogger(__name__)
 
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: Dict[str, tuple[float, int]] = {}
@@ -272,8 +275,12 @@ class SetupGuardMiddleware:
                 }
             return await receive()
 
+        response_started = False
+
         async def send_no_store(message):
+            nonlocal response_started
             if message.get("type") == "http.response.start":
+                response_started = True
                 filtered = [
                     (name, value)
                     for name, value in message.get("headers", [])
@@ -284,7 +291,15 @@ class SetupGuardMiddleware:
                 message = {**message, "headers": filtered}
             await send(message)
 
-        await self.app(scope, replay_receive, send_no_store)
+        try:
+            await self.app(scope, replay_receive, send_no_store)
+        except Exception:
+            if response_started:
+                raise
+            logger.exception("Unhandled error in setup API")
+            await self._respond(
+                scope, receive, send, 500, "Internal Server Error"
+            )
 
 
 router = APIRouter()

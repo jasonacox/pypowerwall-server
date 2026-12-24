@@ -544,6 +544,21 @@ def _validate_path(
         )
 
 
+def _legacy_gateway_fallback_allowed() -> bool:
+    """True only while single-gateway legacy PW_* values select gateways."""
+    source = settings.config_source
+    if source == "legacy_env":
+        return True
+    if source in {"pw_config", "default_file", "pw_gateways"}:
+        return False
+    if source in {None, "none"}:
+        path = _effective_path()
+        if not path and source is None:
+            path = default_config_path()
+        return not (path and Path(path).exists())
+    return False
+
+
 def _validate_gateway(
     item: SetupGatewayInput,
     existing: Dict[str, Any],
@@ -566,9 +581,25 @@ def _validate_gateway(
         )
     provided = item.model_fields_set
     # Legacy single-gateway PW_* values do not select gateways when a config
-    # file or PW_GATEWAYS is active. Do not leak those ignored values into
-    # validation or a newly saved YAML file.
-    legacy_fallback = settings.config_source in {None, "none", "legacy_env"}
+    # file or PW_GATEWAYS is active, or once a default setup file exists.
+    # Do not leak those ignored values into validation or a newly saved YAML
+    # file.
+    legacy_fallback = _legacy_gateway_fallback_allowed()
+
+    def optional_text(name: str, existing_value: Any, fallback: Any = None):
+        if name in provided:
+            raw = getattr(item, name)
+            if raw is None:
+                return None
+            text = str(raw).strip()
+            return text or None
+        for value in (existing_value, fallback):
+            if value is not None:
+                text = str(value).strip()
+                if text:
+                    return text
+        return None
+
     gw_pwd = (
         None
         if "gw_pwd" in provided and item.gw_pwd is None
@@ -578,6 +609,9 @@ def _validate_gateway(
             or (settings.pw_gw_pwd if legacy_fallback else None)
         )
     )
+    # PW_PASSWORD is the documented default password for every gateway and
+    # gateway_manager also uses it as the local-password fallback at runtime,
+    # so unlike the other legacy single-gateway fields it stays active.
     password = (
         None
         if "password" in provided and item.password is None
@@ -585,52 +619,35 @@ def _validate_gateway(
             _secret(item.password) or existing.get("password") or settings.pw_password
         )
     )
-    rsa_key = (
-        None
-        if "rsa_key_path" in provided and item.rsa_key_path is None
-        else (
-            item.rsa_key_path
-            or existing.get("rsa_key_path")
-            or (settings.pw_rsa_key_path if legacy_fallback else None)
-        )
+    rsa_key = optional_text(
+        "rsa_key_path",
+        existing.get("rsa_key_path"),
+        settings.pw_rsa_key_path if legacy_fallback else None,
     )
-    wifi_host = (
-        None
-        if "wifi_host" in provided and item.wifi_host is None
-        else (
-            item.wifi_host
-            or existing.get("wifi_host")
-            or (settings.pw_wifi_host if legacy_fallback else None)
-        )
+    wifi_host = optional_text(
+        "wifi_host",
+        existing.get("wifi_host"),
+        settings.pw_wifi_host if legacy_fallback else None,
     )
-    email = (
-        None
-        if "email" in provided and item.email is None
-        else (
-            (
-                item.email
-                or existing.get("email")
-                or (settings.pw_email if legacy_fallback else None)
-                or ""
-            ).strip()
-            or None
-        )
+    email = optional_text(
+        "email",
+        existing.get("email"),
+        settings.pw_email if legacy_fallback else None,
     )
-    if "authpath" in provided and item.authpath is None:
-        authpath = None
-    elif item.authpath:
-        authpath = item.authpath
-    elif existing.get("authpath"):
-        authpath = existing.get("authpath")
-    elif (
-        bool(email) or item.mode in {"cloud", "fleetapi", "hybrid", "hybrid_fleetapi"}
-    ) and settings.pw_authpath:
+    authpath = optional_text("authpath", existing.get("authpath"))
+    if (
+        authpath is None
+        and "authpath" not in provided
+        and (
+            bool(email)
+            or item.mode in {"cloud", "fleetapi", "hybrid", "hybrid_fleetapi"}
+        )
+        and settings.pw_authpath
+    ):
         # PW_AUTH_PATH remains the documented default auth directory for
         # cloud/hybrid connections, but an unrelated local gateway must not
         # inherit it.
         authpath = settings.pw_authpath
-    else:
-        authpath = None
 
     if item.mode in {"tedapi", "hybrid_tedapi"} and not gw_pwd:
         issues.append(

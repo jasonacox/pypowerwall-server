@@ -434,7 +434,7 @@ test('blank new gateway skips advisory dependency validation', async () => {
             },
         ];
         await refreshDependencies();
-        assert.equal(state.dependencySeq, 0);
+        assert.equal(state.dependencySeq, 1);
 
         gatewayCards = [
             {
@@ -446,7 +446,7 @@ test('blank new gateway skips advisory dependency validation', async () => {
             },
         ];
         await refreshDependencies();
-        assert.equal(state.dependencySeq, 1);
+        assert.equal(state.dependencySeq, 2);
     } finally {
         gatewayCards = [];
         state.status = previousStatus;

@@ -2677,6 +2677,81 @@ def test_file_managed_gateway_validation_ignores_legacy_env_fields(
     assert tedapi.gw_pwd == "gateway-password"
 
 
+def test_legacy_fallback_stops_once_default_file_exists(core_env, monkeypatch):
+    settings._config_source = "none"
+    settings._config_path = None
+    monkeypatch.setattr(settings, "pw_gw_pwd", "LEGACY-GW")
+    monkeypatch.setattr(settings, "pw_email", "owner@example.com")
+    monkeypatch.setattr(settings, "pw_authpath", str(core_env.authpath))
+    monkeypatch.setattr(settings, "pw_rsa_key_path", str(core_env.authpath / "key.pem"))
+    monkeypatch.setattr(settings, "pw_wifi_host", "192.168.91.2")
+    core_env.config_path.write_text("gateways: []\n", encoding="utf-8")
+
+    issues = []
+    config = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="home",
+            mode="tedapi",
+            host="192.168.91.1",
+            gw_pwd="entered-password",
+        ),
+        {},
+        issues,
+    )
+    assert config is not None
+    assert config.gw_pwd == "entered-password"
+    assert config.email is None
+    assert config.authpath is None
+
+
+def test_blank_optional_gateway_fields_clear_existing_values(core_env):
+    settings._config_source = "pw_config"
+    settings._config_path = str(core_env.config_path)
+    settings.control_secret = None
+    issues = []
+    config = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="home",
+            mode="tedapi",
+            host="192.168.91.1",
+            gw_pwd="gateway-password",
+            email="owner@example.com",
+            authpath="",
+        ),
+        {"email": "old@example.com", "authpath": str(core_env.authpath)},
+        issues,
+    )
+    assert config is not None
+    assert config.email == "owner@example.com"
+    assert config.authpath is None
+
+    key = core_env.authpath / "key.pem"
+    key.write_text("fake", encoding="utf-8")
+    issues = []
+    hybrid = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="home",
+            mode="hybrid",
+            host="192.168.91.1",
+            gw_pwd="gateway-password",
+            email="owner@example.com",
+            authpath=str(core_env.authpath),
+            rsa_key_path="",
+            wifi_host="",
+        ),
+        {
+            "email": "owner@example.com",
+            "authpath": str(core_env.authpath),
+            "rsa_key_path": str(key),
+            "wifi_host": "192.168.91.2",
+        },
+        issues,
+    )
+    assert hybrid is not None
+    assert hybrid.rsa_key_path is None
+    assert hybrid.wifi_host is None
+
+
 def test_effective_site_id_tolerates_corrupt_site_file(core_env):
     (core_env.authpath / ".pypowerwall.site").write_bytes(b"\xff\xfe\x00bad")
     config = GatewayConfig(

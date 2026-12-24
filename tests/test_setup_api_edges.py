@@ -895,6 +895,20 @@ def test_setup_api_rejects_oversized_bodies_and_marks_responses_no_store(
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_setup_api_unhandled_errors_stay_no_store(setup_api_headers, monkeypatch):
+    from app.main import app
+
+    def fail_status():
+        raise RuntimeError("secret backend detail")
+
+    monkeypatch.setattr(setup_api, "get_setup_status", fail_status)
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.get("/api/setup/status", headers=setup_api_headers)
+    assert response.status_code == 500
+    assert response.headers["cache-control"] == "no-store"
+    assert "secret backend detail" not in response.text
+
+
 def test_setup_api_validation_sanitizer_handles_root_path(
     setup_api_headers, monkeypatch
 ):

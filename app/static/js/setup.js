@@ -3176,6 +3176,7 @@
 
     async function refreshDependencies() {
         if ((state.step !== 2 && state.step !== 3) || !state.status) return;
+        const sequence = ++state.dependencySeq;
         const cards = Array.from(document.querySelectorAll(".gateway-card"));
         if (
             cards.some((card) => {
@@ -3184,13 +3185,13 @@
             })
         ) {
             // A newly added blank card has no valid required ID yet; skip the
-            // advisory validation request until the user fills it in.
+            // advisory validation request until the user fills it in. The
+            // sequence bump still discards any response already in flight.
             state.dependencies = [];
             renderDependencies();
             renderGatewayDependencies();
             return;
         }
-        const sequence = ++state.dependencySeq;
         try {
             const result = await api("/validate", {
                 method: "POST",
