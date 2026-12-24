@@ -1,5 +1,6 @@
 """Tests for PW_CONFIG settings and the lowest-priority default file."""
 
+import os
 import textwrap
 from pathlib import Path
 
@@ -205,6 +206,75 @@ def test_pw_gateways_prevents_default_file(tmp_path, monkeypatch):
     loaded = Settings()
     assert loaded.config_source == "pw_gateways"
     assert loaded.gateways[0].id == "env-gateway"
+
+
+def test_settings_block_fleetapi_http_is_not_an_env_override(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "gateways.yaml"
+    path.write_text(
+        "settings:\n  fleetapi_http: '1.1'\n"
+        "gateways:\n  - id: home\n    host: 192.168.91.1\n    gw_pwd: secret\n",
+        encoding="utf-8",
+    )
+    _clear_gateway_env(monkeypatch)
+    old_env = os.environ.pop("PW_FLEETAPI_HTTP", None)
+    old_synthetic = config_module._FLEETAPI_HTTP_SYNTHETIC
+    try:
+        monkeypatch.setenv("PW_CONFIG", str(path))
+        loaded = Settings()
+        assert loaded.fleetapi_http == "1.1"
+        assert os.environ["PW_FLEETAPI_HTTP"] == "1.1"
+        assert config_module.fleetapi_http_env_is_synthetic() is True
+        from app.core import setup as setup_core
+
+        assert "PW_FLEETAPI_HTTP" not in setup_core._environment_override_names()
+    finally:
+        if old_env is None:
+            os.environ.pop("PW_FLEETAPI_HTTP", None)
+        else:
+            os.environ["PW_FLEETAPI_HTTP"] = old_env
+        config_module._FLEETAPI_HTTP_SYNTHETIC = old_synthetic
+
+
+def test_config_file_fleetapi_http_does_not_leak_into_next_settings_load(
+    tmp_path, monkeypatch
+) -> None:
+    first_path = tmp_path / "first.yaml"
+    first_path.write_text(
+        "settings:\n  fleetapi_http: '1.1'\n"
+        "gateways:\n  - id: first\n    host: 192.168.91.1\n    gw_pwd: secret\n",
+        encoding="utf-8",
+    )
+    second_path = tmp_path / "second.yaml"
+    second_path.write_text(
+        "settings:\n  fleetapi_http: null\n"
+        "gateways:\n  - id: second\n    host: 192.168.91.2\n    gw_pwd: secret\n",
+        encoding="utf-8",
+    )
+    _clear_gateway_env(monkeypatch)
+    old_env = os.environ.pop("PW_FLEETAPI_HTTP", None)
+    old_synthetic = config_module._FLEETAPI_HTTP_SYNTHETIC
+    try:
+        monkeypatch.setenv("PW_CONFIG", str(first_path))
+        first = Settings()
+        assert first.fleetapi_http == "1.1"
+        assert config_module.fleetapi_http_env_is_synthetic() is True
+
+        monkeypatch.setenv("PW_CONFIG", str(second_path))
+        second = Settings()
+        assert second.fleetapi_http is None
+        assert "PW_FLEETAPI_HTTP" not in os.environ
+        assert config_module.fleetapi_http_env_is_synthetic() is False
+        assert not any(
+            "fleetapi_http" in warning for warning in second.config_warnings
+        )
+    finally:
+        if old_env is None:
+            os.environ.pop("PW_FLEETAPI_HTTP", None)
+        else:
+            os.environ["PW_FLEETAPI_HTTP"] = old_env
+        config_module._FLEETAPI_HTTP_SYNTHETIC = old_synthetic
 
 
 def test_runtime_requirements_and_first_run_guidance() -> None:

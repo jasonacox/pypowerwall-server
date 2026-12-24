@@ -971,6 +971,22 @@ def test_setup_long_running_requests_use_longer_timeouts():
     ]
 
 
+def test_setup_timeout_budgets_cover_library_retries():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    register_timeout = int(
+        re.search(r"const V1R_REGISTER_TIMEOUT_MS = (\d+);", js).group(1)
+    )
+    network_timeout = int(
+        re.search(r"const NETWORK_REQUEST_TIMEOUT_MS = (\d+);", js).group(1)
+    )
+    # Owner v1r registration can make 7 sequential 30s calls (3 token
+    # refreshes + 4 API calls), plus RSA key generation; FleetAPI test
+    # connection can spend 60s + fallback in a token refresh before polling.
+    assert register_timeout >= 420_000
+    assert network_timeout >= 130_000
+
+
 def test_setup_uses_shared_page_chrome_without_scrollbar_gutter_script():
     root = Path(__file__).resolve().parent.parent
     html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")

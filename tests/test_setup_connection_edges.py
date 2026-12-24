@@ -476,6 +476,58 @@ def test_v1r_test_connection_uses_gateway_password_suffix(conn_env, monkeypatch)
     assert "login failed" in result.steps[-1].detail
 
 
+def test_v1r_test_connection_uses_configured_port(conn_env, monkeypatch):
+    key = conn_env / "tedapi.pem"
+    key.write_text("fake", encoding="utf-8")
+    tcp_probes = []
+    seen = {}
+
+    monkeypatch.setattr(
+        setup_core.socket,
+        "getaddrinfo",
+        lambda host, port, *args, **kwargs: [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("127.0.0.1", port),
+            )
+        ],
+    )
+
+    def fake_connection(address, timeout=None):
+        tcp_probes.append(address)
+        return FakeSocket()
+
+    monkeypatch.setattr(setup_core.socket, "create_connection", fake_connection)
+
+    class FakeV1r:
+        def __init__(self, host, password, rsa_key_path, timeout=5, poolmaxsize=5):
+            seen["host"] = host
+
+        def login(self):
+            return False
+
+    import pypowerwall.tedapi.tedapi_v1r as v1r_module
+
+    monkeypatch.setattr(v1r_module, "TEDAPIv1r", FakeV1r)
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="v1r",
+            mode="tedapi_v1r",
+            host="127.0.0.1",
+            port=8443,
+            password="customer",
+            rsa_key_path=str(key),
+        )
+    )
+    assert tcp_probes == [("127.0.0.1", 8443)]
+    assert seen["host"] == "127.0.0.1:8443"
+    assert result.ok is False
+    assert "login failed" in result.steps[-1].detail
+
+
 def test_v1r_test_connection_uses_gateway_action_lock(conn_env, monkeypatch):
     key = conn_env / "tedapi.pem"
     key.write_text("fake", encoding="utf-8")

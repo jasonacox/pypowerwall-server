@@ -7,9 +7,12 @@
     const SETUP_TOKEN_KEY = `pw_setup_token${STORAGE_SUFFIX}`;
     const SETUP_REMEMBER_KEY = `pw_setup_remember${STORAGE_SUFFIX}`;
     const REQUEST_TIMEOUT_MS = 15000;
-    const NETWORK_REQUEST_TIMEOUT_MS = 90000;
-    const OAUTH_REQUEST_TIMEOUT_MS = 120000;
-    const V1R_REGISTER_TIMEOUT_MS = 180000;
+    // Long endpoints need room for pypowerwall's 30s per-transport timeouts
+    // (httpx + urllib/requests fallback), FleetAPI's 60s token refresh and
+    // v1r registration's refresh/site/command retry sequence.
+    const NETWORK_REQUEST_TIMEOUT_MS = 180000;
+    const OAUTH_REQUEST_TIMEOUT_MS = 300000;
+    const V1R_REGISTER_TIMEOUT_MS = 600000;
     const state = {
         token: "",
         status: null,

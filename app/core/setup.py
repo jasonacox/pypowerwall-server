@@ -31,6 +31,7 @@ from app.config import (
     _SETTINGS_BLOCK_EXCLUDED,
     Settings,
     default_config_path,
+    fleetapi_http_env_is_synthetic,
     settings,
 )
 from app.models.setup import (
@@ -940,10 +941,42 @@ def _authorized_clients_lock(key: str) -> threading.Lock:
         return _AUTHORIZED_CLIENTS_CACHE_LOCKS.setdefault(key, threading.Lock())
 
 
-def _gateway_action_lock(config: GatewayConfig) -> Any:
-    key = _authorized_clients_cache_key(config)
+def _authpath_action_key(authpath: Any) -> str:
+    raw = os.path.expanduser(str(authpath))
+    return "authpath:" + os.path.normcase(os.path.abspath(raw))
+
+
+def _gateway_action_key(config: GatewayConfig) -> str:
+    """Stable serialization key for one gateway target, not form fields."""
+    host = (config.host or "").strip().lower()
+    if host:
+        if host.startswith("["):
+            if "]:" in host:
+                return f"gateway:{host}"
+            return f"gateway:{host}:{config.port or 443}"
+        if ":" in host:
+            if host.count(":") == 1:
+                # IPv4/hostname with an embedded port.
+                return f"gateway:{host}"
+            return f"gateway:[{host}]:{config.port or 443}"
+        return f"gateway:{host}:{config.port or 443}"
+    authpath = config.authpath or settings.pw_authpath or ""
+    if authpath:
+        return _authpath_action_key(authpath)
+    return f"gateway-id:{config.id}"
+
+
+def _action_lock_for_key(key: str) -> Any:
     with _GATEWAY_ACTION_LOCKS_GUARD:
         return _GATEWAY_ACTION_LOCKS.setdefault(key, threading.RLock())
+
+
+def _gateway_action_lock(config: GatewayConfig) -> Any:
+    return _action_lock_for_key(_gateway_action_key(config))
+
+
+def _authpath_action_lock(authpath: Any) -> Any:
+    return _action_lock_for_key(_authpath_action_key(authpath))
 
 
 def _prune_authorized_clients_cache_locked(
@@ -1632,7 +1665,9 @@ def validate_setup_request(
             )
             continue
         alias = Settings.model_fields[name].alias or name
-        if os.getenv(alias) is not None:
+        if os.getenv(alias) is not None and not (
+            name == "fleetapi_http" and fleetapi_http_env_is_synthetic()
+        ):
             issues.append(
                 SetupValidationIssue(
                     field=f"options.{name}",
@@ -2117,8 +2152,15 @@ def _test_tedapi_v1r(
             secret = secret[-5:] if secret else None
         if not secret:
             raise ValueError("customer password is required for v1r")
+        host = item.host or ""
+        if item.port:
+            host = (
+                f"[{host}]:{item.port}"
+                if ":" in host and not host.startswith("[")
+                else f"{host}:{item.port}"
+            )
         v1r = TEDAPIv1r(
-            item.host,
+            host,
             secret,
             item.rsa_key_path,
             timeout=5,
@@ -2938,9 +2980,16 @@ def _v1r_rejected(exc: Exception) -> bool:
 
 def v1r_register(request: SetupV1rRegisterRequest) -> SetupV1rResult:
     """Register the canonical v1r public key using Owner or FleetAPI."""
+    root = _v1r_path(request.authpath)
+    with _authpath_action_lock(root):
+        return _v1r_register_locked(request, root)
+
+
+def _v1r_register_locked(
+    request: SetupV1rRegisterRequest, root: Path
+) -> SetupV1rResult:
     from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
 
-    root = _v1r_path(request.authpath)
     public_der, fingerprint, private_key_path, public_key_path = _v1r_key_material(root)
     if request.method == "fleetapi":
         config = _fleet_read_config(root)
@@ -3055,12 +3104,19 @@ def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
     This endpoint is read-only: it uses the existing key and token without
     generating keys, refreshing tokens, or writing auth files.
     """
-    from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
-
     siteid = (request.siteid or "").strip()
     if not siteid.isdigit():
         raise ValueError("a numeric Tesla siteid is required")
     root = _v1r_path(request.authpath, create=False)
+    with _authpath_action_lock(root):
+        return _v1r_registration_status_locked(request, root, siteid)
+
+
+def _v1r_registration_status_locked(
+    request: SetupV1rStatusRequest, root: Path, siteid: str
+) -> SetupV1rResult:
+    from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
+
     public_der, fingerprint, private_key_path, public_key_path = (
         _v1r_existing_key_material(root)
     )
@@ -3348,8 +3404,11 @@ def _environment_override_names() -> List[str]:
         field = Settings.model_fields.get(name)
         alias = getattr(field, "alias", None) if field is not None else None
         env_name = str(alias or name)
-        if env_name.upper() in env_names:
-            names.append(env_name)
+        if env_name.upper() not in env_names:
+            continue
+        if env_name.upper() == "PW_FLEETAPI_HTTP" and fleetapi_http_env_is_synthetic():
+            continue
+        names.append(env_name)
     return sorted(names)
 
 

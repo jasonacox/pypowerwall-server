@@ -256,6 +256,19 @@ from pypowerwall.fleetapi.fleetapi import CONFIGFILE as FLEETAPI_FILE
 
 logger = logging.getLogger(__name__)
 
+# Set when PW_FLEETAPI_HTTP was derived from a PW_CONFIG settings block rather
+# than the process environment. The library reads the env var, but it must not
+# look like a user override or leak into a later Settings() initialisation.
+_FLEETAPI_HTTP_SYNTHETIC: Optional[str] = None
+
+
+def fleetapi_http_env_is_synthetic() -> bool:
+    """True when PW_FLEETAPI_HTTP was set from a config file, not by the user."""
+    return (
+        _FLEETAPI_HTTP_SYNTHETIC is not None
+        and os.environ.get("PW_FLEETAPI_HTTP") == _FLEETAPI_HTTP_SYNTHETIC
+    )
+
 
 def _first_auth_email(path: str) -> Optional[str]:
     """First account email in a pypowerwall cloud auth file, or None."""
@@ -711,46 +724,68 @@ class Settings(BaseSettings):
     model_config = {"env_prefix": "", "case_sensitive": False}
 
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        # Load gateways/settings first so a PW_CONFIG settings block can
-        # influence the defaults below.
-        self._initialize_gateways()
-        if self.cloud_energy_refresh < 900:
-            logger.warning(
-                "PW_CLOUD_ENERGY_REFRESH=%s is below the 900s minimum; using 900",
-                self.cloud_energy_refresh,
-            )
-            self.cloud_energy_refresh = 900
-        if self.cloud_energy_timeout < 1:
-            logger.warning(
-                "PW_CLOUD_ENERGY_TIMEOUT=%s is below the 1s minimum; using 1",
-                self.cloud_energy_timeout,
-            )
-            self.cloud_energy_timeout = 1
-        # Set default cache_file based on auth path if not explicitly provided
-        if self.cache_file is None:
-            if self.pw_authpath:
-                # Use auth directory for cache file if it's set
-                self.cache_file = os.path.join(self.pw_authpath, ".powerwall")
-            else:
-                # Fall back to /tmp if no auth path
-                self.cache_file = "/tmp/.powerwall"
-        # Set default time-series database path: prefer a /data volume mount
-        # (the Docker image creates /data) so daily energy history survives
-        # container restarts; otherwise keep it local to the working dir.
-        if self.timeseries_path is None:
-            self.timeseries_path = (
-                "/data/timeseries.db"
-                if os.path.isdir("/data")
-                else "data/timeseries.db"
-            )
-        # pypowerwall reads PW_FLEETAPI_HTTP from the process environment,
-        # uppercase only, while settings are case-insensitive: pass the
-        # resolved value on, so /stats reports what the library uses.
-        if self.fleetapi_http:
-            os.environ["PW_FLEETAPI_HTTP"] = self.fleetapi_http
-        else:
+        global _FLEETAPI_HTTP_SYNTHETIC
+        previous_synthetic = _FLEETAPI_HTTP_SYNTHETIC
+        original_env_value = os.environ.get("PW_FLEETAPI_HTTP")
+        if (
+            previous_synthetic is not None
+            and original_env_value == previous_synthetic
+        ):
+            # Do not let a value we injected for the library look like a user
+            # environment override on the next Settings() load.
             os.environ.pop("PW_FLEETAPI_HTTP", None)
+        try:
+            super().__init__(**kwargs)
+            fleetapi_http_from_input = "fleetapi_http" in self.model_fields_set
+            # Load gateways/settings first so a PW_CONFIG settings block can
+            # influence the defaults below.
+            self._initialize_gateways()
+            if self.cloud_energy_refresh < 900:
+                logger.warning(
+                    "PW_CLOUD_ENERGY_REFRESH=%s is below the 900s minimum; using 900",
+                    self.cloud_energy_refresh,
+                )
+                self.cloud_energy_refresh = 900
+            if self.cloud_energy_timeout < 1:
+                logger.warning(
+                    "PW_CLOUD_ENERGY_TIMEOUT=%s is below the 1s minimum; using 1",
+                    self.cloud_energy_timeout,
+                )
+                self.cloud_energy_timeout = 1
+            # Set default cache_file based on auth path if not explicitly provided
+            if self.cache_file is None:
+                if self.pw_authpath:
+                    # Use auth directory for cache file if it's set
+                    self.cache_file = os.path.join(self.pw_authpath, ".powerwall")
+                else:
+                    # Fall back to /tmp if no auth path
+                    self.cache_file = "/tmp/.powerwall"
+            # Set default time-series database path: prefer a /data volume mount
+            # (the Docker image creates /data) so daily energy history survives
+            # container restarts; otherwise keep it local to the working dir.
+            if self.timeseries_path is None:
+                self.timeseries_path = (
+                    "/data/timeseries.db"
+                    if os.path.isdir("/data")
+                    else "data/timeseries.db"
+                )
+            # pypowerwall reads PW_FLEETAPI_HTTP from the process environment,
+            # uppercase only, while settings are case-insensitive: pass the
+            # resolved value on, so /stats reports what the library uses.
+            if self.fleetapi_http:
+                os.environ["PW_FLEETAPI_HTTP"] = self.fleetapi_http
+                _FLEETAPI_HTTP_SYNTHETIC = (
+                    None if fleetapi_http_from_input else self.fleetapi_http
+                )
+            else:
+                os.environ.pop("PW_FLEETAPI_HTTP", None)
+                _FLEETAPI_HTTP_SYNTHETIC = None
+        except Exception:
+            os.environ.pop("PW_FLEETAPI_HTTP", None)
+            if original_env_value is not None:
+                os.environ["PW_FLEETAPI_HTTP"] = original_env_value
+            _FLEETAPI_HTTP_SYNTHETIC = previous_synthetic
+            raise
 
     def _reset_config_metadata(self) -> None:
         self.gateways = []

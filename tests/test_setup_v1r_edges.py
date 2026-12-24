@@ -315,6 +315,62 @@ def test_v1r_status_rejects_invalid_siteid(v1r_env):
         )
 
 
+def test_v1r_status_and_register_use_authpath_action_lock(v1r_env, monkeypatch):
+    _write_key(v1r_env)
+
+    class TrackingLock:
+        def __init__(self):
+            self.entered = 0
+            self.exited = 0
+            self.paths = []
+
+        def __enter__(self):
+            self.entered += 1
+            return self
+
+        def __exit__(self, *exc_info):
+            self.exited += 1
+            return False
+
+    lock = TrackingLock()
+
+    def tracking_lock(authpath):
+        lock.paths.append(Path(authpath))
+        return lock
+
+    monkeypatch.setattr(setup_core, "_authpath_action_lock", tracking_lock)
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_v1r_command",
+        lambda root, siteid, payload, allow_refresh=True: {"ok": True},
+    )
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env), siteid="123", method="fleetapi"
+        )
+    )
+    assert result.siteid == "123"
+    assert lock.entered == 1
+    assert lock.exited == 1
+
+    sentinel = object()
+    calls = []
+
+    def fake_register_locked(request, root):
+        calls.append(root)
+        return sentinel
+
+    monkeypatch.setattr(setup_core, "_v1r_register_locked", fake_register_locked)
+    assert (
+        setup_core.v1r_register(SetupV1rRegisterRequest(authpath=str(v1r_env)))
+        is sentinel
+    )
+    assert lock.entered == 2
+    assert lock.exited == 2
+    assert lock.paths == [v1r_env, v1r_env]
+    assert calls == [v1r_env]
+
+
 def test_v1r_status_fleet_mode(v1r_env, monkeypatch):
     _write_key(v1r_env)
     calls = []

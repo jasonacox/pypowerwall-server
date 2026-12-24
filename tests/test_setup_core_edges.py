@@ -1347,6 +1347,49 @@ def test_gateway_action_lock_is_stable_and_reentrant(core_env):
             pass
 
 
+def test_gateway_action_lock_keys_by_target_not_form_fields(core_env):
+    first = _gateway(id="home", timezone="UTC", gw_pwd="one")
+    same_target = _gateway(id="renamed", timezone="Europe/Berlin", gw_pwd="two")
+    assert setup_core._gateway_action_lock(first) is setup_core._gateway_action_lock(
+        same_target
+    )
+    explicit_443 = _gateway(
+        id="home", host="192.168.91.1", port=443, gw_pwd="one"
+    )
+    assert setup_core._gateway_action_lock(first) is setup_core._gateway_action_lock(
+        explicit_443
+    )
+
+    cloud = GatewayConfig(
+        id="cloud-a",
+        email="owner@example.com",
+        authpath=str(core_env.authpath),
+        cloud_mode=True,
+    )
+    fleet_same_path = GatewayConfig(
+        id="cloud-b",
+        email="other@example.com",
+        authpath=str(core_env.authpath),
+        cloud_mode=True,
+        fleetapi=True,
+    )
+    assert setup_core._gateway_action_lock(cloud) is setup_core._gateway_action_lock(
+        fleet_same_path
+    )
+
+    other_path = core_env.authpath / "other"
+    other_path.mkdir()
+    other_cloud = GatewayConfig(
+        id="cloud-a",
+        email="owner@example.com",
+        authpath=str(other_path),
+        cloud_mode=True,
+    )
+    assert setup_core._gateway_action_lock(
+        cloud
+    ) is not setup_core._gateway_action_lock(other_cloud)
+
+
 def test_status_reports_effective_siteid_from_auth_file(core_env, monkeypatch):
     monkeypatch.setattr(settings, "siteid", None)
     (core_env.authpath / ".pypowerwall.site").write_text("12345", encoding="utf-8")
