@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 import threading
 from collections import deque
@@ -30,6 +31,7 @@ from datetime import datetime, timezone
 from typing import Any, Deque, Dict, List, Optional
 
 BUFFER_MAX_ENTRIES = 1000
+MAX_LOGGER_CHARS = 256
 MAX_MESSAGE_CHARS = 8192
 MAX_EXC_CHARS = 16384
 LEVEL_RANK = {
@@ -105,7 +107,9 @@ class LogBufferHandler(logging.Handler):
                 return
             # Debug HTTP access logs would otherwise show the viewer's own
             # polling request every two seconds.
-            if record.name == "uvicorn.access" and "/api/logs" in message:
+            if record.name == "uvicorn.access" and re.search(
+                r"/api/logs(?=[?/\s]|$)", message
+            ):
                 return
 
             entry = {
@@ -114,7 +118,7 @@ class LogBufferHandler(logging.Handler):
                     record.created, tz=timezone.utc
                 ).isoformat(timespec="milliseconds"),
                 "level": _safe_text(record.levelname),
-                "logger": _safe_text(record.name),
+                "logger": _truncate(_safe_text(record.name), MAX_LOGGER_CHARS),
                 "message": _truncate(_safe_text(message), MAX_MESSAGE_CHARS),
                 "exc": _format_exception(record),
             }

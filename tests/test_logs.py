@@ -203,6 +203,16 @@ class TestLogBuffer:
         assert "ValueError: boom" in entries[1]["exc"]
         assert "Traceback" in entries[1]["exc"]
 
+    def test_logger_name_truncation(self) -> None:
+        handler = LogBufferHandler(maxlen=5)
+        handler.emit(make_record(name="x" * 506, message="long-name"))
+        handler.emit(make_record(name="app.short", message="short-name"))
+
+        entries = handler.get_entries()["entries"]
+        assert entries[0]["logger"].endswith("\n... [truncated]")
+        assert len(entries[0]["logger"]) < 506
+        assert entries[1]["logger"] == "app.short"
+
     def test_unpaired_surrogates_do_not_break_json(self) -> None:
         handler = LogBufferHandler(maxlen=5)
         handler.emit(make_record(message="bad\udcff"))
@@ -248,12 +258,30 @@ class TestLogBuffer:
                 "uvicorn.access",
                 logging.INFO,
                 '%s - "%s %s HTTP/%s" %d',
+                ("127.0.0.1:1", "GET", "/api/logs", "1.1", 200),
+            )
+        )
+        handler.emit(
+            make_record(
+                "uvicorn.access",
+                logging.INFO,
+                '%s - "%s %s HTTP/%s" %d',
+                ("127.0.0.1:1", "GET", "/api/logs_viewer", "1.1", 200),
+            )
+        )
+        handler.emit(
+            make_record(
+                "uvicorn.access",
+                logging.INFO,
+                '%s - "%s %s HTTP/%s" %d',
                 ("127.0.0.1:1", "GET", "/console", "1.1", 200),
             )
         )
         entries = handler.get_entries()["entries"]
-        assert len(entries) == 1
-        assert "/console" in entries[0]["message"]
+        messages = [entry["message"] for entry in entries]
+        assert len(entries) == 2
+        assert any("/api/logs_viewer" in message for message in messages)
+        assert any("/console" in message for message in messages)
 
     def test_thread_safety(self) -> None:
         handler = LogBufferHandler(maxlen=1000)

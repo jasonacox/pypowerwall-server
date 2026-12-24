@@ -114,6 +114,7 @@ and PR reviews!
   Cloud and FleetAPI gateways now get real lifetime counters instead of 0. The
   Cloud history path requires the public `get_calendar_history()` with the
   per-call `timeout` argument from pypowerwall 0.27.0 or newer. (#209)
+
 **Changed:**
 - **pypowerwall upgraded to 0.28.2** (from 0.28.0; `requirements.txt` pin and
   `pyproject.toml` minimum).
