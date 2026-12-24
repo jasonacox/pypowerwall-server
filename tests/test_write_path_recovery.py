@@ -44,6 +44,7 @@ def _gm_with_slow_write(path: str):
     """A manager whose first set_reserve blocks until released, and a
     coroutine factory that runs a write on ``path``."""
     gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=2)
     started, release = threading.Event(), threading.Event()
     pw = Mock()
     pw.set_reserve.side_effect = _blocking_call(started, release)
@@ -136,6 +137,7 @@ async def test_lock_acquired_too_late_is_not_dispatched(monkeypatch):
 
     gm_module = sys.modules["app.core.gateway_manager"]
     gm = GatewayManager()
+    gm._executor = ThreadPoolExecutor(max_workers=1)
     # The clock jumps past the deadline once the deadline is set
     clock = itertools.chain([0.0], itertools.repeat(10.0))
     monkeypatch.setattr(
@@ -150,6 +152,7 @@ async def test_lock_acquired_too_late_is_not_dispatched(monkeypatch):
         await asyncio.sleep(0.01)
     func.assert_not_called()
     assert not gm._write_lock.locked()
+    gm._executor.shutdown(wait=True)
 
 
 @pytest.mark.asyncio
@@ -177,6 +180,47 @@ async def test_write_queued_behind_busy_executor_never_runs():
     finally:
         release.set()
         gm._executor.shutdown(wait=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("give_up", ["timeout", "disconnect"])
+async def test_write_queued_behind_hung_gateway_does_not_block_others(give_up):
+    """A write no worker has started frees the lock when its caller gives up,
+    so other gateways can be controlled while the first one still hangs."""
+    gm = GatewayManager()
+    hung, healthy = Mock(), Mock()
+    healthy.set_reserve.return_value = {"result": "ok"}
+    gm.connections.update(hung=hung, healthy=healthy)
+    gm._gateway_executors = {
+        name: ThreadPoolExecutor(max_workers=1) for name in gm.connections
+    }
+    started, release = threading.Event(), threading.Event()
+    gm._gateway_executors["hung"].submit(_blocking_call(started, release))
+    try:
+        await _wait_for(started)
+        write = asyncio.create_task(
+            gm.call_api(
+                "hung", "set_reserve", 20, timeout=0.1 if give_up == "timeout" else 5
+            )
+        )
+        if give_up == "timeout":
+            assert await write is None
+        else:
+            await asyncio.sleep(0.05)
+            write.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await write
+
+        assert await gm.call_api("healthy", "set_reserve", 30, timeout=1) == {
+            "result": "ok"
+        }
+        assert not release.is_set()  # the first gateway was still hanging
+        release.set()
+        gm._gateway_executors["hung"].shutdown(wait=True)
+        hung.set_reserve.assert_not_called()
+    finally:
+        release.set()
+        await gm.shutdown()
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,8 @@
   10 threads, and a gateway that stopped answering could hold them for up to 90
   seconds per read, taking healthy gateways offline too. Each gateway now has its
   own threads.
+- **A settings change waiting on a hung gateway no longer delays the others** - it
+  held up changes to every gateway even after it timed out. It is now dropped at once.
 - **A clock correction no longer delays reconnecting** - when the system clock was set
   back while a gateway was offline, the server waited that much longer to retry it.
 - **`/stats` lists at most 1000 paths** - requests for made-up paths under
