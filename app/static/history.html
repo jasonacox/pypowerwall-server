@@ -11,60 +11,19 @@
     <title>History - PyPowerwall Server</title>
     <link rel="icon" type="image/png" sizes="32x32" href="{PROXY_BASE}/favicon-32x32.png">
     <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        /* Same tokens as the console (index.html) so the pages read as one app */
+        /* Base tokens, layout, scrollbar, header and shared controls: /static/css/page.css */
         :root {
-            --bg-primary: #0d1117;
-            --bg-secondary: #161b22;
-            --bg-card: rgba(22, 27, 34, 0.8);
-            --border-color: rgba(48, 54, 61, 0.8);
-            --text-primary: #e6edf3;
-            --text-secondary: #8b949e;
-            --text-muted: #6e7681;
-            --accent-blue: #58a6ff;
-            --accent-green: #3fb950;
-            --accent-red: #f85149;
-            --accent-yellow: #d29922;
-            --solar-color: #f0c000;
-            --home-color: #58a6ff;
             --charge-color: #3fb950;
             --discharge-color: #a371f7;
             --import-color: #f85149;
             --export-color: #db6d28;
         }
 
-        html {
-            background: #0d1117;
-        }
-
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;
-            background: linear-gradient(135deg, #0d1117 0%, #161b22 50%, #1a2332 100%);
-            min-height: 100vh;
-            color: var(--text-primary);
             line-height: 1.45;
         }
 
-        .container {
-            max-width: 1600px;
-            margin: 0 auto;
-            padding: 20px;
-        }
-
         /* Header, Cards menu and kiosk mode: /static/css/page.css */
-
-        a:focus-visible,
-        button:focus-visible,
-        input:focus-visible,
-        select:focus-visible {
-            outline: 2px solid var(--accent-blue);
-            outline-offset: 2px;
-        }
 
         /* Range + gateway controls */
         .controls {
@@ -125,19 +84,6 @@
         .segmented button[aria-pressed="true"] {
             background: rgba(88, 166, 255, 0.15);
             color: var(--text-primary);
-        }
-
-        input[type="date"],
-        select {
-            max-width: 100%;
-            background: var(--bg-secondary);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            color: var(--text-primary);
-            padding: 5px 8px;
-            font: inherit;
-            font-size: 0.85em;
-            color-scheme: dark;
         }
 
         /* Cards */
@@ -310,20 +256,6 @@
             margin-top: 14px;
         }
 
-        .btn {
-            background: transparent;
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            color: var(--text-secondary);
-            padding: 6px 12px;
-            font-size: 0.85em;
-            cursor: pointer;
-        }
-
-        .btn:hover {
-            color: var(--text-primary);
-        }
-
         .table-scroll {
             overflow-x: auto;
             margin-top: 12px;
@@ -433,6 +365,7 @@
             <nav class="header-links" aria-label="Pages">
                 <a href="{PROXY_BASE}/console">Console</a>
                 <a href="{PROXY_BASE}/history" aria-current="page">History</a>
+                <a href="{PROXY_BASE}/logs">Logs</a>
                 <a href="{PROXY_BASE}/docs">API Docs</a>
                 <a href="{PROXY_BASE}/api/gateways">Gateways API</a>
                 <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>

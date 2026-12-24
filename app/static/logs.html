@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    {PROXY_BASE_SCRIPT}
+    <link rel="stylesheet" href="{PROXY_BASE}/static/css/page.css?v={SERVER_VERSION}">
+    <link rel="stylesheet" href="{PROXY_BASE}/static/css/logs.css?v={SERVER_VERSION}">
+    <script src="{PROXY_BASE}/static/js/logs.js?v={SERVER_VERSION}" defer></script>
+    <title>Logs - PyPowerwall Server</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="{PROXY_BASE}/favicon-32x32.png">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <div class="logo">
+                <span class="logo-icon">⚡</span>
+                <h1>PyPowerwall Server</h1>
+                <span id="version-badge" class="version-badge">v{SERVER_VERSION}</span>
+            </div>
+            <!-- The header links are the same on the Console and History pages;
+                 keep them in sync. On this page Cards/Kiosk link back to the
+                 Console because the Logs page has no cards or kiosk mode. -->
+            <nav class="header-links" aria-label="Pages">
+                <a href="{PROXY_BASE}/console">Console</a>
+                <a href="{PROXY_BASE}/history">History</a>
+                <a href="{PROXY_BASE}/logs" aria-current="page">Logs</a>
+                <a href="{PROXY_BASE}/docs">API Docs</a>
+                <a href="{PROXY_BASE}/api/gateways">Gateways API</a>
+                <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
+                <a href="{PROXY_BASE}/console" title="Open Console cards" aria-label="Open Console cards (leaves Logs)">Cards</a>
+                <a href="{PROXY_BASE}/console?kiosk=1" title="Open Console in kiosk mode" aria-label="Open Console in kiosk mode (leaves Logs)">Kiosk</a>
+            </nav>
+        </header>
+
+        <main>
+            <section class="logs-gate" id="logs-gate" aria-labelledby="logs-gate-title">
+                <h2 id="logs-gate-title">Logs API access</h2>
+                <p>Enter the <code>PW_CONTROL_SECRET</code> value. If no control secret is configured, use the temporary logs token from the server startup log.</p>
+                <form id="logs-token-form" class="logs-gate-form" autocomplete="off">
+                    <div class="control-label-row">
+                        <label for="logs-token">Control or logs token</label>
+                        <button type="button" class="control-btn control-icon-btn control-info-btn" id="logs-token-info" title="About Control or logs token" aria-label="About Control or logs token" aria-haspopup="dialog" aria-controls="logs-token-info-dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>
+                    </div>
+                    <div class="field-row">
+                        <div class="control-token-row">
+                            <input id="logs-token" name="logs-token" type="password" autocomplete="current-password" spellcheck="false" required>
+                            <button type="button" class="control-btn control-icon-btn" id="logs-token-toggle" title="Show token" aria-label="Show token" aria-controls="logs-token"><svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg><svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg></button>
+                        </div>
+                        <button type="submit" class="btn btn-primary">Connect</button>
+                    </div>
+                    <label class="control-remember"><input type="checkbox" id="logs-remember"> Remember my token on this device</label>
+                    <p id="logs-gate-error" class="hint error" role="alert" hidden></p>
+                </form>
+                <dialog class="confirm-dialog info" id="logs-token-info-dialog" aria-labelledby="logs-token-info-title" aria-describedby="logs-token-info-body">
+                    <div class="confirm-dialog-header">
+                        <span class="confirm-dialog-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>
+                        <div class="confirm-dialog-title" id="logs-token-info-title">Control or logs token</div>
+                    </div>
+                    <div class="confirm-dialog-body" id="logs-token-info-body">Docker: <code>docker logs pypowerwall-server</code> and look for <code>Logs page access token</code>.</div>
+                    <div class="confirm-dialog-actions">
+                        <button type="button" class="control-btn confirm-proceed" id="logs-token-info-ok">Close</button>
+                    </div>
+                </dialog>
+            </section>
+
+            <section class="logs-view" id="logs-view" hidden aria-label="Server logs">
+                <div class="logs-toolbar" role="group" aria-label="Log controls">
+                    <div class="toolbar-group">
+                        <label for="logs-level">Level</label>
+                        <select id="logs-level">
+                            <option value="">All levels</option>
+                            <option value="DEBUG">Debug</option>
+                            <option value="INFO">Info</option>
+                            <option value="WARNING">Warning</option>
+                            <option value="ERROR">Error</option>
+                            <option value="CRITICAL">Critical</option>
+                        </select>
+                    </div>
+                    <div class="toolbar-group toolbar-search">
+                        <label for="logs-search">Filter</label>
+                        <input id="logs-search" type="search" placeholder="Filter logs" title="All filter terms must match; quote phrases for an exact phrase" autocomplete="off" spellcheck="false">
+                    </div>
+                    <span class="status-pill" id="logs-connection" data-state="connecting" role="status" aria-live="polite">Connecting…</span>
+                    <div class="toolbar-actions">
+                        <button type="button" class="btn" id="logs-pause" aria-pressed="false">Pause</button>
+                        <label class="toolbar-check" title="Automatically scroll to the newest log entries"><input type="checkbox" id="logs-follow" checked> Autoscroll</label>
+                        <span class="toolbar-divider" aria-hidden="true"></span>
+                        <button type="button" class="btn" id="logs-clear">Clear view</button>
+                        <button type="button" class="btn" id="logs-lock" title="Forget the stored logs token and return to the token gate">Logout</button>
+                    </div>
+                </div>
+                <div class="logs-meta" id="logs-meta" aria-live="polite"></div>
+                <div class="logs-error" id="logs-error" role="status" aria-live="polite" hidden></div>
+                <div class="logs-card">
+                    <div class="logs-scroll" id="logs-list" role="region" aria-label="Server log entries" aria-live="off" tabindex="0">
+                        <table class="logs-table">
+                            <colgroup>
+                                <col class="col-time">
+                                <col class="col-level">
+                                <col class="col-logger">
+                                <col>
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th scope="col">Time</th>
+                                    <th scope="col">Level</th>
+                                    <th scope="col">Logger</th>
+                                    <th scope="col">Message</th>
+                                </tr>
+                            </thead>
+                            <tbody id="logs-rows">
+                                <tr class="logs-empty-row" id="logs-empty"><td colspan="4">No log entries yet.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <footer>
+        <p>
+            <span>Server: v{SERVER_VERSION} | PyPowerwall: v{PYPOWERWALL_VERSION}</span>
+            | <a href="{PROXY_BASE}/docs">API Documentation</a>
+            | <a href="https://github.com/jasonacox/pypowerwall-server" target="_blank" rel="noopener">GitHub</a>
+        </p>
+    </footer>
+</body>
+</html>
