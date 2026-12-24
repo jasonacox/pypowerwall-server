@@ -2350,10 +2350,14 @@
         setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Testing…");
         try {
+            const payload = collectGateway(card);
+            const siteField = card.querySelector('[data-field="siteid"]');
+            const siteid = siteField ? siteField.value.trim() : "";
+            if (siteid) payload.siteid = siteid;
             const result = await api("/test-connection", {
      timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
-                body: JSON.stringify(collectGateway(card)),
+                body: JSON.stringify(payload),
             });
             renderDiagnostics(container, result);
         } catch (err) {
@@ -3327,7 +3331,7 @@
         if (writeButton) {
             writeButton.hidden = !(state.status && state.status.can_write_yaml);
             writeButton.title =
-                "Write the current form values to YAML; environment variables still take precedence until restart";
+                "Write the current form values to YAML; gateway/settings environment variables still take precedence until restart";
         }
         if (migrationButton) {
             migrationButton.hidden = !(
@@ -3360,8 +3364,9 @@
             body:
                 `Write the current ${source} to ${path}?\n\n` +
                 "Gateway passwords and control secrets are written to the YAML file.\n" +
-                "Environment variables still take precedence until you remove them and restart. " +
-                "The running configuration does not change yet.",
+                "Gateway/settings environment variables still take precedence until " +
+                "you remove them and restart; server host, port and CORS from this " +
+                "file apply on restart. The running configuration does not change yet.",
         };
     }
 
@@ -3392,13 +3397,17 @@
             message(
                 "Configuration written to " +
                     result.config_path +
-                    ". Remove environment variables and restart to activate it." +
+                    ". Remove gateway/settings environment variables and restart " +
+                    "to activate the file." +
                     (result.backup_path
                         ? " Backup: " + result.backup_path
                         : ""),
                 "success"
             );
-            if (state.status) state.status.write_yaml_path = result.config_path;
+            if (state.status) {
+                state.status.write_yaml_path = result.config_path;
+                state.status.config_file_revision = result.revision;
+            }
         } catch (err) {
             if (
                 !replaceMalformed &&
@@ -3719,7 +3728,7 @@
                 `environment configuration to ${target}. ` +
                 `The server must be restarted afterwards.` +
                 (result.requires_removal
-                    ? " Environment or CLI values still take precedence until you remove them."
+                    ? " Gateway/settings environment or CLI values still take precedence until you remove them."
                     : " A backup is created when the file already exists.");
             status.textContent = "";
             status.className = "hint migration-status";

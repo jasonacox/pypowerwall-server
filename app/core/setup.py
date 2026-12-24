@@ -413,11 +413,16 @@ def get_setup_status() -> SetupStatus:
     )
     can_write_yaml = False
     write_yaml_path = None
+    write_yaml_revision = None
     if source in {"pw_gateways", "legacy_env"}:
         candidate = os.path.abspath(default_config_path())
         if _is_writable(candidate):
             can_write_yaml = True
             write_yaml_path = candidate
+            try:
+                write_yaml_revision = _revision(Path(candidate).read_bytes())
+            except OSError:
+                write_yaml_revision = None
     setup_recommended = state in {
         "unconfigured",
         "invalid",
@@ -468,7 +473,9 @@ def get_setup_status() -> SetupStatus:
         config_path=path,
         config_writable=writable,
         config_revision=settings.config_revision,
-        config_file_revision=current_revision,
+        config_file_revision=(
+            current_revision if current_revision is not None else write_yaml_revision
+        ),
         config_error=current_config_error,
         config_partial=settings.config_partial and not config_changed,
         warnings=warnings,
@@ -844,7 +851,14 @@ def _open_gateway_powerwall(config: GatewayConfig):
             kwargs[name] = value
     try:
         pw = pypowerwall.Powerwall(**kwargs)
-        if not pw.connect():
+        # Powerwall.__init__() already connects. Real clients expose the
+        # resulting client (None on failure); test doubles may only implement
+        # connect().
+        if hasattr(pw, "client"):
+            connected = pw.client is not None
+        else:
+            connected = bool(pw.connect())
+        if not connected:
             raise ValueError(
                 "Unable to connect to the gateway with the entered credentials."
             )
@@ -893,8 +907,10 @@ _AUTHORIZED_CLIENTS_CACHE: Dict[str, Tuple[float, Any, tempfile.TemporaryDirecto
     {}
 )
 _AUTHORIZED_CLIENTS_CACHE_LOCKS: Dict[str, threading.Lock] = {}
-_GATEWAY_ACTION_LOCKS: Dict[str, Any] = {}
-_GATEWAY_ACTION_LOCKS_GUARD = threading.Lock()
+_GATEWAY_ACTION_LOCK_STRIPES = 512
+_GATEWAY_ACTION_LOCKS = tuple(
+    threading.RLock() for _ in range(_GATEWAY_ACTION_LOCK_STRIPES)
+)
 
 
 def _authorized_clients_cache_key(config: GatewayConfig) -> str:
@@ -967,8 +983,9 @@ def _gateway_action_key(config: GatewayConfig) -> str:
 
 
 def _action_lock_for_key(key: str) -> Any:
-    with _GATEWAY_ACTION_LOCKS_GUARD:
-        return _GATEWAY_ACTION_LOCKS.setdefault(key, threading.RLock())
+    digest = hashlib.sha256(key.encode("utf-8")).digest()
+    slot = int.from_bytes(digest[:4], "big") % _GATEWAY_ACTION_LOCK_STRIPES
+    return _GATEWAY_ACTION_LOCKS[slot]
 
 
 def _gateway_action_lock(config: GatewayConfig) -> Any:
@@ -1665,8 +1682,12 @@ def validate_setup_request(
             )
             continue
         alias = Settings.model_fields[name].alias or name
-        if os.getenv(alias) is not None and not (
-            name == "fleetapi_http" and fleetapi_http_env_is_synthetic()
+        if (
+            name not in _SERVER_OPTION_MAP
+            and os.getenv(alias) is not None
+            and not (
+                name == "fleetapi_http" and fleetapi_http_env_is_synthetic()
+            )
         ):
             issues.append(
                 SetupValidationIssue(
@@ -2009,10 +2030,7 @@ def write_setup_yaml(
         malformed_existing = False
         if Path(path).exists():
             raw = Path(path).read_bytes()
-            if request.expected_revision and request.expected_revision != _revision(
-                raw
-            ):
-                raise ValueError("configuration changed; reload the setup page")
+            actual_revision = _revision(raw)
             try:
                 existing_doc, _ = _read_doc(path)
             except Exception:
@@ -2023,6 +2041,10 @@ def write_setup_yaml(
                     )
                 malformed_existing = True
                 existing_doc = {}
+            if request.expected_revision != actual_revision and not (
+                request.replace_malformed and malformed_existing
+            ):
+                raise ValueError("configuration changed; reload the setup page")
         elif request.expected_revision:
             raise ValueError("configuration changed; reload the setup page")
 
@@ -2085,8 +2107,9 @@ def write_setup_yaml(
 
     warnings = [issue.message for issue in result.warnings]
     warnings.append(
-        "Configuration written to YAML. Environment variables still take "
-        "precedence until they are removed and the server is restarted."
+        "Configuration written to YAML. Gateway/settings environment variables "
+        "still take precedence until removed and the server is restarted; "
+        "server host, port and CORS in this file apply on restart."
     )
     if malformed_existing:
         warnings.append(
@@ -2260,7 +2283,9 @@ def _test_cloud_fleet_connection(
             try:
                 fleet_config = _fleet_read_config(authpath)
                 siteid = (
-                    settings.siteid or str(fleet_config.get("site_id") or "")
+                    item.siteid
+                    or settings.siteid
+                    or str(fleet_config.get("site_id") or "")
                 ).strip()
                 if not siteid:
                     sites = _fleet_sites_with_refresh(authpath, fleet_config)
@@ -2328,7 +2353,7 @@ def _test_cloud_fleet_connection(
             if cloud_email not in accounts:
                 raise ValueError("the requested account is not in the auth file")
             site_file = authpath / ".pypowerwall.site"
-            siteid = (settings.siteid or "").strip()
+            siteid = (item.siteid or settings.siteid or "").strip()
             if not siteid and site_file.is_file():
                 siteid = site_file.read_text(encoding="utf-8").strip()
             cloud = PyPowerwallCloud(
@@ -2429,6 +2454,7 @@ def test_gateway_connection(
         wifi_host=config.wifi_host,
         email=config.email,
         authpath=config.authpath,
+        siteid=item.siteid,
         timezone=config.timezone,
         type=config.type,
     )
@@ -2742,6 +2768,11 @@ def _v1r_existing_key_material(root: Path) -> Tuple[bytes, str, Path, Path]:
 def v1r_key(authpath: Optional[str] = None) -> Dict[str, Any]:
     """Generate or inspect the canonical v1r key."""
     root = _v1r_path(authpath)
+    with _authpath_action_lock(root):
+        return _v1r_key_locked(root)
+
+
+def _v1r_key_locked(root: Path) -> Dict[str, Any]:
     private_key_path = root / "tedapi_rsa_private.pem"
     created = not private_key_path.is_file()
     _, fingerprint, private_key_path, public_key_path = _v1r_key_material(root)
@@ -2837,6 +2868,13 @@ def _v1r_auth_token(
 def v1r_auth_file(request: SetupV1rAuthFileRequest) -> SetupV1rAuthFileResult:
     """Import a user-selected .pypowerwall.auth file into the selected auth path."""
     root = _v1r_path(request.authpath)
+    with _authpath_action_lock(root):
+        return _v1r_auth_file_locked(request, root)
+
+
+def _v1r_auth_file_locked(
+    request: SetupV1rAuthFileRequest, root: Path
+) -> SetupV1rAuthFileResult:
     content = (request.content or "").lstrip("\ufeff").strip()
     if not content:
         raise ValueError("the selected auth file is empty")
@@ -3222,11 +3260,30 @@ def cloud_auth_complete(
     if chosen and not chosen.isdigit():
         raise ValueError("siteid must be numeric")
     from pypowerwall import tesla_auth
-    from pypowerwall.cloud.pypowerwall_cloud import PyPowerwallCloud
 
     token_data = tesla_auth._exchange_code(code, pending["verifier"], pending["region"])
     path = Path(pending["authpath"])
     path.mkdir(parents=True, exist_ok=True)
+    with _authpath_action_lock(path):
+        return _cloud_auth_complete_locked(
+            pending["email"],
+            pending["region"],
+            chosen,
+            path,
+            token_data,
+        )
+
+
+def _cloud_auth_complete_locked(
+    email: str,
+    region: str,
+    chosen: Optional[str],
+    path: Path,
+    token_data: Any,
+) -> SetupCloudAuthCompleteResult:
+    from pypowerwall import tesla_auth
+    from pypowerwall.cloud.pypowerwall_cloud import PyPowerwallCloud
+
     auth_file = path / ".pypowerwall.auth"
     site_file = path / ".pypowerwall.site"
     with tempfile.TemporaryDirectory(prefix="pws-cloud-auth-") as temp_dir:
@@ -3237,11 +3294,11 @@ def cloud_auth_complete(
         tesla_auth.save_token(
             token_data,
             str(temp_auth),
-            pending["email"],
-            pending["region"],
+            email,
+            region,
         )
         cloud = PyPowerwallCloud(
-            pending["email"],
+            email,
             authpath=temp_dir,
             siteid=int(chosen) if chosen else None,
         )
@@ -3286,7 +3343,7 @@ def cloud_auth_complete(
     )
     return SetupCloudAuthCompleteResult(
         saved=True,
-        email=pending["email"],
+        email=email,
         authpath=str(path),
         sites=safe_sites,
         siteid=selected,
@@ -3303,6 +3360,13 @@ def cloud_auth_use(
 ) -> SetupCloudAuthCompleteResult:
     """Use an existing Cloud auth cache and select or confirm its site."""
     path = _cloud_auth_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _cloud_auth_use_locked(request, path)
+
+
+def _cloud_auth_use_locked(
+    request: SetupCloudAuthUseRequest, path: Path
+) -> SetupCloudAuthCompleteResult:
     auth_file = path / ".pypowerwall.auth"
     if not auth_file.is_file():
         raise ValueError(
@@ -3376,6 +3440,13 @@ def cloud_auth_use(
 def cloud_auth_site(email: str, authpath: str, siteid: str) -> SetupCloudSiteResult:
     """Persist a site selection after an ambiguous multi-site login."""
     path = _cloud_auth_path(authpath)
+    with _authpath_action_lock(path):
+        return _cloud_auth_site_locked(email, path, siteid)
+
+
+def _cloud_auth_site_locked(
+    email: str, path: Path, siteid: str
+) -> SetupCloudSiteResult:
     from pypowerwall.cloud.pypowerwall_cloud import PyPowerwallCloud
 
     cloud = PyPowerwallCloud(email, authpath=str(path), siteid=int(siteid))
@@ -3745,13 +3816,20 @@ def _fleet_live_check(path: Path, siteid: Optional[str] = None) -> Dict[str, Any
 
 def fleet_setup_start(request: SetupFleetStartRequest) -> SetupFleetStartResult:
     """Verify the FleetAPI public key, register the partner and build login URL."""
+    path = _fleet_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _fleet_setup_start_locked(request, path)
+
+
+def _fleet_setup_start_locked(
+    request: SetupFleetStartRequest, path: Path
+) -> SetupFleetStartResult:
     from pypowerwall.fleetapi.fleetapi import (
         SCOPE,
         _http2_request,
         fleet_api_urls,
     )
 
-    path = _fleet_path(request.authpath)
     domain = _fleet_public_domain(request.domain)
     redirect_uri = _fleet_redirect_uri(domain, request.redirect_uri)
     client_id = (request.client_id or "").strip()
@@ -3878,9 +3956,16 @@ def fleet_setup_complete(
     request: SetupFleetCompleteRequest,
 ) -> SetupFleetCompleteResult:
     """Exchange the FleetAPI callback code, save tokens and list sites."""
+    path = _fleet_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _fleet_setup_complete_locked(request, path)
+
+
+def _fleet_setup_complete_locked(
+    request: SetupFleetCompleteRequest, path: Path
+) -> SetupFleetCompleteResult:
     from pypowerwall.fleetapi.fleetapi import SCOPE, _http2_request
 
-    path = _fleet_path(request.authpath)
     config = _fleet_read_config(path)
     parsed = urllib.parse.urlparse(request.callback_url.strip())
     params = urllib.parse.parse_qs(parsed.query)
@@ -3967,6 +4052,13 @@ def fleet_setup_complete(
 def fleet_setup_site(request: SetupFleetSiteRequest) -> SetupFleetSiteResult:
     """Persist the selected FleetAPI site after verifying it belongs to the account."""
     path = _fleet_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _fleet_setup_site_locked(request, path)
+
+
+def _fleet_setup_site_locked(
+    request: SetupFleetSiteRequest, path: Path
+) -> SetupFleetSiteResult:
     config = _fleet_read_config(path)
     sites = _fleet_sites_with_refresh(path, config)
     config = _fleet_read_config(path)
@@ -3993,10 +4085,15 @@ def fleet_setup_site(request: SetupFleetSiteRequest) -> SetupFleetSiteResult:
 
 def fleet_generate_key(request: SetupFleetKeyRequest) -> SetupFleetKeyResult:
     """Generate the FleetAPI EC key pair used for Tesla app public-key hosting."""
+    path = _v1r_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _fleet_generate_key_locked(path)
+
+
+def _fleet_generate_key_locked(path: Path) -> SetupFleetKeyResult:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    path = _v1r_path(request.authpath)
     private_path = path / "com.tesla.3p.private-key.pem"
     public_path = path / "com.tesla.3p.public-key.pem"
     created = False
@@ -4240,8 +4337,6 @@ def _merge_auth_file(path: Path, incoming: Dict[str, Any]) -> Dict[str, Any]:
 
 def import_auth_tokens(request: SetupAuthTokensRequest) -> SetupAuthTokensResult:
     """Create a Cloud auth file from refresh/access tokens pasted in the GUI."""
-    from pypowerwall.tesla_auth import save_token
-
     email = (request.email or "").strip()
     refresh_token = request.refresh_token.get_secret_value().strip()
     access_token = (
@@ -4265,6 +4360,25 @@ def import_auth_tokens(request: SetupAuthTokensRequest) -> SetupAuthTokensResult
     if siteid and not siteid.isdigit():
         raise ValueError("siteid must be numeric")
     path = _cloud_auth_path(request.authpath)
+    with _authpath_action_lock(path):
+        return _import_auth_tokens_locked(
+            path,
+            email,
+            refresh_token,
+            access_token,
+            siteid,
+        )
+
+
+def _import_auth_tokens_locked(
+    path: Path,
+    email: str,
+    refresh_token: str,
+    access_token: str,
+    siteid: Optional[str],
+) -> SetupAuthTokensResult:
+    from pypowerwall.tesla_auth import save_token
+
     auth_file = path / ".pypowerwall.auth"
     site_file = path / ".pypowerwall.site"
     with tempfile.TemporaryDirectory(prefix="pws-cloud-token-") as temp_dir:
@@ -4320,6 +4434,13 @@ def import_auth_tokens(request: SetupAuthTokensRequest) -> SetupAuthTokensResult
 def import_auth_file(request: SetupAuthFileRequest) -> SetupAuthFileResult:
     """Import a Cloud auth cache or FleetAPI config selected in the browser."""
     root = _v1r_path(request.authpath)
+    with _authpath_action_lock(root):
+        return _import_auth_file_locked(request, root)
+
+
+def _import_auth_file_locked(
+    request: SetupAuthFileRequest, root: Path
+) -> SetupAuthFileResult:
     content = (request.content or "").lstrip("\ufeff").strip()
     if not content:
         raise ValueError("the selected auth file is empty")

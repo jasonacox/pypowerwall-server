@@ -871,6 +871,63 @@ def test_network_status_closes_the_setup_session(monkeypatch, v1r_gateway):
     assert ("close",) in fake.calls
 
 
+def test_network_status_does_not_reconnect_after_constructor(
+    monkeypatch, v1r_gateway
+):
+    created = []
+
+    class AutoConnectPowerwall:
+        def __init__(self, **kwargs):
+            self.client = object()
+            self.tedapi = self
+            self.connect_calls = 0
+            self.close_calls = 0
+            self.connect()
+            created.append(self)
+
+        def connect(self):
+            self.connect_calls += 1
+            return True
+
+        def network_status(self, details=False, force=False):
+            return {"wifi": {"enabled": True}}
+
+        def close_session(self):
+            self.close_calls += 1
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", AutoConnectPowerwall)
+
+    result = setup_core.gateway_network_status(v1r_gateway)
+
+    assert result.available is True
+    assert len(created) == 1
+    assert created[0].connect_calls == 1
+    assert created[0].close_calls == 1
+
+
+def test_open_gateway_powerwall_does_not_retry_failed_constructor(
+    monkeypatch, v1r_gateway
+):
+    created = []
+
+    class FailedConstructorPowerwall:
+        def __init__(self, **kwargs):
+            self.client = None
+            self.connect_calls = 0
+            self.connect()
+            created.append(self)
+
+        def connect(self):
+            self.connect_calls += 1
+            return False
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", FailedConstructorPowerwall)
+
+    with pytest.raises(ValueError, match="Unable to connect"):
+        setup_core.gateway_network_status(v1r_gateway)
+    assert created[0].connect_calls == 1
+
+
 def test_connection_test_closes_the_setup_session(monkeypatch):
     fake = _FakePowerwall()
     fake.tedapi = _ClosableTedapi(fake.calls)

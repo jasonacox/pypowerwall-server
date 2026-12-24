@@ -327,14 +327,17 @@ migration** on the Access step: the page previews the effective configuration
 with secrets masked, then writes it to `/data/gateways.yaml` (or `PW_CONFIG`)
 with a backup and a revision check. Matching environment/CLI values still take
 precedence and must be removed before the restart that activates the file. The
+server `host`, `port` and `cors_origins` in the file's `server` block are applied
+after the environment (existing behavior), so those values take effect on the
+restart even while their environment variables remain. The
 section is available for environment-managed setups and for file-managed setups
 with environment/CLI overrides; a file-managed setup without overrides does not
 offer migration. On a fresh unconfigured install it can seed the default file.
 When the read-only notice is visible on the Gateways, Settings or Review step,
 **Write to YAML** writes the current form values (merged with the running
 environment configuration) to the same file, so edits are not lost when the
-environment variables are removed and the server is restarted. Environment
-values still take precedence until that restart.
+environment variables are removed and the server is restarted. Gateway and
+settings environment values still take precedence until that restart.
 
 To decommission, either save an empty gateway list (reported as `unconfigured`
 after restart) or use **Delete configuration file** for the default

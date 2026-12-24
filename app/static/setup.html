@@ -73,7 +73,7 @@
                 <article class="setup-card">
                     <h2 id="step-access-title">Setup API access</h2>
                     <p>Enter the <code>PW_CONTROL_SECRET</code> value. If no control secret is configured, use the temporary setup token from the server startup log.</p>
-                    <form id="token-form" class="setup-form field" autocomplete="off" data-info-field>
+                    <form id="token-form" class="setup-form field" method="post" autocomplete="off" data-info-field>
                         <label for="setup-token">Control or setup token</label>
                         <div class="field-row">
                             <input id="setup-token" name="setup-token" type="password" autocomplete="current-password" spellcheck="false" data-secret-label="token" required>
@@ -103,7 +103,7 @@
                     </div>
                     <section class="migration-section" id="migration-section" aria-labelledby="migration-title">
                         <h3 id="migration-title">Environment configuration migration</h3>
-                        <p class="hint">For installations configured through <code>PW_GATEWAYS</code>, legacy <code>PW_*</code> gateway variables, or other environment settings. Preview the effective configuration, then write it to the managed YAML file. Environment values still take precedence until they are removed. On a fresh install this can seed the default file.</p>
+                        <p class="hint">For installations configured through <code>PW_GATEWAYS</code>, legacy <code>PW_*</code> gateway variables, or other environment settings. Preview the effective configuration, then write it to the managed YAML file. Gateway and settings environment values still take precedence until they are removed; server host, port and CORS in the file apply on restart. On a fresh install this can seed the default file.</p>
                         <div class="button-row migration-actions">
                             <button type="button" class="btn btn-secondary" id="preview-env">Preview environment</button>
                             <button type="button" class="btn btn-secondary" id="activate-env" hidden>Write to YAML</button>

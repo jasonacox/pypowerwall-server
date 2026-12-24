@@ -412,7 +412,8 @@ The `track_requests` middleware in `app/main.py` does double duty: request stati
 
 | File | Purpose |
 |------|---------|
-| `app/main.py` | FastAPI app, lifespan, auth cookie middleware, log filtering, router ordering, CLI |
+| `app/main.py` | FastAPI app, lifespan, auth cookie middleware, log filtering, router ordering |
+| `app/cli.py` | Command-line interface; applies `--config`/arguments before importing `app.main` |
 | `API.md` | Reference for every setting and route (kept complete by `tests/test_api_md.py`) |
 | `app/config.py` | Pydantic settings, environment variables |
 | `app/core/gateway_manager.py` | Connection management, polling, caching |

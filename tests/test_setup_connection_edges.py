@@ -476,6 +476,93 @@ def test_v1r_test_connection_uses_gateway_password_suffix(conn_env, monkeypatch)
     assert "login failed" in result.steps[-1].detail
 
 
+def test_cloud_test_connection_uses_form_siteid(conn_env, monkeypatch):
+    (conn_env / ".pypowerwall.auth").write_text(
+        json.dumps({"owner@example.com": {"sso": {"access_token": "x"}}}),
+        encoding="utf-8",
+    )
+    seen = {}
+
+    class FakeCloud:
+        def __init__(self, email, authpath=None, siteid=None):
+            seen["siteid"] = siteid
+
+        def connect(self):
+            return True
+
+        def getsites(self):
+            return [
+                {"energy_site_id": 111, "site_name": "A"},
+                {"energy_site_id": 222, "site_name": "B"},
+            ]
+
+    import pypowerwall.cloud.pypowerwall_cloud as cloud_module
+
+    monkeypatch.setattr(cloud_module, "PyPowerwallCloud", FakeCloud)
+    monkeypatch.setattr(settings, "siteid", None)
+
+    unavailable = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="cloud",
+            mode="cloud",
+            email="owner@example.com",
+            authpath=str(conn_env),
+            siteid="999",
+        )
+    )
+    assert seen["siteid"] == 999
+    assert unavailable.ok is False
+    assert unavailable.steps[-1].key == "api"
+    assert unavailable.steps[-1].status == "failed"
+
+    available = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="cloud",
+            mode="cloud",
+            email="owner@example.com",
+            authpath=str(conn_env),
+            siteid="111",
+        )
+    )
+    assert seen["siteid"] == 111
+    assert available.ok is True
+
+
+def test_fleet_test_connection_uses_form_siteid(conn_env, monkeypatch):
+    (conn_env / ".pypowerwall.fleetapi").write_text(
+        json.dumps(
+            {
+                "CLIENT_ID": "client-id",
+                "CLIENT_SECRET": "client-secret",
+                "DOMAIN": "example.com",
+                "REDIRECT_URI": "https://example.com/access",
+                "AUDIENCE": "https://fleet-api.example.com",
+                "access_token": "at",
+                "refresh_token": "rt",
+                "site_id": 111,
+            }
+        ),
+        encoding="utf-8",
+    )
+    seen = {}
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_live_check",
+        lambda path, siteid=None: seen.update(siteid=siteid)
+        or {"site_name": "Home"},
+    )
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="fleet",
+            mode="fleetapi",
+            authpath=str(conn_env),
+            siteid="222",
+        )
+    )
+    assert result.ok is True
+    assert seen["siteid"] == "222"
+
+
 def test_v1r_test_connection_uses_configured_port(conn_env, monkeypatch):
     key = conn_env / "tedapi.pem"
     key.write_text("fake", encoding="utf-8")

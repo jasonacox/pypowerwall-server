@@ -61,7 +61,9 @@ The server uses the first of these that is set:
    `Settings` field names (for example `failover`, `mqtt_host`,
    `timeseries_retention`). Values in this block apply only when the matching
    environment/CLI value is not set, so the documented CLI > ENV > file
-   precedence is preserved. The setup wizard writes this format. A missing
+   precedence is preserved. The separate `server` block (host, port and
+   `cors_origins`) is applied after the environment, as before. The setup
+   wizard writes this format. A missing
    `PW_CONFIG` file is treated as an empty, unconfigured target so the wizard can
    create it; if the file exists but is unreadable, no gateways are configured
    (the server never falls back to another source). See
@@ -537,7 +539,7 @@ mount is sufficient when those files are stored under `/data`.
 | POST | `/api/setup/auth/tokens` | setup | Save a Refresh Token and optional Access Token from a headless Tesla login as `.pypowerwall.auth`. |
 | POST | `/api/setup/scan` | setup | Scan a private IPv4 network (`/24` or smaller) for Tesla gateways. |
 | GET | `/api/setup/import-env` | setup | Masked YAML preview of the effective environment/`PW_GATEWAYS` configuration, target path and file revision. Available for env-managed setups; file-managed setups need environment/CLI overrides. |
-| POST | `/api/setup/import-env` | setup | Write the effective configuration to the managed YAML file with a backup and revision check; environment values still take precedence until removed. Refused when no environment-managed source exists. `replace_malformed=true` replaces a file that became unreadable after preview. |
+| POST | `/api/setup/import-env` | setup | Write the effective configuration to the managed YAML file with a backup and revision check; gateway/settings environment values still take precedence until removed (the `server` block is applied after the environment and takes effect on restart). Refused when no environment-managed source exists. `replace_malformed=true` replaces a file that became unreadable after preview. |
 | POST | `/api/setup/auth/cloud/start` | setup | Build a Tesla PKCE login URL using pypowerwall's existing auth helper; `region` is `us` or `cn`. |
 | POST | `/api/setup/auth/cloud/use` | setup | Reuse an existing Cloud auth file, connect to Tesla Cloud and select its site. |
 | POST | `/api/setup/auth/cloud/complete` | setup | Exchange the pasted callback URL, save auth files and use the optional numeric `siteid` (or select a site if unambiguous). |
@@ -554,7 +556,7 @@ mount is sufficient when those files are stored under `/data`.
 | POST | `/api/setup/fleetapi/complete` | setup | Exchange the FleetAPI callback code, save `.pypowerwall.fleetapi`, list the account's energy sites and select the only site when unambiguous. |
 | POST | `/api/setup/fleetapi/site` | setup | Verify and persist the selected FleetAPI energy site. |
 | POST | `/api/setup/configure` | setup | Validate and atomically save the snapshot; returns `restart_required`. Set `replace_malformed=true` to replace an existing file that is unreadable, including one that became malformed after startup; a backup is written. |
-| POST | `/api/setup/write-yaml` | setup | Write form values to the default YAML while environment-managed: merges the current environment configuration with the form overrides, writes a backup, and returns `written=true`. Environment values still take precedence until they are removed and the server restarts. `replace_malformed=true` replaces an unreadable target. |
+| POST | `/api/setup/write-yaml` | setup | Write form values to the default YAML while environment-managed: merges the current environment configuration with the form overrides, writes a backup, and returns `written=true`. Gateway/settings environment values still take precedence until they are removed and the server restarts; `server` host/port/CORS in the file apply on restart. `replace_malformed=true` replaces an unreadable target. |
 | POST | `/api/setup/delete-config` | setup | Delete the default wizard config file with a `.bak` backup; refuses `PW_CONFIG` and environment-managed configurations. |
 
 ### Aggregates (all gateways)

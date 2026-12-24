@@ -100,8 +100,9 @@ _RATE_LIMIT = 120
 _RATE_WINDOW = 60.0
 
 
-def _check_rate(request: Request) -> None:
-    key = request.client.host if request.client else "unknown"
+def _check_rate(request: Request, key: Optional[str] = None) -> None:
+    if key is None:
+        key = request.client.host if request.client else "unknown"
     now = time.monotonic()
     with _RATE_LOCK:
         start, count = _RATE_BUCKETS.get(key, (now, 0))
@@ -130,10 +131,12 @@ async def require_setup_auth(
     authorization: Optional[str] = Header(None),
     x_pw_setup_token: Optional[str] = Header(None),
 ) -> bool:
-    _check_rate(request)
     token = x_pw_setup_token or bearer_token(authorization)
     if not verify_setup_token(token):
+        host = request.client.host if request.client else "unknown"
+        _check_rate(request, key=f"failed|{host}")
         raise HTTPException(status_code=401, detail="Valid setup token required")
+    _check_rate(request)
     return True
 
 
@@ -232,6 +235,11 @@ async def cloud_auth_site_endpoint(request: SetupCloudSiteRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Cloud site selection failed ({type(exc).__name__})",
+        ) from exc
 
 
 @router.post("/scan", response_model=SetupScanResult)
@@ -249,7 +257,15 @@ async def scan_endpoint(request: SetupScanRequest):
 
 @router.get("/import-env")
 async def import_env_endpoint():
-    return await run_in_threadpool(env_import_preview)
+    try:
+        return await run_in_threadpool(env_import_preview)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"environment configuration preview failed ({type(exc).__name__})",
+        ) from exc
 
 
 @router.post("/import-env", response_model=SetupEnvImportResult)

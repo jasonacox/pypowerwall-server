@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -313,6 +314,50 @@ def test_v1r_status_rejects_invalid_siteid(v1r_env):
         setup_core.v1r_registration_status(
             SetupV1rStatusRequest(authpath=str(v1r_env), siteid="invalid")
         )
+
+
+def test_v1r_key_generation_is_serialized(v1r_env, monkeypatch):
+    import pypowerwall.v1r_register as register_module
+
+    state = {"active": 0, "max_active": 0}
+    guard = threading.Lock()
+
+    def slow_generate(path):
+        with guard:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        time.sleep(0.05)
+        try:
+            return (None, b"public-der")
+        finally:
+            with guard:
+                state["active"] -= 1
+
+    monkeypatch.setattr(register_module, "generate_rsa_key", slow_generate)
+    results = []
+    errors = []
+    gate = threading.Barrier(2)
+
+    def run():
+        try:
+            gate.wait()
+            results.append(setup_core.v1r_key(str(v1r_env)))
+        except Exception as exc:  # pragma: no cover - failure diagnostics
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 2
+    assert state["max_active"] == 1
+    assert all(
+        result["fingerprint"] == hashlib.sha256(b"public-der").hexdigest()
+        for result in results
+    )
 
 
 def test_v1r_status_and_register_use_authpath_action_lock(v1r_env, monkeypatch):

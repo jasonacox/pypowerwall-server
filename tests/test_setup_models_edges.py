@@ -34,6 +34,13 @@ def test_hybrid_fleetapi_mode_is_accepted():
     assert _gateway(mode="hybrid_fleetapi").mode == "hybrid_fleetapi"
 
 
+def test_gateway_siteid_is_optional_and_numeric():
+    assert _gateway(siteid=" 12345 ").siteid == "12345"
+    assert _gateway(siteid=None).siteid is None
+    with pytest.raises(ValueError, match="numeric"):
+        _gateway(siteid="not-a-site")
+
+
 def test_gateway_type_is_normalized_and_validated():
     assert _gateway(type=" Inverter ").type == "inverter"
     assert _gateway(type="POWERWALL").type == "powerwall"

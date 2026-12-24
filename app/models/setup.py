@@ -52,6 +52,7 @@ class SetupGatewayInput(BaseModel):
     wifi_host: Optional[str] = None
     email: Optional[str] = None
     authpath: Optional[str] = None
+    siteid: Optional[str] = None
     timezone: str = "America/Los_Angeles"
     type: str = "powerwall"
 
@@ -84,6 +85,11 @@ class SetupGatewayInput(BaseModel):
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text):
             raise ValueError("a valid Tesla email is required")
         return text
+
+    @field_validator("siteid")
+    @classmethod
+    def _validate_siteid(cls, value: Optional[str]) -> Optional[str]:
+        return _numeric_siteid(value)
 
 
 class SetupGatewaySummary(BaseModel):

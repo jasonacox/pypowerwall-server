@@ -270,7 +270,8 @@ sequenceDiagram
 
 | Module | Purpose | Key Exports |
 |--------|---------|-------------|
-| `app/main.py` | FastAPI app, lifespan, CLI | `app`, `cli()` |
+| `app/main.py` | FastAPI app, lifespan | `app` |
+| `app/cli.py` | CLI argument/config bootstrap before app import | `cli()` |
 | `app/config.py` | Configuration via env vars | `settings`, `Settings`, `GatewayConfig` |
 | `app/core/gateway_manager.py` | Connection pooling, polling, TEDAPI probe/recovery | `gateway_manager` (singleton) |
 | `app/core/setup.py` | Setup status, validation, diagnostics, atomic config persistence and setup-token auth | `get_setup_status`, `apply_setup_request`, `verify_setup_token` |

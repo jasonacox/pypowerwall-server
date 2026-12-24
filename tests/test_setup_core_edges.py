@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1560,6 +1561,110 @@ def test_write_setup_yaml_replaces_malformed_target(core_env):
     assert result.written is True
     assert result.backup_path is not None
     assert any("could not be parsed" in warning for warning in result.warnings)
+
+
+def test_status_reports_write_yaml_revision_and_rejects_stale_writes(core_env):
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings._config_error = None
+    settings._config_revision = None
+    settings.gateways = []
+    original = "gateways:\n- id: original\n  host: 192.168.91.1\n  gw_pwd: old\n"
+    core_env.config_path.write_text(original, encoding="utf-8")
+    original_revision = setup_core._revision(core_env.config_path.read_bytes())
+
+    status = setup_core.get_setup_status()
+    assert status.write_yaml_path == str(core_env.config_path)
+    assert status.config_file_revision == original_revision
+
+    external = "gateways:\n- id: external\n  host: 192.168.91.9\n  gw_pwd: ext\n"
+    core_env.config_path.write_text(external, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="configuration changed"):
+        setup_core.write_setup_yaml(_request(expected_revision=original_revision))
+    with pytest.raises(ValueError, match="configuration changed"):
+        setup_core.write_setup_yaml(_request())
+
+    refreshed = setup_core.get_setup_status()
+    assert refreshed.config_file_revision == setup_core._revision(
+        core_env.config_path.read_bytes()
+    )
+    result = setup_core.write_setup_yaml(
+        _request(expected_revision=refreshed.config_file_revision)
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    assert doc["gateways"][0]["id"] == "home"
+
+
+def test_validate_setup_request_does_not_claim_env_precedence_for_server_block(
+    core_env, monkeypatch
+):
+    monkeypatch.setenv("PW_PORT", "8675")
+    result, _, options = setup_core.validate_setup_request(
+        _request(options={"server_port": 9999}), {}
+    )
+    assert result.valid is True
+    assert options["server_port"] == 9999
+    assert not any(
+        issue.field == "options.server_port" and "precedence" in issue.message
+        for issue in result.warnings
+    )
+
+
+def test_concurrent_auth_file_imports_are_serialized(core_env, monkeypatch):
+    old_commit = setup_core._commit_auth_and_site
+    state = {"active": 0, "max_active": 0}
+    guard = threading.Lock()
+
+    def slow_commit(*args, **kwargs):
+        with guard:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        time.sleep(0.05)
+        try:
+            return old_commit(*args, **kwargs)
+        finally:
+            with guard:
+                state["active"] -= 1
+
+    monkeypatch.setattr(setup_core, "_commit_auth_and_site", slow_commit)
+    results = []
+    errors = []
+    gate = threading.Barrier(2)
+
+    def run(email):
+        try:
+            gate.wait()
+            content = json.dumps({email: {"sso": {"access_token": "tok"}}})
+            results.append(
+                setup_core.import_auth_file(
+                    setup_core.SetupAuthFileRequest(
+                        mode="cloud",
+                        authpath=str(core_env.authpath),
+                        content=content,
+                    )
+                )
+            )
+        except Exception as exc:  # pragma: no cover - failure diagnostics
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=(email,))
+        for email in ("a@example.com", "b@example.com")
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 2
+    assert state["max_active"] == 1
+    accounts = json.loads(
+        (core_env.authpath / ".pypowerwall.auth").read_text(encoding="utf-8")
+    )
+    assert set(accounts) == {"a@example.com", "b@example.com"}
 
 
 def test_write_setup_yaml_requires_env_managed_source(core_env):

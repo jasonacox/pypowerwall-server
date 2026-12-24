@@ -20,6 +20,9 @@ def test_setup_page_uses_shared_assets_and_placeholders():
     assert "/static/js/setup.js" in html
     assert "setup-token" in html
     assert "/api/setup" not in html
+    form_start = html.index('<form id="token-form"')
+    form_tag = html[form_start : html.index(">", form_start)]
+    assert 'method="post"' in form_tag
 
 
 def test_setup_page_heading_hierarchy_matches_the_console():
@@ -626,10 +629,12 @@ def test_setup_warnings_and_read_only_notes_use_runtime_values():
     assert 'writeYamlDialog("form values")' in js
     assert 'writeYamlDialog("environment configuration")' in js
     assert "Gateway passwords and control secrets are written to the YAML file." in js
+    assert "Gateway/settings environment variables still take precedence until " in js
     assert (
-        "Environment variables still take precedence until you remove them and restart."
+        "you remove them and restart; server host, port and CORS from this "
         in js
     )
+    assert "file apply on restart. The running configuration does not change yet." in js
     assert "Write environment configuration?" not in js
     assert "This writes gateway passwords" not in js
     assert 'api("/write-yaml"' in js
@@ -794,7 +799,7 @@ def test_setup_navigation_preserves_forms_and_saved_state():
     assert "form changed during the save" in js
     assert "function selectV1rSiteId(" in js
     assert 'state.status.config_source = "none";' in js
-    assert "state.status.config_file_revision = result.revision;" in js
+    assert js.count("state.status.config_file_revision = result.revision;") >= 2
     assert "state.status.restart_required = true;" in js
 
 
@@ -1000,3 +1005,5 @@ def test_setup_uses_shared_page_chrome_without_scrollbar_gutter_script():
     assert "scrollbar-gutter" not in css
     assert "--pw-scrollbar-gutter" not in history
     assert "PROXY_BASE" in js and "STORAGE_SUFFIX" in js
+    assert 'card.querySelector(\'[data-field="siteid"]\')' in js
+    assert "payload.siteid = siteid;" in js

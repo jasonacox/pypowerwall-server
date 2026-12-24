@@ -447,6 +447,47 @@ def test_setup_api_rate_limit_keeps_120_per_60_seconds(setup_api_headers, monkey
     assert setup_api._RATE_BUCKETS["limited"] == (now, 121)
 
 
+def test_setup_api_failed_auth_cannot_block_valid_admin(
+    client, setup_api_headers, monkeypatch
+):
+    def fake_status():
+        return SetupStatus(state="unconfigured", config_source="none")
+
+    monkeypatch.setattr(setup_api, "get_setup_status", fake_status)
+    monkeypatch.setattr(setup_api, "_RATE_LIMIT", 2)
+    responses = [
+        client.get("/api/setup/status", headers={"X-PW-Setup-Token": "wrong"})
+        for _ in range(3)
+    ]
+    assert [response.status_code for response in responses] == [401, 401, 429]
+    admin = client.get("/api/setup/status", headers=setup_api_headers)
+    assert admin.status_code == 200, admin.text
+
+
+def test_setup_api_cloud_site_and_import_env_handle_unexpected_errors(
+    client, setup_api_headers, monkeypatch
+):
+    def fail_cloud(*args, **kwargs):
+        raise RuntimeError("upstream failed")
+
+    monkeypatch.setattr(setup_api, "cloud_auth_site", fail_cloud)
+    response = client.post(
+        "/api/setup/auth/cloud/site",
+        json={"email": "owner@example.com", "authpath": "/data", "siteid": "123"},
+        headers=setup_api_headers,
+    )
+    assert response.status_code == 502
+    assert "RuntimeError" in response.json()["detail"]
+
+    def fail_preview():
+        raise ValueError("not available")
+
+    monkeypatch.setattr(setup_api, "env_import_preview", fail_preview)
+    response = client.get("/api/setup/import-env", headers=setup_api_headers)
+    assert response.status_code == 400
+    assert "not available" in response.json()["detail"]
+
+
 def test_setup_api_rate_limit_parallel_distinct_buckets(setup_api_headers):
     def hit(index):
         setup_api._check_rate(_rate_request(f"parallel-{index}"))
