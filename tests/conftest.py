@@ -40,6 +40,9 @@ def _reset_singleton_state():
     gateway_manager._cloud_grid_charging_time = None
     gateway_manager._cloud_grid_export = None
     gateway_manager._cloud_grid_export_time = None
+    gateway_manager._hybrid_held.clear()
+    gateway_manager._hybrid_held_until = 0.0
+    gateway_manager._hybrid_settle_until = 0.0
     gateway_manager._executor = None
     gateway_manager._write_lock = asyncio.Lock()
     gateway_manager._islanding_futures.clear()
