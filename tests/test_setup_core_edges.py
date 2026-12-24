@@ -2633,10 +2633,11 @@ def test_write_setup_yaml_drops_stale_known_settings(core_env):
     assert block["future_setting"] == "keep"
 
 
+@pytest.mark.parametrize("source", ["pw_config", "pw_gateways"])
 def test_file_managed_gateway_validation_ignores_legacy_env_fields(
-    core_env, monkeypatch
+    core_env, monkeypatch, source
 ):
-    settings._config_source = "pw_config"
+    settings._config_source = source
     settings._config_path = str(core_env.config_path)
     missing_auth = core_env.authpath / "missing-auth"
     monkeypatch.setattr(settings, "pw_email", "owner@example.com")
@@ -2673,6 +2674,7 @@ def test_file_managed_gateway_validation_ignores_legacy_env_fields(
     assert tedapi is not None
     assert tedapi.email is None
     assert tedapi.authpath is None
+    assert tedapi.gw_pwd == "gateway-password"
 
 
 def test_effective_site_id_tolerates_corrupt_site_file(core_env):

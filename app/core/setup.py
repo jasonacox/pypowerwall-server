@@ -566,9 +566,9 @@ def _validate_gateway(
         )
     provided = item.model_fields_set
     # Legacy single-gateway PW_* values do not select gateways when a config
-    # file is active. Do not leak those ignored values into validation or a
-    # newly saved YAML file.
-    legacy_fallback = settings.config_source not in {"pw_config", "default_file"}
+    # file or PW_GATEWAYS is active. Do not leak those ignored values into
+    # validation or a newly saved YAML file.
+    legacy_fallback = settings.config_source in {None, "none", "legacy_env"}
     gw_pwd = (
         None
         if "gw_pwd" in provided and item.gw_pwd is None
