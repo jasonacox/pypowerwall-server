@@ -14,6 +14,16 @@
   `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
   startup log.
 
+**Fixed:**
+- **One unresponsive gateway no longer affects the others** - all gateways shared
+  10 threads, and a gateway that stopped answering could hold them for up to 90
+  seconds per read, taking healthy gateways offline too. Each gateway now has its
+  own threads.
+- **A clock correction no longer delays reconnecting** - when the system clock was set
+  back while a gateway was offline, the server waited that much longer to retry it.
+- **`/stats` lists at most 1000 paths** - requests for made-up paths under
+  `/api/gateways/{id}/api/` could grow the list, and memory use, without limit.
+
 ### [0.18.3] - Upcoming
 
 **Changed:**
