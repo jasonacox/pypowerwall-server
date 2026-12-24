@@ -191,6 +191,47 @@ test('cross-tab removal clears the saved setup token and active session', () => 
     assert.match(f.elements['global-message'].className, /warning/);
 });
 
+test('setup API honors a longer per-request timeout and strips it from fetch options', async () => {
+    let rejectBody;
+    const f = fixture({
+        fetchImpl: (url, opts) => {
+            const body = new Promise((resolve, reject) => {
+                rejectBody = reject;
+                opts.signal.addEventListener('abort', () => {
+                    reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                });
+            });
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                text: () => body,
+            });
+        },
+    });
+    f.api.state.token = 'token';
+    const request = f.api.api('/fleetapi/start', {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: '{}',
+    }).then(
+        () => ({ ok: true }),
+        error => ({ ok: false, error })
+    );
+    await new Promise(setImmediate);
+    assert.equal(f.fetchCalls.length, 1);
+    assert.equal(f.fetchCalls[0].opts.timeoutMs, undefined);
+    assert.equal(f.fetchCalls[0].opts.method, 'POST');
+    assert.ok([...f.timers.values()].some(timer => timer.delay === 120000));
+    assert.ok(![...f.timers.values()].some(timer => timer.delay === 15000));
+    await f.runTimer(120000);
+    const result = await request;
+    assert.equal(result.ok, false);
+    assert.match(result.error.message, /Request timed out/);
+    assert.equal(result.error.status, 0);
+    assert.equal(typeof rejectBody, 'function');
+    assert.equal(f.timers.size, 0);
+});
+
 test('setup API timeout remains active while reading the response body', async () => {
     let rejectBody;
     const f = fixture({

@@ -317,6 +317,76 @@ def test_cloud_test_connection_uses_site_file(conn_env, monkeypatch):
     assert result.detected_mode == "Cloud"
 
 
+def test_cloud_test_connection_uses_gateway_action_lock(conn_env, monkeypatch):
+    _cloud_fake(monkeypatch, sites=[{"energy_site_id": 123}])
+
+    class TrackingLock:
+        def __init__(self):
+            self.entered = 0
+            self.exited = 0
+
+        def __enter__(self):
+            self.entered += 1
+            return self
+
+        def __exit__(self, *exc_info):
+            self.exited += 1
+            return False
+
+    lock = TrackingLock()
+    monkeypatch.setattr(setup_core, "_gateway_action_lock", lambda config: lock)
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="cloud",
+            mode="cloud",
+            email="owner@example.com",
+            authpath=str(conn_env),
+        )
+    )
+    assert result.ok is True
+    assert lock.entered == 1
+    assert lock.exited == 1
+
+
+def test_fleet_test_connection_uses_gateway_action_lock(conn_env, monkeypatch):
+    (conn_env / ".pypowerwall.fleetapi").write_text(
+        json.dumps({"site_id": 123}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_live_check",
+        lambda path, siteid=None: {"site_name": "Home"},
+    )
+
+    class TrackingLock:
+        def __init__(self):
+            self.entered = 0
+            self.exited = 0
+
+        def __enter__(self):
+            self.entered += 1
+            return self
+
+        def __exit__(self, *exc_info):
+            self.exited += 1
+            return False
+
+    lock = TrackingLock()
+    monkeypatch.setattr(setup_core, "_gateway_action_lock", lambda config: lock)
+    result = setup_core.test_gateway_connection(
+        SetupGatewayInput(
+            id="fleet",
+            mode="fleetapi",
+            email="owner@example.com",
+            authpath=str(conn_env),
+        )
+    )
+    assert result.ok is True
+    assert result.detected_mode == "FleetAPI"
+    assert lock.entered == 1
+    assert lock.exited == 1
+
+
 def test_test_connection_rejects_public_dns_result(conn_env, monkeypatch):
     monkeypatch.setattr(
         setup_core.socket,

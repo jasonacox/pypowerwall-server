@@ -937,6 +937,40 @@ def test_setup_status_auto_refreshes_after_startup() -> None:
     assert 'addEventListener("click", () => refreshStatus())' in js
 
 
+def test_setup_long_running_requests_use_longer_timeouts():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    expected = {
+        "OAUTH_REQUEST_TIMEOUT_MS": [
+            "/auth/cloud/use",
+            "/auth/cloud/complete",
+            "/auth/cloud/site",
+            "/fleetapi/start",
+            "/fleetapi/complete",
+            "/fleetapi/site",
+        ],
+        "V1R_REGISTER_TIMEOUT_MS": ["/v1r/register"],
+        "NETWORK_REQUEST_TIMEOUT_MS": [
+            "/fleetapi/key",
+            "/v1r/register/status",
+            "/v1r/key",
+            "/test-connection",
+            "/network-status",
+            "/v1r/clients/remove",
+            "/scan",
+        ],
+    }
+    for constant, endpoints in expected.items():
+        for endpoint in endpoints:
+            marker = f'api("{endpoint}"'
+            start = js.index(marker)
+            block = js[start : js.index(");", start) + 2]
+            assert f"timeoutMs: {constant}" in block, endpoint
+    assert "timeoutMs: NETWORK_REQUEST_TIMEOUT_MS" in js[
+        js.index('"/v1r/clients?details="') : js.index(");", js.index('"/v1r/clients?details="'))
+    ]
+
+
 def test_setup_uses_shared_page_chrome_without_scrollbar_gutter_script():
     root = Path(__file__).resolve().parent.parent
     html = (root / "app" / "static" / "setup.html").read_text(encoding="utf-8")

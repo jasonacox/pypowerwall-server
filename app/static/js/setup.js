@@ -7,6 +7,9 @@
     const SETUP_TOKEN_KEY = `pw_setup_token${STORAGE_SUFFIX}`;
     const SETUP_REMEMBER_KEY = `pw_setup_remember${STORAGE_SUFFIX}`;
     const REQUEST_TIMEOUT_MS = 15000;
+    const NETWORK_REQUEST_TIMEOUT_MS = 90000;
+    const OAUTH_REQUEST_TIMEOUT_MS = 120000;
+    const V1R_REGISTER_TIMEOUT_MS = 180000;
     const state = {
         token: "",
         status: null,
@@ -168,6 +171,11 @@
 
     async function api(path, options) {
         const opts = Object.assign({}, options || {});
+        const timeoutMs =
+            typeof opts.timeoutMs === "number" && opts.timeoutMs > 0
+                ? opts.timeoutMs
+                : REQUEST_TIMEOUT_MS;
+        delete opts.timeoutMs;
         opts.headers = Object.assign(
             {
                 "Content-Type": "application/json",
@@ -176,7 +184,7 @@
             opts.headers || {}
         );
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
         opts.signal = controller.signal;
         try {
             let response;
@@ -1412,6 +1420,7 @@
         container.innerHTML = '<div class="notice">Checking the existing Tesla auth file…</div>';
         try {
             const result = await api("/auth/cloud/use", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({ email: email || null, authpath: authpath }),
             });
@@ -1471,6 +1480,7 @@
         container.innerHTML = '<div class="notice">Exchanging the Tesla authorization code…</div>';
         try {
             const result = await api("/auth/cloud/complete", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     callback_url: callback,
@@ -1528,6 +1538,7 @@
         const container = card.querySelector(".cloud-messages");
         try {
             await api("/auth/cloud/site", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     email: card.querySelector('[data-field="email"]').value.trim(),
@@ -1572,6 +1583,7 @@
         setFleetAuthStatus(card, "Generating the FleetAPI EC key pair…", "");
         try {
             const result = await api("/fleetapi/key", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null }),
             });
@@ -1635,6 +1647,7 @@
         setFleetPhase(card, "Partner setup", "");
         try {
             const result = await api("/fleetapi/start", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     authpath: authpath || null,
@@ -1675,6 +1688,7 @@
         setFleetCompleteStatus(card, "Exchanging the FleetAPI authorization code…", "");
         try {
             const result = await api("/fleetapi/complete", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     authpath: authpath || null,
@@ -1721,6 +1735,7 @@
         setFleetStatus(card, "Saving the FleetAPI site selection…", "");
         try {
             const result = await api("/fleetapi/site", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null, siteid: siteid }),
             });
@@ -1961,6 +1976,7 @@
         setV1rAuthStatus(card, "Exchanging the Tesla authorization code…", "");
         try {
             const result = await api("/auth/cloud/complete", {
+     timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     callback_url: callback,
@@ -2018,6 +2034,7 @@
         setV1rPhase(card, "Registering", "");
         try {
             const result = await api("/v1r/register", {
+     timeoutMs: V1R_REGISTER_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({
                     authpath: authpath || null,
@@ -2056,6 +2073,7 @@
         const siteid = card.querySelector('[data-field="siteid"]').value.trim();
         const method = card.dataset.v1rMethod || "owner";
         return api("/v1r/register/status", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
             method: "POST",
             body: JSON.stringify({
                 authpath: authpath || null,
@@ -2197,6 +2215,7 @@
         try {
             const authpath = card.querySelector('[data-field="authpath"]').value.trim();
             const result = await api("/v1r/key", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null }),
             });
@@ -2329,6 +2348,7 @@
         setV1rButtonBusy(button, true, "Testing…");
         try {
             const result = await api("/test-connection", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify(collectGateway(card)),
             });
@@ -2421,6 +2441,7 @@
         setV1rButtonBusy(button, true, "Reading…");
         try {
             const result = await api("/network-status", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify(collectGateway(card)),
             });
@@ -2595,6 +2616,7 @@
             const result = await api(
                 "/v1r/clients?details=" + (details ? "true" : "false"),
                 {
+                    timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                     method: "POST",
                     body: JSON.stringify(collectGateway(card)),
                 }
@@ -2632,6 +2654,7 @@
         status.textContent = "Removing authorized key…";
         try {
             const result = await api("/v1r/clients/remove", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify(
                     Object.assign({}, collectGateway(card), {
@@ -3936,6 +3959,7 @@
         $("scan-results").innerHTML = "";
         try {
             const result = await api("/scan", {
+     timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
                 body: JSON.stringify({ cidr: cidr || null }),
             });

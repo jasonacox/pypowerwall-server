@@ -2190,71 +2190,13 @@ def _wait_for_gateway_manager_ready(gateway_id: str, timeout: float = 10.0) -> N
         time.sleep(0.1)
 
 
-def test_gateway_connection(
+def _test_cloud_fleet_connection(
     item: SetupGatewayInput,
-    existing: Optional[Dict[str, Any]] = None,
+    existing: Optional[Dict[str, Any]],
+    steps: List[SetupDiagnosticStep],
+    warnings: List[str],
 ) -> SetupDiagnosticResult:
-    """Run bounded read-only checks for one wizard gateway entry.
-
-    This is an explicit setup diagnostic: it may open a live, bounded gateway or
-    Tesla Cloud connection instead of reading the polling cache, but never sends
-    control or configuration-write commands.
-
-    Args:
-        item: Gateway form values submitted by the browser.
-        existing: Existing gateway entry or full configuration document.
-
-    Returns:
-        Diagnostic steps, detected mode/type and optional firmware/site details.
-
-    Raises:
-        ValueError: If the gateway configuration is invalid.
-    """
-    issues: List[SetupValidationIssue] = []
-    existing = existing or {}
-    if not existing:
-        # Environment/PW_GATEWAYS configurations have no YAML document. Use
-        # the matching runtime gateway so masked secrets can still be tested.
-        for runtime_config in settings.gateways:
-            if runtime_config.id == item.id:
-                existing = runtime_config.model_dump(exclude_none=True)
-                break
-    config = _validate_gateway(item, existing, issues)
-    if config is None or any(issue.severity == "error" for issue in issues):
-        message = "; ".join(issue.message for issue in issues)
-        raise ValueError(message or "invalid gateway configuration")
-
-    # Use the merged configuration for the live check. The browser omits
-    # unchanged secrets and paths, and _validate_gateway resolves them from
-    # the existing YAML or the global Settings fallbacks.
-    item = SetupGatewayInput(
-        id=config.id,
-        name=config.name,
-        mode=item.mode,
-        host=config.host,
-        port=config.port,
-        gw_pwd=config.gw_pwd,
-        password=config.password,
-        rsa_key_path=config.rsa_key_path,
-        wifi_host=config.wifi_host,
-        email=config.email,
-        authpath=config.authpath,
-        timezone=config.timezone,
-        type=config.type,
-    )
-
-    steps: List[SetupDiagnosticStep] = []
-    warnings: List[str] = []
-
-    steps.append(
-        SetupDiagnosticStep(
-            key="config",
-            label="Configuration",
-            status="success",
-            detail="Required fields are present",
-        )
-    )
-
+    """Run bounded live checks for a Cloud/FleetAPI gateway under its action lock."""
     if item.mode in {"cloud", "fleetapi"}:
         authpath_value = item.authpath or (existing or {}).get("authpath") or ""
         authpath = Path(os.path.expanduser(authpath_value))
@@ -2391,6 +2333,80 @@ def test_gateway_connection(
                 steps=steps,
                 detected_mode="Cloud",
                 warnings=warnings,
+            )
+
+    return SetupDiagnosticResult(ok=False, steps=steps, warnings=warnings)
+
+
+def test_gateway_connection(
+    item: SetupGatewayInput,
+    existing: Optional[Dict[str, Any]] = None,
+) -> SetupDiagnosticResult:
+    """Run bounded read-only checks for one wizard gateway entry.
+
+    This is an explicit setup diagnostic: it may open a live, bounded gateway or
+    Tesla Cloud connection instead of reading the polling cache, but never sends
+    control or configuration-write commands.
+
+    Args:
+        item: Gateway form values submitted by the browser.
+        existing: Existing gateway entry or full configuration document.
+
+    Returns:
+        Diagnostic steps, detected mode/type and optional firmware/site details.
+
+    Raises:
+        ValueError: If the gateway configuration is invalid.
+    """
+    issues: List[SetupValidationIssue] = []
+    existing = existing or {}
+    if not existing:
+        # Environment/PW_GATEWAYS configurations have no YAML document. Use
+        # the matching runtime gateway so masked secrets can still be tested.
+        for runtime_config in settings.gateways:
+            if runtime_config.id == item.id:
+                existing = runtime_config.model_dump(exclude_none=True)
+                break
+    config = _validate_gateway(item, existing, issues)
+    if config is None or any(issue.severity == "error" for issue in issues):
+        message = "; ".join(issue.message for issue in issues)
+        raise ValueError(message or "invalid gateway configuration")
+
+    # Use the merged configuration for the live check. The browser omits
+    # unchanged secrets and paths, and _validate_gateway resolves them from
+    # the existing YAML or the global Settings fallbacks.
+    item = SetupGatewayInput(
+        id=config.id,
+        name=config.name,
+        mode=item.mode,
+        host=config.host,
+        port=config.port,
+        gw_pwd=config.gw_pwd,
+        password=config.password,
+        rsa_key_path=config.rsa_key_path,
+        wifi_host=config.wifi_host,
+        email=config.email,
+        authpath=config.authpath,
+        timezone=config.timezone,
+        type=config.type,
+    )
+
+    steps: List[SetupDiagnosticStep] = []
+    warnings: List[str] = []
+
+    steps.append(
+        SetupDiagnosticStep(
+            key="config",
+            label="Configuration",
+            status="success",
+            detail="Required fields are present",
+        )
+    )
+
+    if item.mode in {"cloud", "fleetapi"}:
+        with _gateway_action_lock(config):
+            return _test_cloud_fleet_connection(
+                item, existing, steps, warnings
             )
 
     host = item.host or ""
