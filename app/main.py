@@ -248,7 +248,7 @@ app = FastAPI(
 @app.exception_handler(RequestValidationError)
 async def _sanitize_setup_validation(request: Request, exc: RequestValidationError):
     """Do not echo request bodies (which can contain secrets) for setup errors."""
-    if request.url.path.startswith("/api/setup"):
+    if setup.is_setup_api_scope(request.scope):
         safe = [
             {
                 "loc": list(error.get("loc", [])),
@@ -273,6 +273,9 @@ async def _sanitize_setup_validation(request: Request, exc: RequestValidationErr
 # - Explicit CORS_ORIGINS list: those origins with credentials allowed, for
 #   deployments that genuinely need credentialed cross-origin access.
 _cors_wildcard = "*" in settings.cors_origins
+# Guard the setup API (auth, failed-auth rate limit, body cap, no-store)
+# before CORS and long before FastAPI parses a request body.
+app.add_middleware(setup.SetupGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if _cors_wildcard else settings.cors_origins,

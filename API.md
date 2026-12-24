@@ -504,7 +504,9 @@ An unknown `gateway_id` returns `404`.
 
 ### Setup wizard
 
-The setup API is authenticated with `PW_CONTROL_SECRET` or, when that is
+Setup API requests are authenticated before the request body is read, responses
+are marked `Cache-Control: no-store`, and request bodies over 2 MiB are rejected
+with `413`. The setup API is authenticated with `PW_CONTROL_SECRET` or, when that is
 unset, with the process-local bootstrap token printed once in the server log.
 The bootstrap token is a 43-character URL-safe random string and changes when
 the process restarts. It is **process-local**: multi-worker or multi-instance

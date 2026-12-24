@@ -3176,6 +3176,20 @@
 
     async function refreshDependencies() {
         if ((state.step !== 2 && state.step !== 3) || !state.status) return;
+        const cards = Array.from(document.querySelectorAll(".gateway-card"));
+        if (
+            cards.some((card) => {
+                const idInput = card.querySelector('[data-field="id"]');
+                return !idInput || !idInput.value.trim();
+            })
+        ) {
+            // A newly added blank card has no valid required ID yet; skip the
+            // advisory validation request until the user fills it in.
+            state.dependencies = [];
+            renderDependencies();
+            renderGatewayDependencies();
+            return;
+        }
         const sequence = ++state.dependencySeq;
         try {
             const result = await api("/validate", {

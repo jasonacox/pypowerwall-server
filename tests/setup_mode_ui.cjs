@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { updateModeFields, collectGateway, effectiveModeNote, markDirty, openStep, selectV1rSiteId, rememberSavedGatewayIds, state, formSnapshot, buildRequest, readOnlySaveNote, settingWarningHtml };\n})();\n'
+    'globalThis.__PWSetupTest = { updateModeFields, collectGateway, effectiveModeNote, markDirty, openStep, selectV1rSiteId, rememberSavedGatewayIds, state, formSnapshot, buildRequest, readOnlySaveNote, settingWarningHtml, refreshDependencies };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -34,13 +34,16 @@ const elements = {
     },
 };
 
+let gatewayCards = [];
 const context = {
     window: { scrollTo() {} },
     document: {
         addEventListener() {},
         getElementById(id) { return elements[id] || null; },
         querySelector() { return null; },
-        querySelectorAll() { return []; },
+        querySelectorAll(selector) {
+            return selector === '.gateway-card' ? gatewayCards : [];
+        },
     },
     localStorage: {
         getItem() { return null; },
@@ -71,6 +74,7 @@ const {
     buildRequest,
     readOnlySaveNote,
     settingWarningHtml,
+    refreshDependencies,
 } = context.__PWSetupTest;
 
 function field(value = '') {
@@ -410,4 +414,43 @@ test('saved gateway IDs become the next original IDs', () => {
         context.document.querySelectorAll = original;
     }
     assert.equal(card.dataset.originalId, 'new-id');
+});
+
+test('blank new gateway skips advisory dependency validation', async () => {
+    const previousStatus = state.status;
+    const previousStep = state.step;
+    const previousSequence = state.dependencySeq;
+    try {
+        state.status = {};
+        state.step = 2;
+        state.dependencySeq = 0;
+        gatewayCards = [
+            {
+                dataset: {},
+                querySelector(selector) {
+                    if (selector === '[data-field="id"]') return { value: '   ' };
+                    return null;
+                },
+            },
+        ];
+        await refreshDependencies();
+        assert.equal(state.dependencySeq, 0);
+
+        gatewayCards = [
+            {
+                dataset: {},
+                querySelector(selector) {
+                    if (selector === '[data-field="id"]') return { value: 'home' };
+                    return null;
+                },
+            },
+        ];
+        await refreshDependencies();
+        assert.equal(state.dependencySeq, 1);
+    } finally {
+        gatewayCards = [];
+        state.status = previousStatus;
+        state.step = previousStep;
+        state.dependencySeq = previousSequence;
+    }
 });

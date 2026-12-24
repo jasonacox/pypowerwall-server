@@ -16,6 +16,7 @@ from app.models.setup import (
     SetupConfigureRequest,
     SetupDeleteConfigRequest,
     SetupEnvImportRequest,
+    SetupFleetSite,
     SetupGatewayInput,
     SetupScanRequest,
     SetupV1rAuthFileRequest,
@@ -2547,3 +2548,171 @@ def test_rsa_hybrid_status_modes_are_consistent(core_env):
     status = setup_core.get_setup_status()
     assert status.gateway_configs[0]["mode"] == "hybrid"
     assert status.gateways[0].mode == "Hybrid"
+
+
+def test_env_import_activate_drops_stale_known_settings(core_env, monkeypatch):
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "settings": {
+                    "control_secret": "old-secret",
+                    "mqtt_host": "old-broker.local",
+                    "mqtt_password": "old-password",
+                    "siteid": "999",
+                    "failover": True,
+                    "future_setting": "keep",
+                },
+                "gateways": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings._config_source = "legacy_env"
+    monkeypatch.setattr(
+        setup_core,
+        "_env_import_document",
+        lambda: {
+            "server": {"host": "127.0.0.1", "port": 8675, "cors_origins": ["*"]},
+            "gateways": [],
+            "settings": {"failover": False},
+        },
+    )
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result = setup_core.env_import_activate(
+        SetupEnvImportRequest(expected_revision=revision)
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    block = doc["settings"]
+    assert block["failover"] is False
+    assert "control_secret" not in block
+    assert "mqtt_host" not in block
+    assert "mqtt_password" not in block
+    assert "siteid" not in block
+    assert block["future_setting"] == "keep"
+
+
+def test_write_setup_yaml_drops_stale_known_settings(core_env):
+    settings._config_source = "legacy_env"
+    settings._config_path = None
+    settings._config_error = None
+    settings._config_revision = None
+    settings.gateways = [_gateway()]
+    settings.control_secret = None
+    core_env.config_path.write_text(
+        yaml.safe_dump(
+            {
+                "settings": {
+                    "control_secret": "stale-secret",
+                    "mqtt_host": "stale-broker.local",
+                    "siteid": "999",
+                    "future_setting": "keep",
+                },
+                "gateways": [
+                    {"id": "old", "host": "192.168.91.9", "gw_pwd": "old"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    revision = setup_core._revision(core_env.config_path.read_bytes())
+    result = setup_core.write_setup_yaml(
+        _request(
+            gateways=[{"id": "home", "mode": "tedapi", "host": "192.168.91.1"}],
+            options={"cache_ttl": 99},
+            expected_revision=revision,
+        )
+    )
+    assert result.saved is True
+    doc = yaml.safe_load(core_env.config_path.read_text(encoding="utf-8"))
+    block = doc["settings"]
+    assert "control_secret" not in block
+    assert "mqtt_host" not in block
+    assert "siteid" not in block
+    assert block["cache_ttl"] == 99
+    assert block["future_setting"] == "keep"
+
+
+def test_file_managed_gateway_validation_ignores_legacy_env_fields(
+    core_env, monkeypatch
+):
+    settings._config_source = "pw_config"
+    settings._config_path = str(core_env.config_path)
+    missing_auth = core_env.authpath / "missing-auth"
+    monkeypatch.setattr(settings, "pw_email", "owner@example.com")
+    monkeypatch.setattr(settings, "pw_authpath", str(missing_auth))
+    monkeypatch.setattr(settings, "pw_gw_pwd", "legacy-gw-password")
+    monkeypatch.setattr(settings, "pw_rsa_key_path", str(core_env.authpath / "no.pem"))
+
+    issues = []
+    local = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="lan",
+            mode="local",
+            host="192.168.91.1",
+            password="customer",
+        ),
+        {},
+        issues,
+    )
+    assert local is not None
+    assert not [issue for issue in issues if issue.severity == "error"]
+
+    monkeypatch.setattr(settings, "pw_authpath", str(core_env.authpath))
+    issues = []
+    tedapi = setup_core._validate_gateway(
+        SetupGatewayInput(
+            id="home",
+            mode="tedapi",
+            host="192.168.91.1",
+            gw_pwd="gateway-password",
+        ),
+        {},
+        issues,
+    )
+    assert tedapi is not None
+    assert tedapi.email is None
+    assert tedapi.authpath is None
+
+
+def test_effective_site_id_tolerates_corrupt_site_file(core_env):
+    (core_env.authpath / ".pypowerwall.site").write_bytes(b"\xff\xfe\x00bad")
+    config = GatewayConfig(
+        id="cloud",
+        email="owner@example.com",
+        authpath=str(core_env.authpath),
+        cloud_mode=True,
+    )
+    assert setup_core._effective_site_id([config]) is None
+
+
+def test_fleet_sites_refresh_when_access_token_missing(core_env, monkeypatch):
+    root = core_env.authpath
+    calls = []
+    refreshed = {"access_token": "new-access", "refresh_token": "refresh"}
+
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_v1r_refresh",
+        lambda path, config: calls.append(("refresh", path, config["refresh_token"]))
+        or refreshed,
+    )
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_sites",
+        lambda config: calls.append(("sites", config["access_token"]))
+        or [SetupFleetSite(siteid="123", name="Home")],
+    )
+    result = setup_core._fleet_sites_with_refresh(
+        root,
+        {
+            "access_token": "",
+            "refresh_token": "refresh-token",
+            "AUDIENCE": "https://fleet-api.example.com",
+        },
+    )
+    assert [site.siteid for site in result] == ["123"]
+    assert calls == [
+        ("refresh", root, "refresh-token"),
+        ("sites", "new-access"),
+    ]

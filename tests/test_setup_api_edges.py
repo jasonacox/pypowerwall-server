@@ -851,3 +851,98 @@ def test_setup_api_paths_do_not_accept_credentials_in_query(client, setup_api_he
     assert response.status_code == 200
     assert response.json()["config_source"]
     assert "secret-value" not in response.text
+
+
+def test_setup_api_authenticates_before_body_parsing(client, setup_api_headers):
+    response = client.post(
+        "/api/setup/validate",
+        content=b'{"refresh_token":"SUPERSECRET", bad}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 401
+    assert response.headers["cache-control"] == "no-store"
+    assert "SUPERSECRET" not in response.text
+    assert setup_api._RATE_BUCKETS["failed|testclient"][1] == 1
+
+    response = client.post(
+        "/api/setup/validate",
+        content=b'{"refresh_token":"SUPERSECRET", bad}',
+        headers=dict(setup_api_headers, **{"Content-Type": "application/json"}),
+    )
+    assert response.status_code == 422
+    assert response.headers["cache-control"] == "no-store"
+    assert "SUPERSECRET" not in response.text
+
+
+def test_setup_api_rejects_oversized_bodies_and_marks_responses_no_store(
+    client, setup_api_headers, monkeypatch
+):
+    monkeypatch.setattr(
+        setup_api,
+        "get_setup_status",
+        lambda: SetupStatus(state="unconfigured", config_source="none"),
+    )
+    response = client.get("/api/setup/status", headers=setup_api_headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+
+    response = client.post(
+        "/api/setup/auth/file",
+        content=b"x" * (setup_api._MAX_SETUP_BODY_BYTES + 1),
+        headers=dict(setup_api_headers, **{"Content-Type": "application/json"}),
+    )
+    assert response.status_code == 413
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_setup_api_validation_sanitizer_handles_root_path(
+    setup_api_headers, monkeypatch
+):
+    from app.main import app
+
+    client = TestClient(app, root_path="/pws")
+    response = client.post(
+        "/pws/api/setup/validate",
+        json={
+            "gateways": [
+                {
+                    "id": "home",
+                    "mode": "tedapi",
+                    "host": "192.168.91.1",
+                    "gw_pwd": "secret",
+                    "port": "SECRETLEAK",
+                }
+            ]
+        },
+        headers=setup_api_headers,
+    )
+    assert response.status_code == 422
+    assert "SECRETLEAK" not in response.text
+
+
+@pytest.mark.parametrize("gateways", [None, 5, "not-a-list"])
+def test_setup_api_test_connection_tolerates_malformed_gateway_shape(
+    client, setup_api_headers, monkeypatch, gateways
+):
+    monkeypatch.setattr(
+        setup_api, "load_existing_config", lambda: {"gateways": gateways}
+    )
+    seen = {}
+    monkeypatch.setattr(
+        setup_api,
+        "test_gateway_connection",
+        lambda gateway, existing: seen.update(existing=existing)
+        or SetupDiagnosticResult(ok=True),
+    )
+    response = client.post(
+        "/api/setup/test-connection",
+        json={
+            "id": "home",
+            "mode": "tedapi",
+            "host": "192.168.91.1",
+            "gw_pwd": "secret",
+        },
+        headers=setup_api_headers,
+    )
+    assert response.status_code == 200, response.text
+    assert seen["existing"] == {}

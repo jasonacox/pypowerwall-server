@@ -234,7 +234,7 @@ def _effective_site_id(
         path = Path(expanded)
         try:
             site = (path / ".pypowerwall.site").read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, ValueError):
             site = ""
         if site.isdigit():
             return site
@@ -565,10 +565,18 @@ def _validate_gateway(
             SetupValidationIssue(field="timezone", message="unknown timezone")
         )
     provided = item.model_fields_set
+    # Legacy single-gateway PW_* values do not select gateways when a config
+    # file is active. Do not leak those ignored values into validation or a
+    # newly saved YAML file.
+    legacy_fallback = settings.config_source not in {"pw_config", "default_file"}
     gw_pwd = (
         None
         if "gw_pwd" in provided and item.gw_pwd is None
-        else (_secret(item.gw_pwd) or existing.get("gw_pwd") or settings.pw_gw_pwd)
+        else (
+            _secret(item.gw_pwd)
+            or existing.get("gw_pwd")
+            or (settings.pw_gw_pwd if legacy_fallback else None)
+        )
     )
     password = (
         None
@@ -583,27 +591,46 @@ def _validate_gateway(
         else (
             item.rsa_key_path
             or existing.get("rsa_key_path")
-            or settings.pw_rsa_key_path
+            or (settings.pw_rsa_key_path if legacy_fallback else None)
         )
-    )
-    authpath = (
-        None
-        if "authpath" in provided and item.authpath is None
-        else (item.authpath or existing.get("authpath") or settings.pw_authpath)
     )
     wifi_host = (
         None
         if "wifi_host" in provided and item.wifi_host is None
-        else (item.wifi_host or existing.get("wifi_host") or settings.pw_wifi_host)
+        else (
+            item.wifi_host
+            or existing.get("wifi_host")
+            or (settings.pw_wifi_host if legacy_fallback else None)
+        )
     )
     email = (
         None
         if "email" in provided and item.email is None
         else (
-            (item.email or existing.get("email") or settings.pw_email or "").strip()
+            (
+                item.email
+                or existing.get("email")
+                or (settings.pw_email if legacy_fallback else None)
+                or ""
+            ).strip()
             or None
         )
     )
+    if "authpath" in provided and item.authpath is None:
+        authpath = None
+    elif item.authpath:
+        authpath = item.authpath
+    elif existing.get("authpath"):
+        authpath = existing.get("authpath")
+    elif (
+        bool(email) or item.mode in {"cloud", "fleetapi", "hybrid", "hybrid_fleetapi"}
+    ) and settings.pw_authpath:
+        # PW_AUTH_PATH remains the documented default auth directory for
+        # cloud/hybrid connections, but an unrelated local gateway must not
+        # inherit it.
+        authpath = settings.pw_authpath
+    else:
+        authpath = None
 
     if item.mode in {"tedapi", "hybrid_tedapi"} and not gw_pwd:
         issues.append(
@@ -714,7 +741,9 @@ def _validate_gateway(
     }
     if email:
         kwargs["email"] = email
-    if authpath:
+    if authpath and (
+        email or item.mode in {"cloud", "fleetapi", "hybrid", "hybrid_fleetapi"}
+    ):
         kwargs["authpath"] = authpath
     if item.mode == "cloud":
         kwargs.update(
@@ -852,10 +881,22 @@ def _open_gateway_powerwall(config: GatewayConfig):
     try:
         pw = pypowerwall.Powerwall(**kwargs)
         # Powerwall.__init__() already connects. Real clients expose the
-        # resulting client (None on failure); test doubles may only implement
-        # connect().
+        # resulting client, but on a failed first connect pypowerwall can
+        # leave the last attempted client assigned and unauthenticated, so
+        # verify the public connection probe. Test doubles may only expose
+        # client/connect().
         if hasattr(pw, "client"):
-            connected = pw.client is not None
+            probe = getattr(pw, "is_connected", None)
+            if callable(probe):
+                try:
+                    connected = bool(probe())
+                except Exception:
+                    connected = False
+            else:
+                connected = (
+                    pw.client is not None
+                    and getattr(pw, "_connect_error", None) is None
+                )
         else:
             connected = bool(pw.connect())
         if not connected:
@@ -2089,14 +2130,14 @@ def write_setup_yaml(
         existing_options = doc.get("settings")
         if not isinstance(existing_options, dict):
             existing_options = {}
-        merged_options = dict(existing_options)
-        merged_options.update(current.get("settings", {}))
-        merged_options.update(
+        merged_options = _merge_effective_settings(
+            existing_options,
+            current.get("settings", {}),
             {
                 key: value
                 for key, value in options.items()
                 if key not in _SERVER_OPTION_MAP
-            }
+            },
         )
         if merged_options:
             doc["settings"] = merged_options
@@ -3390,7 +3431,7 @@ def _cloud_auth_use_locked(
     if site_file.is_file():
         try:
             existing_site = site_file.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, ValueError):
             existing_site = ""
     # Connect without a site so a stale .pypowerwall.site left by an
     # interrupted login cannot make the whole existing auth unusable.
@@ -3538,6 +3579,31 @@ def _env_import_document() -> Dict[str, Any]:
     return doc
 
 
+def _merge_effective_settings(
+    existing_options: Dict[str, Any],
+    current_options: Dict[str, Any],
+    overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Merge effective settings without reviving stale known values.
+
+    Environment-managed writes replace the active configuration; known
+    Settings keys that are unset in the running environment must stay unset
+    even if an ignored existing file still contains an old value. Unknown
+    keys are kept for forward compatibility; current values and explicit
+    form overrides win over everything else.
+    """
+    known = set(Settings.model_fields)
+    merged = {
+        key: value
+        for key, value in existing_options.items()
+        if str(key) not in known
+    }
+    merged.update(current_options)
+    if overrides:
+        merged.update(overrides)
+    return merged
+
+
 def env_import_preview() -> Dict[str, Any]:
     """Return a masked YAML preview for migrating env config to PW_CONFIG."""
     if not _env_migration_available():
@@ -3613,8 +3679,9 @@ def env_import_activate(request: SetupEnvImportRequest) -> SetupEnvImportResult:
         existing_options = doc.get("settings")
         if not isinstance(existing_options, dict):
             existing_options = {}
-        merged_options = dict(existing_options)
-        merged_options.update(current.get("settings", {}))
+        merged_options = _merge_effective_settings(
+            existing_options, current.get("settings", {})
+        )
         if merged_options:
             doc["settings"] = merged_options
         else:
@@ -3776,7 +3843,10 @@ def _fleet_fetch_public_key(url: str) -> Optional[int]:
 def _fleet_sites_with_refresh(
     root: Path, config: Dict[str, Any]
 ) -> List[SetupFleetSite]:
-    """List sites and refresh an expired access token once when needed."""
+    """List sites and refresh a missing or expired access token once."""
+    if not config.get("access_token") and config.get("refresh_token"):
+        refreshed = _fleet_v1r_refresh(root, config)
+        return _fleet_sites(refreshed)
     try:
         return _fleet_sites(config)
     except ValueError as exc:

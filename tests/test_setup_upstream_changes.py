@@ -928,6 +928,34 @@ def test_open_gateway_powerwall_does_not_retry_failed_constructor(
     assert created[0].connect_calls == 1
 
 
+def test_open_gateway_powerwall_rejects_unauthenticated_client(
+    monkeypatch, v1r_gateway
+):
+    created = []
+
+    class UnauthenticatedPowerwall:
+        def __init__(self, **kwargs):
+            self.client = object()
+            self.connect_calls = 0
+            self.probe_calls = 0
+            created.append(self)
+
+        def connect(self):
+            self.connect_calls += 1
+            return True
+
+        def is_connected(self):
+            self.probe_calls += 1
+            return False
+
+    monkeypatch.setattr(pypowerwall, "Powerwall", UnauthenticatedPowerwall)
+
+    with pytest.raises(ValueError, match="Unable to connect"):
+        setup_core.gateway_network_status(v1r_gateway)
+    assert created[0].connect_calls == 0
+    assert created[0].probe_calls == 1
+
+
 def test_connection_test_closes_the_setup_session(monkeypatch):
     fake = _FakePowerwall()
     fake.tedapi = _ClosableTedapi(fake.calls)
