@@ -31,6 +31,7 @@
         envRevision: null,
         envTarget: null,
         statusRefreshTimer: null,
+        statusRefreshSeq: 0,
         statusSeq: 0,
         sessionSeq: 0,
         validationSeq: 0,
@@ -1382,6 +1383,7 @@
         card.querySelector('[data-field="id"]').addEventListener("input", refreshTitle);
         card.querySelector('[data-field="name"]').addEventListener("input", refreshTitle);
         card.querySelector(".remove-gateway").addEventListener("click", async () => {
+            if (cardActionBusy(card)) return;
             const sessionSeq = state.sessionSeq;
             const name = card.querySelector(".gateway-title").textContent.trim() || "this gateway";
             const fields = [
@@ -1749,6 +1751,7 @@
         if (result) result.hidden = true;
         const link = card.querySelector(".fleet-login-link");
         if (link) link.hidden = true;
+        delete card._fleetLoginContext;
     }
 
     function clearV1rLoginUi(card) {
@@ -1782,12 +1785,26 @@
         };
     }
 
+    function captureFleetLoginContext(card) {
+        const value = (selector) => {
+            const input = card.querySelector(selector);
+            return input ? String(input.value == null ? "" : input.value).trim() : "";
+        };
+        const region = card.querySelector(".fleet-region");
+        return {
+            authpath: value('[data-field="authpath"]'),
+            clientId: value(".fleet-client-id"),
+            clientSecret: value(".fleet-client-secret"),
+            domain: value(".fleet-domain"),
+            redirect: value(".fleet-redirect"),
+            region: region ? region.value : "",
+        };
+    }
+
     function loginContextMatches(current, stored) {
-        return Boolean(
-            stored &&
-                current.email === stored.email &&
-                current.authpath === stored.authpath &&
-                current.region === stored.region
+        if (!stored) return false;
+        return Object.keys(stored).every(
+            (key) => current[key] === stored[key]
         );
     }
 
@@ -1815,6 +1832,18 @@
                 "warning"
             );
             setV1rPhase(card, "Action required", "error");
+        }
+        if (
+            card._fleetLoginContext &&
+            !loginContextMatches(captureFleetLoginContext(card), card._fleetLoginContext)
+        ) {
+            clearFleetLoginUi(card);
+            setFleetAuthStatus(
+                card,
+                "FleetAPI settings changed since starting the Tesla login. Run Verify and start setup again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
         }
     }
 
@@ -2288,6 +2317,14 @@
             link.href = result.auth_url;
             link.hidden = false;
             card.querySelector(".fleet-login-result").hidden = false;
+            card._fleetLoginContext = {
+                authpath,
+                clientId,
+                clientSecret,
+                domain,
+                redirect,
+                region,
+            };
             setFleetAuthStatus(
                 card,
                 result.message + " Open the Tesla login, then paste the full callback URL below.",
@@ -2306,6 +2343,22 @@
     }
 
     async function completeFleetSetup(card) {
+        if (
+            card._fleetLoginContext &&
+            !loginContextMatches(
+                captureFleetLoginContext(card),
+                card._fleetLoginContext
+            )
+        ) {
+            clearFleetLoginUi(card);
+            setFleetCompleteStatus(
+                card,
+                "FleetAPI settings changed since starting the Tesla login. Run Verify and start setup again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
+            return;
+        }
         const callback = card.querySelector(".fleet-callback").value.trim();
         if (!callback) {
             setFleetCompleteStatus(card, "Paste the full Tesla callback URL first.", "error");
@@ -2452,6 +2505,7 @@
     }
 
     const GATEWAY_ACTION_SELECTOR = [
+        ".remove-gateway",
         ".test-gateway",
         ".network-status",
         ".authorized-clients-refresh",
@@ -3079,10 +3133,12 @@
         clearV1rPolling(card);
         cancelV1rCheckPolling(card);
         const generation = card._v1rPollingGeneration;
+        const sessionSeq = state.sessionSeq;
         const contextSnapshot = v1rStatusContext(card);
         let remaining = 3;
         const current = () =>
             card._v1rPollingGeneration === generation &&
+            sessionSeq === state.sessionSeq &&
             document.body.contains(card);
         const contextChanged = () => v1rStatusContext(card) !== contextSnapshot;
         const stopForContext = () => {
@@ -3160,7 +3216,8 @@
         deadline,
         first,
         generation,
-        contextSnapshot
+        contextSnapshot,
+        sessionSeq
     ) {
         if (!document.body.contains(card)) return;
         if (generation === undefined) {
@@ -3169,8 +3226,12 @@
         if (contextSnapshot === undefined) {
             contextSnapshot = v1rStatusContext(card);
         }
+        if (sessionSeq === undefined) {
+            sessionSeq = state.sessionSeq;
+        }
         const current = () =>
             (card._v1rCheckGeneration || 0) === generation &&
+            sessionSeq === state.sessionSeq &&
             document.body.contains(card);
         const contextChanged = () => v1rStatusContext(card) !== contextSnapshot;
         const button = card.querySelector(".v1r-check");
@@ -3243,7 +3304,8 @@
                     deadline,
                     false,
                     generation,
-                    contextSnapshot
+                    contextSnapshot,
+                    sessionSeq
                 ),
             10000
         );
@@ -3815,6 +3877,7 @@
         const phase = card.querySelector("[data-authorized-clients-phase]");
         const list = card.querySelector(".authorized-clients-list");
         const detailsToggle = card.querySelector(".authorized-clients-details");
+        const sessionSeq = state.sessionSeq;
         const seq = (card._authorizedClientsSeq =
             (card._authorizedClientsSeq || 0) + 1);
         card._authorizedClientsBusySeq = seq;
@@ -3846,7 +3909,11 @@
                     body: JSON.stringify(collectGateway(card)),
                 }
             );
-            if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
+            if (
+                card._authorizedClientsSeq !== seq ||
+                !document.body.contains(card) ||
+                sessionSeq !== state.sessionSeq
+            ) {
                 return;
             }
             if (contextChanged()) {
@@ -3855,7 +3922,11 @@
             }
             renderAuthorizedClients(card, result);
         } catch (err) {
-            if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
+            if (
+                card._authorizedClientsSeq !== seq ||
+                !document.body.contains(card) ||
+                sessionSeq !== state.sessionSeq
+            ) {
                 return;
             }
             if (contextChanged()) {
@@ -3923,7 +3994,11 @@
                     })
                 ),
             });
-            if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
+            if (
+                (card._authorizedClientsSeq || 0) !== seq ||
+                !document.body.contains(card) ||
+                sessionSeq !== state.sessionSeq
+            ) {
                 return;
             }
             if (contextChanged()) {
@@ -3945,7 +4020,11 @@
             phase.className = "status-pill " + (result.removed ? "ok" : "warning");
             phase.textContent = result.removed ? "Removed" : "Unconfirmed";
         } catch (err) {
-            if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
+            if (
+                (card._authorizedClientsSeq || 0) !== seq ||
+                !document.body.contains(card) ||
+                sessionSeq !== state.sessionSeq
+            ) {
                 return;
             }
             if (contextChanged()) {
@@ -5210,6 +5289,13 @@
                         return await activateEnv(true);
                     }
                 }
+                if (
+                    /configuration changed|no environment-managed configuration/i.test(
+                        err.message
+                    )
+                ) {
+                    resetMigrationView();
+                }
                 status.textContent = err.message;
                 status.className = "hint migration-status error";
             }
@@ -5268,6 +5354,7 @@
     }
 
     function clearStatusRefresh() {
+        state.statusRefreshSeq += 1;
         if (state.statusRefreshTimer !== null) {
             clearTimeout(state.statusRefreshTimer);
             state.statusRefreshTimer = null;
@@ -5283,7 +5370,9 @@
         // connection reports online. Poll briefly instead of leaving a stale
         // "Gateway unreachable" badge until the user clicks Refresh.
         const deadline = Date.now() + 15000;
+        const generation = state.statusRefreshSeq;
         const tick = async () => {
+            if (generation !== state.statusRefreshSeq) return;
             state.statusRefreshTimer = null;
             if (
                 !state.token ||
@@ -5293,6 +5382,7 @@
                 return;
             }
             await refreshStatus({ silent: true });
+            if (generation !== state.statusRefreshSeq) return;
             if (
                 state.token &&
                 state.status &&

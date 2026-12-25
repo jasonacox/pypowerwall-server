@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, completeCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, completeFleetSetup, completeV1rLogin, startV1rLogin, uploadV1rAuthFile, updateV1rFileSelection, updateAuthFileSelection, focusSetting, focusGateway, openMigration, deleteConfig, activateEnv, previewEnv, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, completeCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, completeFleetSetup, startFleetSetup, completeV1rLogin, startV1rLogin, uploadV1rAuthFile, updateV1rFileSelection, updateAuthFileSelection, focusSetting, focusGateway, openMigration, deleteConfig, activateEnv, previewEnv, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -3063,6 +3063,418 @@ test('failed migration preview clears stale preview state', async () => {
     assert.equal(elements["env-import-status"].textContent, "preview failed");
     assert.equal(elements["env-import-status"].className, "hint migration-status error");
     assert.equal(elements["preview-env"].disabled, false);
+});
+
+test('startFleetSetup stores login context and invalidates it on field changes', async () => {
+    const { api } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    auth_url: "https://tesla.example/fleet-login",
+                    expires_in: 600,
+                    public_key_url: "https://example.com/key.pem",
+                    config_file: "/data/.pypowerwall.fleetapi",
+                    message: "FleetAPI credentials saved.",
+                }),
+        }),
+    });
+    const startButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Verify and start setup",
+    };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        ".fleet-client-id": { value: "client-id" },
+        ".fleet-client-secret": { value: "client-secret" },
+        ".fleet-domain": { value: "example.com" },
+        ".fleet-redirect": { value: "" },
+        ".fleet-region": { value: "na" },
+        ".fleet-start": startButton,
+        ".fleet-login-link": { href: "#", hidden: true },
+        ".fleet-login-result": { hidden: true },
+        ".fleet-auth-status": { className: "", textContent: "" },
+        "[data-fleet-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".fleet-start") ? [startButton] : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    await api.startFleetSetup(card);
+    assert.equal(card._fleetLoginContext.authpath, "/data");
+    assert.equal(card._fleetLoginContext.clientId, "client-id");
+    assert.equal(card._fleetLoginContext.clientSecret, "client-secret");
+    assert.equal(card._fleetLoginContext.domain, "example.com");
+    assert.equal(card._fleetLoginContext.redirect, "");
+    assert.equal(card._fleetLoginContext.region, "na");
+    assert.equal(elements[".fleet-login-result"].hidden, false);
+    assert.equal(elements[".fleet-login-link"].hidden, false);
+
+    elements[".fleet-domain"].value = "other.example";
+    api.updateV1rFormChange(card);
+    assert.equal(card._fleetLoginContext, undefined);
+    assert.equal(elements[".fleet-login-result"].hidden, true);
+    assert.equal(elements[".fleet-login-link"].hidden, true);
+    assert.match(elements[".fleet-auth-status"].textContent, /since starting/);
+    assert.equal(elements["[data-fleet-phase]"].textContent, "Action required");
+});
+
+test('completeFleetSetup rejects a login context changed since login start', async () => {
+    const { api, fetchCalls } = harness();
+    const completeButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Complete Tesla login",
+    };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".fleet-client-id": { value: "client-id" },
+        ".fleet-client-secret": { value: "client-secret" },
+        ".fleet-domain": { value: "changed.example" },
+        ".fleet-redirect": { value: "" },
+        ".fleet-region": { value: "na" },
+        ".fleet-callback": { value: "https://example.com/cb?code=a&state=b" },
+        ".fleet-login-result": { hidden: false },
+        ".fleet-login-link": { href: "https://old", hidden: false },
+        ".fleet-auth-status": { className: "", textContent: "" },
+        ".fleet-complete-status": { className: "", textContent: "" },
+        "[data-fleet-phase]": { className: "", textContent: "" },
+        ".fleet-complete": completeButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".fleet-complete") ? [completeButton] : [];
+        },
+        dataset: {},
+        _fleetLoginContext: {
+            authpath: "/data",
+            clientId: "client-id",
+            clientSecret: "client-secret",
+            domain: "example.com",
+            redirect: "",
+            region: "na",
+        },
+    };
+    api.state.token = "token";
+
+    await api.completeFleetSetup(card);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(card._fleetLoginContext, undefined);
+    assert.equal(elements[".fleet-login-result"].hidden, true);
+    assert.equal(elements[".fleet-login-link"].hidden, true);
+    assert.match(elements[".fleet-complete-status"].textContent, /since starting/);
+    assert.equal(elements["[data-fleet-phase]"].textContent, "Action required");
+});
+
+test('automatic v1r polling stops after a session change', async () => {
+    let resolveStatus;
+    const { api, timers } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveStatus = resolve;
+            }),
+    });
+    const { card, elements } = pollingCard();
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+
+    api.startV1rPolling(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.state.sessionSeq += 1;
+    resolveStatus({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 3,
+                state_name: "VERIFIED",
+                verified: true,
+                pending: false,
+                timed_out: false,
+                removed: false,
+                needs_site: false,
+                sites: [],
+                siteid: "12345",
+                fingerprint: "abc",
+                private_key_path: "/data/tedapi_rsa_private.pem",
+                message: "Key is VERIFIED and ready for use.",
+            }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.notEqual(elements["[data-v1r-phase]"].textContent, "Verified");
+    assert.equal(
+        timers.filter((timer) => timer.delay === 5000).length,
+        0
+    );
+});
+
+test('manual Check verification stops after a session change', async () => {
+    let resolveStatus;
+    const { api, timers } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveStatus = resolve;
+            }),
+    });
+    const { card, elements } = pollingCard();
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+
+    const request = api.checkV1rKey(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.state.sessionSeq += 1;
+    resolveStatus({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 3,
+                state_name: "VERIFIED",
+                verified: true,
+                pending: false,
+                timed_out: false,
+                removed: false,
+                needs_site: false,
+                sites: [],
+                siteid: "12345",
+                fingerprint: "abc",
+                private_key_path: "/data/tedapi_rsa_private.pem",
+                message: "Key is VERIFIED and ready for use.",
+            }),
+    });
+    await request;
+    assert.notEqual(elements["[data-v1r-phase]"].textContent, "Verified");
+    assert.equal(
+        timers.filter((timer) => timer.delay === 10000).length,
+        0
+    );
+});
+
+test('authorized-client refresh ignores results after a session change', async () => {
+    let resolveRequest;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRequest = resolve;
+            }),
+        querySelectorAll: () => [],
+    });
+    const refreshButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Refresh keys",
+    };
+    const detailsToggle = { disabled: false, checked: false };
+    const elements = {
+        ".authorized-clients-refresh": refreshButton,
+        ".authorized-clients-details": detailsToggle,
+        ".authorized-clients-status": { className: "", textContent: "" },
+        "[data-authorized-clients-phase]": { className: "", textContent: "" },
+        ".authorized-clients-list": { innerHTML: "old list" },
+        '[data-field="mode"]': { value: "tedapi_v1r" },
+        '[data-field="host"]': { value: "192.168.1.10" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll() {
+            return [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+
+    const request = api.refreshAuthorizedClients(card, false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(refreshButton.disabled, true);
+    api.state.sessionSeq += 1;
+    resolveRequest({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                clients: [{ fingerprint: "a".repeat(64), current_key: false }],
+                details: false,
+            }),
+    });
+    await request;
+    assert.equal(elements[".authorized-clients-list"].innerHTML, "");
+    assert.equal(
+        elements[".authorized-clients-status"].textContent,
+        "Reading authorized keys…"
+    );
+    assert.equal(elements["[data-authorized-clients-phase]"].textContent, "Reading");
+    assert.equal(refreshButton.disabled, false);
+});
+
+test('removeAuthorizedClient ignores results after a session change', async () => {
+    let resolveRequest;
+    const { api } = harness({
+        confirm: () => true,
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRequest = resolve;
+            }),
+    });
+    const elements = {
+        ".authorized-clients-status": { className: "", textContent: "" },
+        "[data-authorized-clients-phase]": { className: "", textContent: "" },
+        ".authorized-clients-details": { checked: false },
+        ".authorized-clients-list": { innerHTML: "old list" },
+        '[data-field="mode"]': { value: "tedapi_v1r" },
+        '[data-field="host"]': { value: "192.168.1.10" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll() {
+            return [];
+        },
+        dataset: {},
+        _authorizedClientsSeq: 1,
+    };
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+
+    const request = api.removeAuthorizedClient(card, "a".repeat(64));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.state.sessionSeq += 1;
+    resolveRequest({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                removed: true,
+                clients: [],
+                details: false,
+                message: "Authorized key removed.",
+            }),
+    });
+    await request;
+    assert.equal(elements[".authorized-clients-list"].innerHTML, "old list");
+    assert.match(
+        elements[".authorized-clients-status"].textContent,
+        /Removing authorized key/
+    );
+    assert.equal(elements["[data-authorized-clients-phase]"].textContent, "");
+});
+
+test('card busy also disables gateway remove buttons', () => {
+    const { api } = harness();
+    const remove = { disabled: false, dataset: {} };
+    const card = {
+        querySelectorAll() {
+            return [remove];
+        },
+    };
+    api.setGatewayActionBusy(card, true);
+    assert.equal(remove.disabled, true);
+    assert.equal(remove.dataset.busyWasEnabled, "true");
+    api.setGatewayActionBusy(card, false);
+    assert.equal(remove.disabled, false);
+    assert.equal(remove.dataset.busyWasEnabled, undefined);
+    api.setAuthActionBusy(card, true);
+    assert.equal(remove.disabled, true);
+    assert.equal(remove.dataset.authBusyWasEnabled, "true");
+    api.setAuthActionBusy(card, false);
+    assert.equal(remove.disabled, false);
+    assert.equal(remove.dataset.authBusyWasEnabled, undefined);
+});
+
+test('activateEnv clears an obsolete preview after a revision conflict', async () => {
+    const elements = {
+        "activate-env": { hidden: false },
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "" },
+    };
+    const { api } = harness({
+        elements,
+        confirm: () => true,
+        fetchImpl: async () => ({
+            ok: false,
+            status: 400,
+            text: async () =>
+                JSON.stringify({ detail: "configuration changed; preview again" }),
+        }),
+    });
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+    api.state.envRevision = "rev-1";
+    api.state.envTarget = "/data/gateways.yaml";
+
+    await api.activateEnv();
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.equal(
+        elements["env-import-status"].textContent,
+        "configuration changed; preview again"
+    );
+    assert.equal(
+        elements["env-import-status"].className,
+        "hint migration-status error"
+    );
+});
+
+test('stale status auto-refresh ticks cannot replace a newer timer', async () => {
+    let resolveFetch;
+    const { api, timers } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveFetch = resolve;
+            }),
+    });
+    api.state.token = "old-token";
+    api.state.sessionSeq = 1;
+    api.state.status = { state: "unreachable" };
+    api.scheduleStatusRefresh();
+    assert.equal(timers.filter((timer) => timer.delay === 2000).length, 1);
+    const firstIndex = timers.findIndex((timer) => timer.delay === 2000);
+    const firstTimer = timers.splice(firstIndex, 1)[0];
+    const tickPromise = firstTimer.fn();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(resolveFetch);
+
+    api.state.token = "new-token";
+    api.state.sessionSeq = 2;
+    api.state.status = { state: "unreachable" };
+    api.scheduleStatusRefresh();
+    const statusTimers = timers.filter((timer) => timer.delay === 2000);
+    assert.equal(statusTimers.length, 1);
+    const secondTimer = statusTimers[0];
+    assert.equal(api.state.statusRefreshTimer, secondTimer.id);
+
+    resolveFetch({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ state: "configured" }),
+    });
+    await tickPromise;
+    const afterTimers = timers.filter((timer) => timer.delay === 2000);
+    assert.equal(afterTimers.length, 1);
+    assert.equal(afterTimers[0].id, secondTimer.id);
+    assert.equal(api.state.statusRefreshTimer, secondTimer.id);
 });
 
 test('dependency validation results are discarded after form edits', async () => {
