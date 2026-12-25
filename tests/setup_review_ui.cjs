@@ -11,7 +11,7 @@ const setupSource = fs.readFileSync(
 );
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { initSetupTokenStorage, storeSetupToken, clearStoredSetupToken, connectWithToken, resetSetupSession, api, state, SETUP_TOKEN_KEY, SETUP_REMEMBER_KEY };\n})();\n'
+    'globalThis.__PWSetupTest = { initSetupTokenStorage, storeSetupToken, clearStoredSetupToken, connectWithToken, refreshStatus, resetSetupSession, api, state, SETUP_TOKEN_KEY, SETUP_REMEMBER_KEY };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -270,6 +270,57 @@ test('failed reconnect clears the previously connected setup view', async () => 
     assert.equal(f.sessionStorage.getItem('pw_setup_token'), null);
     assert.match(f.elements['global-message'].textContent, /Invalid setup token/);
     assert.match(f.elements['global-message'].className, /error/);
+});
+
+test('stale connect responses cannot reopen the view after a session reset', async () => {
+    const pending = [];
+    const f = fixture({
+        fetchImpl: (url) =>
+            new Promise((resolve) => {
+                pending.push({ url, resolve });
+            }),
+    });
+    f.elements['setup-token'].value = 'secret';
+    const request = f.api.connectWithToken({ preventDefault() {} });
+    await new Promise(setImmediate);
+    assert.equal(pending.length, 2);
+    f.api.resetSetupSession();
+    for (const item of pending) {
+        item.resolve({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ state: 'configured' }),
+        });
+    }
+    await request;
+    assert.equal(f.api.state.token, '');
+    assert.equal(f.api.state.status, null);
+    assert.equal(f.api.state.schema, null);
+    assert.equal(f.elements['status-card'].hidden, true);
+});
+
+test('stale status refresh responses are ignored after a session reset', async () => {
+    let resolveRequest;
+    const f = fixture({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRequest = resolve;
+            }),
+    });
+    f.api.state.token = 'secret';
+    f.api.state.sessionSeq = 3;
+    f.api.state.status = { state: 'configured' };
+    const request = f.api.refreshStatus({ silent: true });
+    await new Promise(setImmediate);
+    f.api.resetSetupSession();
+    resolveRequest({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ state: 'configured' }),
+    });
+    assert.equal(await request, false);
+    assert.equal(f.api.state.status, null);
+    assert.equal(f.elements['status-card'].hidden, true);
 });
 
 test('setup API honors a longer per-request timeout and strips it from fetch options', async () => {

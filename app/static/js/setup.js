@@ -31,6 +31,7 @@
         envRevision: null,
         envTarget: null,
         statusRefreshTimer: null,
+        sessionSeq: 0,
     };
 
     function motionBehavior() {
@@ -107,6 +108,7 @@
     }
 
     function resetSetupSession() {
+        state.sessionSeq += 1;
         clearStatusRefresh();
         if (state.dependencyTimer && typeof window.clearTimeout === "function") {
             window.clearTimeout(state.dependencyTimer);
@@ -203,7 +205,72 @@
                 if (input !== origin && input.value !== text) {
                     input.value = text;
                 }
+                if (
+                    text &&
+                    input.dataset &&
+                    input.dataset.field === "siteid"
+                ) {
+                    const card =
+                        typeof input.closest === "function"
+                            ? input.closest(".gateway-card")
+                            : null;
+                    if (card) {
+                        if (card.dataset) delete card.dataset.v1rNeedsSite;
+                        if (typeof card.querySelector === "function") {
+                            updateV1rCheckVisibility(card);
+                        }
+                    }
+                }
             });
+    }
+
+    function syncGatewayEmail(card, email) {
+        if (!email) return false;
+        const input = card.querySelector('[data-field="email"]');
+        if (!input) return false;
+        const next = String(email).trim();
+        const changed = input.value !== next;
+        if (changed) input.value = next;
+        return changed;
+    }
+
+    function syncV1rEmail(card, email, options) {
+        if (!email) return false;
+        const next = String(email).trim();
+        const v1rInput = card.querySelector(".v1r-email");
+        if (v1rInput) v1rInput.value = next;
+        let changed = false;
+        if (options && options.gatewayIfEmpty) {
+            const gateway = card.querySelector('[data-field="email"]');
+            if (gateway && !gateway.value.trim() && next) {
+                gateway.value = next;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    function syncSiteIdFields(siteid, card) {
+        if (!siteid) return false;
+        const next = String(siteid).trim();
+        const elements = [];
+        const add = (input) => {
+            if (input && !elements.includes(input)) elements.push(input);
+        };
+        if (card) add(card.querySelector('[data-field="siteid"]'));
+        const setting = document.querySelector('[data-setting="siteid"]');
+        if (setting) add(setting);
+        const all = document.querySelectorAll(
+            '[data-field="siteid"], [data-setting="siteid"]'
+        );
+        if (all && typeof all.forEach === "function") {
+            all.forEach((input) => add(input));
+        } else if (all) {
+            Array.from(all).forEach((input) => add(input));
+        }
+        const changed = elements.some((input) => input.value !== next);
+        propagateSiteId(next, null);
+        return changed;
     }
 
     function apiErrorText(detail) {
@@ -1359,9 +1426,57 @@
         }
         updateEffectiveModeNote(card);
         updateV1rCheckVisibility(card);
+        const cloudFlags = updateCloudAuthVisibility(card);
+        updateCloudHybridHelp(card, cloudFlags);
+    }
+
+    function hasCloudHybridFields(card) {
+        const email = card.querySelector('[data-field="email"]');
+        const authpath = card.querySelector('[data-field="authpath"]');
+        return Boolean(
+            email &&
+                email.value.trim() &&
+                authpath &&
+                authpath.value.trim()
+        );
+    }
+
+    function updateCloudAuthVisibility(card) {
+        const modeInput = card.querySelector('[data-field="mode"]');
+        const mode = modeInput ? modeInput.value : "";
+        const cloudControlModes = ["cloud", "hybrid", "hybrid_tedapi"];
+        const localCloudModes = ["tedapi", "tedapi_v1r", "basic_lan"];
+        const authModes = ["cloud", "fleetapi", "hybrid", "hybrid_tedapi", "hybrid_fleetapi"];
+        const effectiveCloud =
+            localCloudModes.includes(mode) && hasCloudHybridFields(card);
+        const showCloud = cloudControlModes.includes(mode) || effectiveCloud;
+        const cloudAuth = card.querySelector("[data-cloud-auth]");
+        if (cloudAuth) cloudAuth.hidden = !showCloud;
+        const authButton = card.querySelector(".check-auth");
+        if (authButton) {
+            authButton.hidden = !(authModes.includes(mode) || effectiveCloud);
+        }
+        return { mode, effectiveCloud, showCloud };
+    }
+
+    function updateCloudHybridHelp(card, flags) {
+        if (!["tedapi", "tedapi_v1r", "basic_lan"].includes(flags.mode)) {
+            return;
+        }
+        const help = card.querySelector("[data-mode-help]");
+        if (!help) return;
+        if (flags.effectiveCloud) {
+            help.hidden = false;
+            help.textContent =
+                "Email and auth path are set; use Start Tesla login in the Cloud login panel below to create the auth files, then test the connection.";
+        } else {
+            help.hidden = true;
+            help.textContent = "";
+        }
     }
 
     function resetAuthorizedClients(card) {
+        card._authorizedClientsSeq = (card._authorizedClientsSeq || 0) + 1;
         const list = card.querySelector(".authorized-clients-list");
         if (list) {
             list.innerHTML =
@@ -1428,14 +1543,10 @@
         host.closest(".field").hidden = cloudOnly;
         port.closest(".field").hidden = cloudOnly;
         const v1rModes = ["tedapi_v1r", "hybrid", "hybrid_fleetapi"];
-        const cloudControlModes = ["cloud", "hybrid", "hybrid_tedapi"];
         const fleetControlModes = ["fleetapi", "hybrid_fleetapi"];
-        const authModes = ["cloud", "fleetapi", "hybrid", "hybrid_tedapi", "hybrid_fleetapi"];
         const tedapiModes = ["tedapi", "tedapi_v1r", "hybrid_tedapi", "hybrid", "hybrid_fleetapi"];
         const keyButton = card.querySelector(".generate-key");
         keyButton.hidden = !v1rModes.includes(mode);
-        const authButton = card.querySelector(".check-auth");
-        authButton.hidden = !authModes.includes(mode);
         const networkButton = card.querySelector(".network-status");
         if (networkButton) networkButton.hidden = !tedapiModes.includes(mode);
         const authorizedClients = card.querySelector("[data-authorized-clients]");
@@ -1443,18 +1554,22 @@
             authorizedClients.hidden = !tedapiModes.includes(mode);
             resetAuthorizedClients(card);
         }
-        const cloudAuth = card.querySelector("[data-cloud-auth]");
-        cloudAuth.hidden = !cloudControlModes.includes(mode);
+        const cloudFlags = updateCloudAuthVisibility(card);
         const v1rRegistration = card.querySelector("[data-v1r-registration]");
         if (v1rRegistration) v1rRegistration.hidden = !v1rModes.includes(mode);
         updateV1rCheckVisibility(card);
         const fleetRegistration = card.querySelector("[data-fleet-registration]");
-        if (fleetRegistration) fleetRegistration.hidden = !fleetControlModes.includes(mode);
+        if (fleetRegistration) {
+            fleetRegistration.hidden = !(
+                fleetControlModes.includes(mode) || v1rModes.includes(mode)
+            );
+        }
         const help = card.querySelector("[data-mode-help]");
-        if (cloudControlModes.includes(mode)) {
+        if (cloudFlags.showCloud) {
             help.hidden = false;
-            help.textContent =
-                "Use Start Tesla login in the Cloud login panel below to create the auth files, then test the connection.";
+            help.textContent = cloudFlags.effectiveCloud
+                ? "Email and auth path are set; use Start Tesla login in the Cloud login panel below to create the auth files, then test the connection."
+                : "Use Start Tesla login in the Cloud login panel below to create the auth files, then test the connection.";
         } else if (fleetControlModes.includes(mode)) {
             help.hidden = false;
             help.textContent =
@@ -1565,14 +1680,14 @@
                 method: "POST",
                 body: JSON.stringify({ email: email || null, authpath: authpath }),
             });
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
-                markDirty();
+            let changed = false;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
-            if (result.email) {
-                card.querySelector('[data-field="email"]').value = result.email;
-                markDirty();
+            if (result.email && syncGatewayEmail(card, result.email)) {
+                changed = true;
             }
+            if (changed) markDirty();
             const sites = (result.sites || [])
                 .map((site) => {
                     const selected = String(result.siteid) === String(site.siteid);
@@ -1630,14 +1745,14 @@
                 }),
             });
             card.querySelector(".cloud-callback").value = "";
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
-                markDirty();
+            let changed = false;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
-            if (result.email) {
-                card.querySelector('[data-field="email"]').value = result.email;
-                markDirty();
+            if (result.email && syncGatewayEmail(card, result.email)) {
+                changed = true;
             }
+            if (changed) markDirty();
             const sites = (result.sites || [])
                 .map((site) => {
                     const selected = String(result.siteid) === String(site.siteid);
@@ -1685,8 +1800,7 @@
                     siteid: siteid,
                 }),
             });
-            propagateSiteId(siteid, null);
-            markDirty();
+            if (syncSiteIdFields(siteid, card)) markDirty();
             setCloudPhase(card, "Site selected", "ok");
             container.innerHTML = '<div class="notice success">Site ' + escapeHtml(siteid) + " selected.</div>";
         } catch (err) {
@@ -1837,8 +1951,7 @@
             });
             card.querySelector(".fleet-callback").value = "";
             clearFleetLoginUi(card);
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
                 markDirty();
             }
             renderFleetSites(card, result.sites || []);
@@ -1878,8 +1991,7 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null, siteid: siteid }),
             });
-            propagateSiteId(siteid, null);
-            markDirty();
+            if (syncSiteIdFields(siteid, card)) markDirty();
             renderFleetSites(card, sites);
             setFleetStatus(card, result.message, "success");
             setFleetPhase(card, "Site selected", "ok");
@@ -1929,6 +2041,7 @@
         ".network-status",
         ".authorized-clients-refresh",
         ".authorized-clients-details",
+        ".authorized-client-remove",
         ".generate-key",
         ".check-auth",
     ].join(", ");
@@ -1948,9 +2061,8 @@
         });
     }
 
-    function selectV1rSiteId(siteid) {
-        propagateSiteId(siteid, null);
-        markDirty();
+    function selectV1rSiteId(siteid, card) {
+        if (syncSiteIdFields(siteid, card || null)) markDirty();
     }
 
     function renderV1rSites(card, sites) {
@@ -1966,7 +2078,7 @@
             button.dataset.siteid = site.siteid;
             button.textContent = (site.name || site.siteid) + (selected ? " (selected)" : "");
             button.addEventListener("click", () => {
-                selectV1rSiteId(site.siteid);
+                selectV1rSiteId(site.siteid, card);
                 if (card.dataset) delete card.dataset.v1rNeedsSite;
                 renderV1rSites(card, sites);
                 updateV1rCheckVisibility(card);
@@ -1994,18 +2106,8 @@
                 keyInput.value = result.private_key_path;
                 changed = true;
             }
-            if (result.siteid) {
-                const siteInput = card.querySelector('[data-field="siteid"]');
-                const settingInput = document.querySelector(
-                    '[data-setting="siteid"]'
-                );
-                const nextSite = String(result.siteid).trim();
-                const siteChanged = Boolean(
-                    (siteInput && siteInput.value !== nextSite) ||
-                        (settingInput && settingInput.value !== nextSite)
-                );
-                propagateSiteId(result.siteid, null);
-                if (siteChanged) changed = true;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
             if (changed) markDirty();
         }
@@ -2063,7 +2165,7 @@
         const mode = modeInput ? modeInput.value : "";
         return mode === "hybrid_fleetapi" || mode === "fleetapi"
             ? "fleetapi"
-            : "owner";
+            : "auto";
     }
 
     function updateV1rFileSelection(card) {
@@ -2102,6 +2204,9 @@
             fileInput.value = "";
             updateV1rFileSelection(card);
             clearV1rLoginUi(card);
+            if (syncV1rEmail(card, result.email, { gatewayIfEmpty: true })) {
+                markDirty();
+            }
             setV1rAuthStatus(card, result.message, "success");
             setV1rRegisterStatus(card, "Tesla login is ready. Register the v1r key.", "success");
             setV1rPhase(card, "Ready to register", "ok");
@@ -2175,14 +2280,14 @@
             });
             card.querySelector(".v1r-callback").value = "";
             clearV1rLoginUi(card);
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
-                markDirty();
+            let changed = false;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
-            if (result.email) {
-                card.querySelector(".v1r-email").value = result.email;
-                markDirty();
+            if (syncV1rEmail(card, result.email, { gatewayIfEmpty: true })) {
+                changed = true;
             }
+            if (changed) markDirty();
             renderV1rSites(card, result.sites || []);
             setV1rAuthStatus(
                 card,
@@ -2212,12 +2317,16 @@
         const rsaKeyPath = keyInput ? keyInput.value.trim() : "";
         const fleet = method === "fleetapi";
         const button = card.querySelector(fleet ? ".v1r-register-fleet" : ".v1r-register");
+        const ownerButton = card.querySelector(".v1r-register");
+        const fleetButton = card.querySelector(".v1r-register-fleet");
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
         setV1rButtonBusy(card.querySelector(".v1r-check"), false);
         card.dataset.v1rMethod = method;
         card.querySelector(".v1r-proof").hidden = true;
         card.querySelector(".v1r-check").hidden = true;
+        if (ownerButton) ownerButton.disabled = true;
+        if (fleetButton) fleetButton.disabled = true;
         setV1rButtonBusy(button, true, "Registering…");
         setV1rRegisterStatus(card, fleet ? "Registering the v1r key with FleetAPI…" : "Registering the v1r key…", "");
         setV1rPhase(card, "Registering", "");
@@ -2241,10 +2350,13 @@
             updateV1rCheckVisibility(card);
         } finally {
             setV1rButtonBusy(button, false);
+            if (ownerButton) ownerButton.disabled = false;
+            if (fleetButton) fleetButton.disabled = false;
         }
     }
 
     function clearV1rPolling(card) {
+        card._v1rPollingGeneration = (card._v1rPollingGeneration || 0) + 1;
         if (card._v1rPollTimer) {
             clearTimeout(card._v1rPollTimer);
             delete card._v1rPollTimer;
@@ -2252,6 +2364,7 @@
     }
 
     function clearV1rCheckPolling(card) {
+        card._v1rCheckGeneration = (card._v1rCheckGeneration || 0) + 1;
         if (card._v1rCheckTimer) {
             clearTimeout(card._v1rCheckTimer);
             delete card._v1rCheckTimer;
@@ -2281,20 +2394,26 @@
     function startV1rPolling(card) {
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
+        const generation = card._v1rPollingGeneration;
         let remaining = 3;
+        const current = () =>
+            card._v1rPollingGeneration === generation &&
+            document.body.contains(card);
         const tick = async () => {
-            if (!document.body.contains(card) || remaining <= 0) return;
+            if (!current() || remaining <= 0) return;
             remaining -= 1;
             const siteid = card.querySelector('[data-field="siteid"]').value.trim();
             if (!siteid) return;
             const request = v1rStatusRequest(card);
             try {
                 const result = await request;
+                if (!current()) return;
                 applyV1rResult(card, result, { readOnly: true });
                 if (result.verified || result.timed_out || result.removed || result.needs_site) {
                     return;
                 }
             } catch {
+                if (!current()) return;
                 setV1rRegisterStatus(
                     card,
                     "Automatic status check failed; use Check verification.",
@@ -2302,7 +2421,7 @@
                 );
                 return;
             }
-            if (remaining > 0) {
+            if (remaining > 0 && current()) {
                 card._v1rPollTimer = setTimeout(tick, 5000);
             }
         };
@@ -2318,11 +2437,23 @@
         }
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
-        await pollV1rVerification(card, Date.now() + 120000, true);
+        await pollV1rVerification(
+            card,
+            Date.now() + 120000,
+            true,
+            card._v1rCheckGeneration
+        );
     }
 
-    async function pollV1rVerification(card, deadline, first) {
+    async function pollV1rVerification(card, deadline, first, generation) {
         if (!document.body.contains(card)) return;
+        if (generation === undefined) {
+            generation = card._v1rCheckGeneration || 0;
+        }
+        const current = () =>
+            (card._v1rCheckGeneration || 0) === generation &&
+            document.body.contains(card);
+        if (!current()) return;
         const request = v1rStatusRequest(card);
         const button = card.querySelector(".v1r-check");
         if (first) {
@@ -2331,17 +2462,20 @@
         }
         try {
             const result = await request;
+            if (!current()) return;
             applyV1rResult(card, result, { readOnly: true });
             if (result.verified || result.timed_out || result.removed || result.needs_site) {
                 setV1rButtonBusy(button, false);
                 return;
             }
         } catch (err) {
+            if (!current()) return;
             setV1rStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
             setV1rButtonBusy(button, false);
             return;
         }
+        if (!current()) return;
         if (Date.now() >= deadline) {
             setV1rStatus(
                 card,
@@ -2353,7 +2487,13 @@
         }
         setV1rStatus(card, "Waiting for verification (up to 120 seconds)…", "warning");
         card._v1rCheckTimer = setTimeout(
-            () => pollV1rVerification(card, deadline, false),
+            () =>
+                pollV1rVerification(
+                    card,
+                    deadline,
+                    false,
+                    generation
+                ),
             10000
         );
     }
@@ -2362,6 +2502,7 @@
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".check-auth");
         container.innerHTML = '<div class="notice">Checking auth files…</div>';
+        setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Checking…");
         try {
             const gatewayMode = card.querySelector('[data-field="mode"]').value;
@@ -2397,25 +2538,36 @@
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
             setV1rButtonBusy(button, false);
+            setGatewayActionBusy(card, false);
         }
     }
 
     async function generateKey(card) {
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".generate-key");
+        const keyInput = card.querySelector('[data-field="rsa_key_path"]');
         container.innerHTML = "";
+        setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Generating…");
         setV1rRegisterStatus(card, "Generating an RSA-4096 key…", "");
         try {
             const authpath = card.querySelector('[data-field="authpath"]').value.trim();
+            const rsaKeyPath = keyInput ? keyInput.value.trim() : "";
             const result = await api("/v1r/key", {
      timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
-                body: JSON.stringify({ authpath: authpath || null }),
+                body: JSON.stringify({
+                    authpath: authpath || null,
+                    rsa_key_path: rsaKeyPath || null,
+                }),
             });
-            card.querySelector('[data-field="rsa_key_path"]').value = result.private_key_path;
+            if (keyInput && result.private_key_path) {
+                const changed =
+                    keyInput.value !== String(result.private_key_path);
+                keyInput.value = result.private_key_path;
+                if (changed) markDirty();
+            }
             updateV1rCheckVisibility(card);
-            markDirty();
             setV1rRegisterStatus(
                 card,
                 "v1r key ready.\nKey: " +
@@ -2430,6 +2582,7 @@
             setV1rPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            setGatewayActionBusy(card, false);
         }
     }
 
@@ -2801,6 +2954,9 @@
         const phase = card.querySelector("[data-authorized-clients-phase]");
         const list = card.querySelector(".authorized-clients-list");
         const detailsToggle = card.querySelector(".authorized-clients-details");
+        const seq = (card._authorizedClientsSeq =
+            (card._authorizedClientsSeq || 0) + 1);
+        card._authorizedClientsBusySeq = seq;
         if (list) list.innerHTML = "";
         setGatewayActionBusy(card, true);
         if (detailsToggle) detailsToggle.disabled = true;
@@ -2820,16 +2976,25 @@
                     body: JSON.stringify(collectGateway(card)),
                 }
             );
+            if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
+                return;
+            }
             renderAuthorizedClients(card, result);
         } catch (err) {
+            if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
+                return;
+            }
             status.className = "authorized-clients-status error";
             status.textContent = err.message;
             phase.className = "status-pill error";
             phase.textContent = "Action required";
         } finally {
-            setV1rButtonBusy(button, false);
-            if (detailsToggle) detailsToggle.disabled = false;
-            setGatewayActionBusy(card, false);
+            if (card._authorizedClientsBusySeq === seq) {
+                setV1rButtonBusy(button, false);
+                if (detailsToggle) detailsToggle.disabled = false;
+                setGatewayActionBusy(card, false);
+                delete card._authorizedClientsBusySeq;
+            }
         }
     }
 
@@ -2849,6 +3014,8 @@
         }
         const status = card.querySelector(".authorized-clients-status");
         const details = card.querySelector(".authorized-clients-details").checked;
+        const seq = card._authorizedClientsSeq || 0;
+        setGatewayActionBusy(card, true);
         status.className = "authorized-clients-status";
         status.textContent = "Removing authorized key…";
         try {
@@ -2863,6 +3030,9 @@
                     })
                 ),
             });
+            if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
+                return;
+            }
             renderAuthorizedClients(card, result);
             status.className =
                 "authorized-clients-status " + (result.removed ? "success" : "warning");
@@ -2875,8 +3045,13 @@
             phase.className = "status-pill " + (result.removed ? "ok" : "warning");
             phase.textContent = result.removed ? "Removed" : "Unconfirmed";
         } catch (err) {
+            if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
+                return;
+            }
             status.className = "authorized-clients-status error";
             status.textContent = err.message;
+        } finally {
+            setGatewayActionBusy(card, false);
         }
     }
 
@@ -3890,11 +4065,13 @@
         const token = input.value.trim();
         if (!token) return;
         clearStatusRefresh();
+        const sessionSeq = ++state.sessionSeq;
         state.token = token;
         storeSetupToken(token);
         message("");
         try {
             const [status, schema] = await Promise.all([api("/status"), api("/schema")]);
+            if (state.sessionSeq !== sessionSeq) return;
             state.status = status;
             state.schema = schema;
             populateTimezones();
@@ -3904,6 +4081,7 @@
             scheduleStatusRefresh();
             message("Setup API connected.", "success");
         } catch (err) {
+            if (state.sessionSeq !== sessionSeq) return;
             const unauthorized = err.status === 401;
             if (unauthorized) clearStoredSetupToken();
             resetSetupSession();
@@ -4098,8 +4276,11 @@
 
     async function refreshStatus(options = {}) {
         const silent = options && options.silent === true;
+        const sessionSeq = state.sessionSeq;
         try {
-            state.status = await api("/status");
+            const status = await api("/status");
+            if (sessionSeq !== state.sessionSeq || !state.token) return false;
+            state.status = status;
             renderStatus();
             if (!state.gatewaysRendered) {
                 renderGateways();
@@ -4112,6 +4293,7 @@
             }
             return true;
         } catch (err) {
+            if (sessionSeq !== state.sessionSeq || !state.token) return false;
             if (!silent) {
                 message(err.message, "error");
             }
@@ -4251,14 +4433,20 @@
         }
         const gatewayList = $("gateway-list");
         if (gatewayList) {
-            gatewayList.addEventListener("input", () => {
+            const handleGatewayFieldEdit = (event) => {
+                const target = event && event.target;
+                if (
+                    !target ||
+                    typeof target.closest !== "function" ||
+                    !target.closest("[data-field]")
+                ) {
+                    return;
+                }
                 markDirty();
                 scheduleDependencyRefresh();
-            });
-            gatewayList.addEventListener("change", () => {
-                markDirty();
-                scheduleDependencyRefresh();
-            });
+            };
+            gatewayList.addEventListener("input", handleGatewayFieldEdit);
+            gatewayList.addEventListener("change", handleGatewayFieldEdit);
         }
         $("continue-to-review").addEventListener("click", renderReview);
         $("validate-config").addEventListener("click", validateConfig);
@@ -4323,15 +4511,16 @@
             });
             refresh.value = "";
             access.value = "";
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
-                markDirty();
+            let changed = false;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
-            if (result.email) {
-                card.querySelector('[data-field="email"]').value = result.email;
-                markDirty();
+            if (result.email && syncGatewayEmail(card, result.email)) {
+                changed = true;
             }
+            if (changed) markDirty();
             clearCloudLoginUi(card);
+            setCloudPhase(card, "Tokens saved", "ok");
             showStatus(result.message, "success");
         } catch (err) {
             showStatus(err.message, "error");
@@ -4382,20 +4571,21 @@
                 isFleet ? "[data-fleet-file-name]" : "[data-cloud-file-name]",
                 isFleet ? ".fleet-auth-upload" : ".cloud-auth-upload"
             );
-            if (result.siteid) {
-                propagateSiteId(result.siteid, null);
-                markDirty();
+            let changed = false;
+            if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
             }
-            if (result.email) {
-                card.querySelector('[data-field="email"]').value = result.email;
-                markDirty();
+            if (result.email && syncGatewayEmail(card, result.email)) {
+                changed = true;
             }
+            if (changed) markDirty();
             showStatus(result.message, "success");
             if (isFleet) {
                 clearFleetLoginUi(card);
                 setFleetPhase(card, "Config imported", "ok");
             } else {
                 clearCloudLoginUi(card);
+                setCloudPhase(card, "Config imported", "ok");
             }
         } catch (err) {
             showStatus(err.message, "error");

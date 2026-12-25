@@ -609,6 +609,129 @@ def test_v1r_register_missing_explicit_key_does_not_generate(v1r_env, tmp_path):
     assert not (v1r_env / "tedapi_rsa_private.pem").exists()
 
 
+def test_v1r_key_uses_configured_rsa_key_path(v1r_env, tmp_path, monkeypatch):
+    custom = tmp_path / "custom-keys"
+    custom.mkdir()
+    public_der = _write_key(custom)
+    key_path = custom / "tedapi_rsa_private.pem"
+    import pypowerwall.v1r_register as register_module
+
+    monkeypatch.setattr(
+        register_module,
+        "generate_rsa_key",
+        lambda path: (_ for _ in ()).throw(AssertionError("inspect must not generate")),
+    )
+    result = setup_core.v1r_key(str(v1r_env), str(key_path))
+    assert result["created"] is False
+    assert result["private_key_path"] == str(key_path)
+    assert result["public_key_path"] == str(custom / "tedapi_rsa_public.der")
+    assert result["fingerprint"] == hashlib.sha256(public_der).hexdigest()
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+
+
+def test_v1r_key_generates_explicit_key_path(v1r_env, tmp_path):
+    custom = tmp_path / "generated-keys" / "nested" / "custom.pem"
+    result = setup_core.v1r_key(str(v1r_env), str(custom))
+    assert result["created"] is True
+    assert result["private_key_path"] == str(custom)
+    assert custom.is_file()
+    assert (custom.parent / "tedapi_rsa_public.der").is_file()
+    assert len(result["fingerprint"]) == 64
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+    again = setup_core.v1r_key(str(v1r_env), str(custom))
+    assert again["created"] is False
+    assert again["fingerprint"] == result["fingerprint"]
+
+
+def test_v1r_key_explicit_path_write_error_is_reported(v1r_env, tmp_path, monkeypatch):
+    key_path = tmp_path / "unwritable.pem"
+
+    def fail_generate(private_key_path, public_key_path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(setup_core, "_v1r_generate_key_file", fail_generate)
+    with pytest.raises(ValueError, match="could not be written"):
+        setup_core.v1r_key(str(v1r_env), str(key_path))
+
+
+def test_v1r_status_auto_uses_fleetapi_when_only_fleet_config_exists(
+    v1r_env, monkeypatch
+):
+    _write_key(v1r_env)
+    _fleet(v1r_env)
+    calls = []
+
+    def fake_command(root, siteid, payload, allow_refresh=True):
+        calls.append(allow_refresh)
+        return {"ok": True}
+
+    monkeypatch.setattr(setup_core, "_fleet_v1r_command", fake_command)
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env), siteid="123", method="auto"
+        )
+    )
+    assert result.siteid == "123"
+    assert calls == [False]
+
+
+def test_v1r_status_auto_uses_owner_auth(v1r_env, monkeypatch):
+    _write_key(v1r_env)
+    _auth(v1r_env)
+    calls = []
+
+    def fake_token(root, email=None, allow_refresh=True):
+        calls.append(allow_refresh)
+        return "token", "owner@example.com"
+
+    monkeypatch.setattr(setup_core, "_v1r_auth_token", fake_token)
+    import pypowerwall.v1r_register as register_module
+
+    monkeypatch.setattr(register_module, "api_call", lambda *a, **k: (200, {"ok": True}))
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env), siteid="123", method="auto"
+        )
+    )
+    assert result.siteid == "123"
+    assert calls == [False]
+
+
+def test_v1r_status_auto_falls_back_to_fleetapi(v1r_env, monkeypatch):
+    _write_key(v1r_env)
+    _auth(v1r_env)
+    _fleet(v1r_env)
+    attempts = []
+
+    def fail_owner(root, email=None, allow_refresh=True):
+        attempts.append("owner")
+        raise ValueError("expired")
+
+    def fake_fleet(root, siteid, payload, allow_refresh=True):
+        attempts.append("fleetapi")
+        return {"ok": True}
+
+    monkeypatch.setattr(setup_core, "_v1r_auth_token", fail_owner)
+    monkeypatch.setattr(setup_core, "_fleet_v1r_command", fake_fleet)
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env), siteid="123", method="auto"
+        )
+    )
+    assert result.siteid == "123"
+    assert attempts == ["owner", "fleetapi"]
+
+
+def test_v1r_status_auto_without_auth_files_uses_owner_error(v1r_env):
+    _write_key(v1r_env)
+    with pytest.raises(ValueError, match="Tesla login required"):
+        setup_core.v1r_registration_status(
+            SetupV1rStatusRequest(
+                authpath=str(v1r_env), siteid="123", method="auto"
+            )
+        )
+
+
 def test_cloud_complete_uses_explicit_valid_site(v1r_env, monkeypatch):
     setup_core._CLOUD_AUTH_STATES["state"] = {
         "verifier": "v",

@@ -254,6 +254,7 @@ class SetupAuthRequest(BaseModel):
 
 class SetupKeyRequest(BaseModel):
     authpath: Optional[str] = None
+    rsa_key_path: Optional[str] = None
 
 
 class SetupV1rSite(BaseModel):
@@ -279,7 +280,7 @@ class SetupV1rStatusRequest(BaseModel):
     authpath: Optional[str] = None
     email: Optional[str] = None
     siteid: str
-    method: Literal["owner", "fleetapi"] = "owner"
+    method: Literal["owner", "fleetapi", "auto"] = "owner"
     rsa_key_path: Optional[str] = None
 
     @field_validator("siteid")

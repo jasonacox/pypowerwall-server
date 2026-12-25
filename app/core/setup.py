@@ -2885,14 +2885,75 @@ def _v1r_existing_key_material(
     return public_der, fingerprint, private_key_path, public_key_path
 
 
-def v1r_key(authpath: Optional[str] = None) -> Dict[str, Any]:
-    """Generate or inspect the canonical v1r key."""
+def v1r_key(
+    authpath: Optional[str] = None, rsa_key_path: Optional[str] = None
+) -> Dict[str, Any]:
+    """Generate or inspect the canonical or configured v1r key."""
     root = _v1r_path(authpath)
     with _authpath_action_lock(root):
-        return _v1r_key_locked(root)
+        return _v1r_key_locked(root, rsa_key_path)
 
 
-def _v1r_key_locked(root: Path) -> Dict[str, Any]:
+def _v1r_generate_key_file(
+    private_key_path: Path, public_key_path: Path
+) -> bytes:
+    """Generate an RSA-4096 key pair at explicit paths with owner-only PEM."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    private_key_path.parent.mkdir(parents=True, exist_ok=True)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
+    pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    public_der = private_key.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.PKCS1,
+    )
+    fd = os.open(
+        str(private_key_path),
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+        0o600,
+    )
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(pem)
+    try:
+        os.chmod(private_key_path, 0o600)
+    except OSError:
+        pass
+    public_key_path.write_bytes(public_der)
+    return public_der
+
+
+def _v1r_key_locked(
+    root: Path, rsa_key_path: Optional[str] = None
+) -> Dict[str, Any]:
+    configured_key = (rsa_key_path or "").strip()
+    if configured_key:
+        private_key_path = Path(os.path.expanduser(configured_key))
+        public_key_path = private_key_path.parent / "tedapi_rsa_public.der"
+        created = not private_key_path.is_file()
+        if created:
+            try:
+                public_der = _v1r_generate_key_file(
+                    private_key_path, public_key_path
+                )
+            except OSError as exc:
+                raise ValueError("the v1r RSA key could not be written") from exc
+            fingerprint = hashlib.sha256(public_der).hexdigest()
+        else:
+            _, fingerprint, private_key_path, public_key_path = (
+                _v1r_existing_key_material(root, configured_key)
+            )
+        return {
+            "created": created,
+            "private_key_path": str(private_key_path),
+            "public_key_path": str(public_key_path),
+            "fingerprint": fingerprint,
+            "registration_required": True,
+        }
     private_key_path = root / "tedapi_rsa_private.pem"
     created = not private_key_path.is_file()
     _, fingerprint, private_key_path, public_key_path = _v1r_key_material(root)
@@ -3277,21 +3338,30 @@ def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
         return _v1r_registration_status_locked(request, root, siteid)
 
 
-def _v1r_registration_status_locked(
-    request: SetupV1rStatusRequest, root: Path, siteid: str
+def _v1r_status_methods(root: Path) -> List[str]:
+    """Pick read-only status auth candidates from the files that exist."""
+    methods: List[str] = []
+    if (root / ".pypowerwall.auth").is_file():
+        methods.append("owner")
+    if (root / ".pypowerwall.fleetapi").is_file():
+        methods.append("fleetapi")
+    return methods or ["owner"]
+
+
+def _v1r_registration_status_with_method(
+    request: SetupV1rStatusRequest,
+    root: Path,
+    siteid: str,
+    public_der: bytes,
+    fingerprint: str,
+    private_key_path: Path,
+    public_key_path: Path,
+    method: str,
 ) -> SetupV1rResult:
     from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
 
-    if (request.rsa_key_path or "").strip():
-        public_der, fingerprint, private_key_path, public_key_path = (
-            _v1r_existing_key_material(root, request.rsa_key_path)
-        )
-    else:
-        public_der, fingerprint, private_key_path, public_key_path = (
-            _v1r_existing_key_material(root)
-        )
     payload = _v1r_status_payload()
-    if request.method == "fleetapi":
+    if method == "fleetapi":
         state = _check_key_state(
             _fleet_v1r_command(
                 root,
@@ -3334,6 +3404,42 @@ def _v1r_registration_status_locked(
         email=email,
         state=state,
     )
+
+
+def _v1r_registration_status_locked(
+    request: SetupV1rStatusRequest, root: Path, siteid: str
+) -> SetupV1rResult:
+    if (request.rsa_key_path or "").strip():
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_existing_key_material(root, request.rsa_key_path)
+        )
+    else:
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_existing_key_material(root)
+        )
+    methods = (
+        _v1r_status_methods(root)
+        if request.method == "auto"
+        else [request.method]
+    )
+    last_error: Optional[Exception] = None
+    for method in methods:
+        try:
+            return _v1r_registration_status_with_method(
+                request,
+                root,
+                siteid,
+                public_der,
+                fingerprint,
+                private_key_path,
+                public_key_path,
+                method,
+            )
+        except Exception as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+    raise ValueError("v1r key status check failed")
 
 
 def _cloud_auth_path(authpath: str) -> Path:

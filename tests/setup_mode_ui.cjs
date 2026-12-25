@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { updateModeFields, collectGateway, effectiveModeNote, markDirty, openStep, selectV1rSiteId, rememberSavedGatewayIds, state, formSnapshot, buildRequest, readOnlySaveNote, settingWarningHtml, refreshDependencies };\n})();\n'
+    'globalThis.__PWSetupTest = { updateModeFields, updateV1rFormChange, collectGateway, effectiveModeNote, markDirty, openStep, selectV1rSiteId, rememberSavedGatewayIds, state, formSnapshot, buildRequest, readOnlySaveNote, settingWarningHtml, refreshDependencies };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -63,6 +63,7 @@ vm.runInContext(exposed, context, { filename: 'setup.js' });
 
 const {
     updateModeFields,
+    updateV1rFormChange,
     collectGateway,
     effectiveModeNote,
     markDirty,
@@ -201,9 +202,9 @@ for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r', 'hybrid_tedapi']) {
 
 const authControlVisibility = {
     local: { cloud: false, check: false },
-    basic_lan: { cloud: false, check: false },
-    tedapi: { cloud: false, check: false },
-    tedapi_v1r: { cloud: false, check: false },
+    basic_lan: { cloud: true, check: true },
+    tedapi: { cloud: true, check: true },
+    tedapi_v1r: { cloud: true, check: true },
     hybrid_tedapi: { cloud: true, check: true },
     cloud: { cloud: true, check: true },
     hybrid: { cloud: true, check: true },
@@ -217,6 +218,37 @@ for (const [mode, expected] of Object.entries(authControlVisibility)) {
         updateModeFields(card);
         assert.equal(elements['[data-cloud-auth]'].hidden, !expected.cloud);
         assert.equal(elements['.check-auth'].hidden, !expected.check);
+    });
+}
+
+for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
+    test(`${mode} hides cloud controls when email and auth path are empty`, () => {
+        const { card, fields, elements } = makeCard(mode);
+        fields.email.value = '';
+        fields.authpath.value = '';
+        updateModeFields(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, true);
+        assert.equal(elements['.check-auth'].hidden, true);
+    });
+}
+
+const fleetPanelVisibility = {
+    local: false,
+    basic_lan: false,
+    tedapi: false,
+    tedapi_v1r: true,
+    hybrid_tedapi: false,
+    cloud: false,
+    hybrid: true,
+    fleetapi: true,
+    hybrid_fleetapi: true,
+};
+
+for (const [mode, visible] of Object.entries(fleetPanelVisibility)) {
+    test(`${mode} FleetAPI setup panel visibility`, () => {
+        const { card, elements } = makeCard(mode);
+        updateModeFields(card);
+        assert.equal(elements['[data-fleet-registration]'].hidden, !visible);
     });
 }
 
@@ -238,6 +270,35 @@ for (const [mode, visible] of Object.entries(tedapiDiagnosticsVisibility)) {
         updateModeFields(card);
         assert.equal(elements['.network-status'].hidden, !visible);
         assert.equal(elements['[data-authorized-clients]'].hidden, !visible);
+    });
+}
+
+for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
+    test(`${mode} toggles cloud login and help with cloud fields`, () => {
+        const { card, fields, elements } = makeCard(mode);
+        fields.email.value = '';
+        fields.authpath.value = '';
+        updateModeFields(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, true);
+        assert.equal(elements['.check-auth'].hidden, true);
+        assert.equal(elements['[data-mode-help]'].hidden, true);
+
+        fields.email.value = 'owner@example.com';
+        fields.authpath.value = '/auth';
+        updateV1rFormChange(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, false);
+        assert.equal(elements['.check-auth'].hidden, false);
+        assert.equal(elements['[data-mode-help]'].hidden, false);
+        assert.match(
+            elements['[data-mode-help]'].textContent,
+            /Email and auth path are set/
+        );
+
+        fields.authpath.value = '';
+        updateV1rFormChange(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, true);
+        assert.equal(elements['.check-auth'].hidden, true);
+        assert.equal(elements['[data-mode-help]'].hidden, true);
     });
 }
 

@@ -813,7 +813,8 @@ def test_setup_site_id_and_region_controls_are_persisted():
     assert 'const region = card.querySelector(".v1r-region").value;' in js
     assert "region: region," in js
     assert "function propagateSiteId(" in js
-    assert "propagateSiteId(result.siteid, null);" in js
+    assert "function syncSiteIdFields(" in js
+    assert "propagateSiteId(next, null);" in js
     assert "state.status.effective_siteid" in js
     assert "siteid:" in js
     assert 'pattern="[0-9]*"' in html
@@ -853,6 +854,7 @@ def test_setup_gateway_actions_are_serialized():
     assert '".test-gateway"' in js
     assert '".network-status"' in js
     assert '".authorized-clients-refresh"' in js
+    assert '".authorized-client-remove"' in js
 
 
 def test_setup_setting_dependency_hints_exist():
@@ -1020,4 +1022,10 @@ def test_setup_ui_keeps_edge_case_state_consistent():
     assert "function clearCloudLoginUi(card)" in js
     assert "function clearFleetLoginUi(card)" in js
     assert "function clearV1rLoginUi(card)" in js
+    assert "function syncGatewayEmail(card, email)" in js
+    assert "function syncV1rEmail(card, email, options)" in js
+    assert "function syncSiteIdFields(siteid, card)" in js
+    assert "function updateCloudAuthVisibility(card)" in js
+    assert "const handleGatewayFieldEdit = (event) => {" in js
+    assert 'target.closest("[data-field]")' in js
     assert 'if (hostModes.includes(mode)) {\n            data.host = value("host");' in js

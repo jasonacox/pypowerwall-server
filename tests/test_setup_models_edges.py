@@ -7,6 +7,7 @@ from app.models.setup import (
     SetupCloudSiteRequest,
     SetupFleetSiteRequest,
     SetupGatewayInput,
+    SetupKeyRequest,
     SetupV1rRegisterRequest,
     SetupV1rStatusRequest,
 )
@@ -59,6 +60,8 @@ def test_site_id_fields_are_numeric_and_trimmed():
         SetupV1rStatusRequest(siteid="123", rsa_key_path="/keys/k.pem").rsa_key_path
         == "/keys/k.pem"
     )
+    assert SetupV1rStatusRequest(siteid="123", method="auto").method == "auto"
+    assert SetupKeyRequest(rsa_key_path="/keys/k.pem").rsa_key_path == "/keys/k.pem"
     assert SetupFleetSiteRequest(siteid="123").siteid == "123"
     assert (
         SetupCloudSiteRequest(
