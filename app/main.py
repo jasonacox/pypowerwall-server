@@ -54,8 +54,10 @@ Routing Structure:
     The @app.get("/") route does NOT conflict with router.get("/") 
     because routers use prefixes or have no "/" route defined.
 """
+import hashlib
 import logging
 import os
+import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -63,15 +65,26 @@ from typing import Optional
 
 import pypowerwall
 from fastapi import FastAPI, HTTPException, Request, Response, Header
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import initialize_logs_auth, verify_control_token
-from app.api import legacy, gateways, aggregates, websockets, timeseries, logs
+from app.api import (
+    legacy,
+    gateways,
+    aggregates,
+    websockets,
+    timeseries,
+    setup,
+    logs,
+)
 from app.config import settings, SERVER_VERSION
 from app.core.gateway_manager import gateway_manager
 from app.core.log_buffer import install_log_capture
+from app.core.setup import initialize_setup_auth
 from app.utils.transform import get_static
 from app.utils.stats_tracker import stats_tracker
 
@@ -159,6 +172,7 @@ async def lifespan(app: FastAPI):
     if _proxy_base:
         logger.info(f"Reverse proxy base path (PROXY_BASE_URL): {_proxy_base}")
     _log_battery_dispatch_opt_in()
+    initialize_setup_auth()
 
     # Initialize gateway manager
     await gateway_manager.initialize(
@@ -230,6 +244,23 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(RequestValidationError)
+async def _sanitize_setup_validation(request: Request, exc: RequestValidationError):
+    """Do not echo request bodies (which can contain secrets) for setup errors."""
+    if setup.is_setup_api_scope(request.scope):
+        safe = [
+            {
+                "loc": list(error.get("loc", [])),
+                "msg": error.get("msg", "invalid value"),
+                "type": error.get("type", "value_error"),
+            }
+            for error in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": safe})
+    return await request_validation_exception_handler(request, exc)
+
+
 # Configure CORS.
 # The CORS spec forbids allow_credentials=True combined with allow_origins=["*"]
 # because reflecting any origin WITH credentials lets every website a user
@@ -242,6 +273,10 @@ app = FastAPI(
 # - Explicit CORS_ORIGINS list: those origins with credentials allowed, for
 #   deployments that genuinely need credentialed cross-origin access.
 _cors_wildcard = "*" in settings.cors_origins
+# Guard the setup API (auth, failed-auth rate limit, body cap, no-store)
+# inside CORS so preflight is handled first, and long before FastAPI parses a
+# request body.
+app.add_middleware(setup.SetupGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"] if _cors_wildcard else settings.cors_origins,
@@ -418,6 +453,7 @@ static_path = Path(__file__).parent / "static"
 app.include_router(gateways.router, prefix="/api/gateways", tags=["Gateways"])
 app.include_router(aggregates.router, prefix="/api/aggregate", tags=["Aggregates"])
 app.include_router(timeseries.router, prefix="/api/timeseries", tags=["TimeSeries"])
+app.include_router(setup.router, prefix="/api/setup", tags=["Setup"])
 app.include_router(logs.router, prefix="/api/logs", tags=["Logs"])
 app.include_router(websockets.router, prefix="/ws", tags=["WebSockets"])
 
@@ -584,16 +620,22 @@ async def root(style: str = None):
     )
 
 
-def _proxy_base_script() -> str:
-    """Fetch monkey-patch injected into UI pages under PROXY_BASE_URL.
+def _proxy_base_script(nonce: Optional[str] = None) -> str:
+    """Fetch the monkey-patch injected into UI pages under PROXY_BASE_URL.
 
-    Prepends the sub-path to every root-relative fetch() so the pages'
-    API calls work behind a reverse proxy without editing each call site.
-    Empty when no PROXY_BASE_URL is configured.
+    Prepends the sub-path to every root-relative fetch() so the pages' API calls
+    work behind a reverse proxy without editing each call site.
+
+    Args:
+        nonce: Optional CSP nonce added to the injected script tag.
+
+    Returns:
+        The script tag, or an empty string when no proxy base is configured.
     """
     if not _proxy_base:
         return ""
-    return f"""<script>
+    nonce_attr = f' nonce="{nonce}"' if nonce else ""
+    return f"""<script{nonce_attr}>
 (function() {{
     var _BASE = "{_proxy_base}";
     window._BASE = _BASE;
@@ -663,6 +705,46 @@ async def console():
         </body>
         </html>
     """
+    )
+
+
+@app.get("/setup", response_class=HTMLResponse, tags=["UI"])
+async def setup_page():
+    """Serve the first-run setup and reconfiguration wizard."""
+    setup_path = Path(__file__).parent / "static" / "setup.html"
+    if not setup_path.exists():
+        raise HTTPException(status_code=404, detail="Setup UI not found")
+    content = setup_path.read_text(encoding="utf-8")
+    try:
+        setup_asset_version = hashlib.sha256(
+            (static_path / "js" / "setup.js").read_bytes()
+            + (static_path / "css" / "setup.css").read_bytes()
+        ).hexdigest()[:12]
+    except OSError:
+        setup_asset_version = SERVER_VERSION
+    nonce = secrets.token_urlsafe(16)
+    content = content.replace("{PROXY_BASE_SCRIPT}", _proxy_base_script(nonce))
+    content = content.replace("{PROXY_BASE}", _proxy_base)
+    content = content.replace("{SERVER_VERSION}", SERVER_VERSION)
+    content = content.replace("{SETUP_ASSET_VERSION}", setup_asset_version)
+    content = content.replace(
+        "{PYPOWERWALL_VERSION}",
+        getattr(pypowerwall, "__version__", "unknown"),
+    )
+    return HTMLResponse(
+        content=content,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'self'; "
+                f"script-src 'self' 'nonce-{nonce}'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'"
+            ),
+        },
     )
 
 
@@ -842,196 +924,10 @@ async def reset_health(authorization: Optional[str] = Header(None)):
 
 
 def cli():
-    """Command-line interface for pypowerwall-server.
+    """Compatibility wrapper; the console entry point lives in app.cli:cli."""
+    from app.cli import cli as run_cli
 
-    Supports environment variables and command-line arguments for configuration.
-    Command-line arguments override environment variables.
-
-    Examples:
-        pypowerwall-server
-        pypowerwall-server --host 192.168.91.1 --gw-pwd mypassword
-        pypowerwall-server --port 8080 --debug
-        pypowerwall-server --config /path/to/gateways.yaml
-    """
-    import argparse
-    import sys
-
-    parser = argparse.ArgumentParser(
-        description="PyPowerwall Server - Monitor and manage Tesla Powerwall systems",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Environment Variables:
-  PW_HOST            Powerwall gateway IP (e.g. 192.168.91.1)
-  PW_GW_PWD          Gateway Wi-Fi password (required for TEDAPI)
-  PW_EMAIL           Tesla account email (for Cloud/FleetAPI)
-  PW_PASSWORD        Customer password for local API (PW2 local / PW3 Basic LAN)
-  PW_AUTH_PATH       Path to store authentication files
-  PW_STYLE           Theme style (default: clear)
-  PW_SITEID          Specific site ID (for multiple sites)
-  PW_CACHE_EXPIRE    Polling interval in seconds (default: 5)
-  PW_TIMEOUT         Local gateway request timeout in seconds (default: 10)
-  PW_DEBUG           Enable debug logging (default: false)
-  PW_PORT            Server port (default: 8675)
-  PW_BIND_ADDRESS    Server bind address (default: 0.0.0.0)
-  PW_HTTPS           Also serve HTTPS on PW_HTTPS_PORT (default: no)
-  PW_HTTPS_PORT      HTTPS port (default: 8775)
-  PW_CONFIG          Path to YAML/JSON configuration file
-  PW_RATE_LIMIT_ENABLED         Enable per-IP rate limiting (default: false)
-  PW_RATE_LIMIT_MAX_REQUESTS    Requests per window per IP (default: 1000)
-  PW_RATE_LIMIT_WINDOW_SECONDS  Rate limit window in seconds (default: 60)
-  PW_RATE_LIMIT_MAX_BUCKETS     Max tracked client IPs before pruning (default: 10000)
-
-For more information, visit: https://github.com/jasonacox/pypowerwall-server
-        """,
-    )
-
-    parser.add_argument(
-        "--version", action="version", version=f"pypowerwall-server {SERVER_VERSION}"
-    )
-    parser.add_argument(
-        "--setup", action="store_true", help="Run Tesla Cloud authentication setup"
-    )
-    parser.add_argument("--host", help="Powerwall gateway IP address")
-    parser.add_argument("--gw-pwd", dest="gw_pwd", help="Gateway Wi-Fi password")
-    parser.add_argument("--email", help="Tesla account email")
-    parser.add_argument("--password", help="Tesla account password (deprecated)")
-    parser.add_argument("--authpath", help="Path to authentication files")
-    parser.add_argument("--style", help="UI theme style")
-    parser.add_argument("--siteid", help="Specific site ID")
-    parser.add_argument("--cache-expire", type=int, help="Polling interval in seconds")
-    parser.add_argument(
-        "--timeout",
-        type=int,
-        help="Local gateway request timeout in seconds (default: 10)",
-    )
-    parser.add_argument("--port", type=int, help="Server port (default: 8675)")
-    parser.add_argument(
-        "--bind-address",
-        dest="bind_address",
-        help="Server bind address (default: 0.0.0.0)",
-    )
-    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
-    parser.add_argument("--config", help="Path to YAML/JSON configuration file")
-    parser.add_argument(
-        "--reload", action="store_true", help="Enable auto-reload for development"
-    )
-    parser.add_argument(
-        "--rate-limit",
-        dest="rate_limit",
-        action="store_true",
-        help="Enable per-IP request rate limiting (default: disabled)",
-    )
-    parser.add_argument(
-        "--rate-limit-max-requests",
-        dest="rate_limit_max_requests",
-        type=int,
-        help="Requests per window per client IP (default: 1000)",
-    )
-    parser.add_argument(
-        "--rate-limit-window",
-        dest="rate_limit_window",
-        type=int,
-        help="Rate limit window in seconds (default: 60)",
-    )
-
-    args = parser.parse_args()
-
-    # Handle setup mode
-    if args.setup:
-        print(f"PyPowerwall Server v{SERVER_VERSION} - Cloud Authentication Setup")
-        print()
-        print("This will authenticate with Tesla Cloud and generate auth token files.")
-        print()
-        try:
-            import subprocess
-
-            # Call python -m pypowerwall setup
-            result = subprocess.run(
-                [sys.executable, "-m", "pypowerwall", "setup"], check=True
-            )
-            print()
-            print("✓ Setup complete!")
-            print()
-            print("Auth files created. You can now use PW_EMAIL and PW_AUTH_PATH")
-            print("to enable Cloud mode control operations.")
-            sys.exit(result.returncode)
-        except subprocess.CalledProcessError as e:
-            print()
-            print(f"✗ Setup failed with exit code {e.returncode}")
-            sys.exit(e.returncode)
-        except Exception as e:
-            print()
-            print(f"✗ Setup failed: {e}")
-            sys.exit(1)
-
-    # Override environment variables with command-line arguments
-    if args.host:
-        os.environ["PW_HOST"] = args.host
-    if args.gw_pwd:
-        os.environ["PW_GW_PWD"] = args.gw_pwd
-    if args.email:
-        os.environ["PW_EMAIL"] = args.email
-    if args.password:
-        os.environ["PW_PASSWORD"] = args.password
-    if args.authpath:
-        os.environ["PW_AUTH_PATH"] = args.authpath
-    if args.style:
-        os.environ["PW_STYLE"] = args.style
-    if args.siteid:
-        os.environ["PW_SITEID"] = args.siteid
-    if args.cache_expire:
-        os.environ["PW_CACHE_EXPIRE"] = str(args.cache_expire)
-    if args.timeout:
-        os.environ["PW_TIMEOUT"] = str(args.timeout)
-    if args.port:
-        os.environ["PW_PORT"] = str(args.port)
-    if args.bind_address:
-        os.environ["PW_BIND_ADDRESS"] = args.bind_address
-    if args.debug:
-        os.environ["PW_DEBUG"] = "true"
-    if args.config:
-        os.environ["PW_CONFIG"] = args.config
-    if args.rate_limit:
-        os.environ["PW_RATE_LIMIT_ENABLED"] = "true"
-    if args.rate_limit_max_requests:
-        os.environ["PW_RATE_LIMIT_MAX_REQUESTS"] = str(args.rate_limit_max_requests)
-    if args.rate_limit_window:
-        os.environ["PW_RATE_LIMIT_WINDOW_SECONDS"] = str(args.rate_limit_window)
-
-    # Reload settings to pick up CLI overrides
-    from app.config import settings
-
-    settings.__init__()
-
-    # Start server
-    import uvicorn
-
-    print(f"Starting PyPowerwall Server v{SERVER_VERSION}")
-    print(f"Server will listen on http://{settings.server_host}:{settings.server_port}")
-    print(f"Console UI: http://{settings.server_host}:{settings.server_port}/console")
-    print(f"History:    http://{settings.server_host}:{settings.server_port}/history")
-    print(f"Logs:       http://{settings.server_host}:{settings.server_port}/logs")
-    print(f"API Docs: http://{settings.server_host}:{settings.server_port}/docs")
-    if settings.https_mode:
-        print(f"HTTPS:    https://{settings.server_host}:{settings.https_port}/console")
-    print()
-
-    try:
-        uvicorn.run(
-            "app.main:app",
-            host=settings.server_host,
-            port=settings.server_port,
-            reload=args.reload,
-            # Suppress HTTP access logs ("GET /soe 200 OK") unless debug is
-            # enabled. uvicorn.run() applies its default logging config which
-            # resets logger levels set at import time, so passing
-            # access_log=settings.debug (False unless debug) is the reliable
-            # switch here (see discussion #86).
-            access_log=settings.debug,
-        )
-    except KeyboardInterrupt:
-        print("\nShutting down...")
-        sys.exit(0)
+    return run_cli()
 
 
 if __name__ == "__main__":

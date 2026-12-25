@@ -44,7 +44,10 @@ LEVEL_RANK = {
 # Bootstrap-token lines are intentionally printed to the container log so an
 # operator can sign in once.  Never mirror them into the in-app buffer: a
 # log viewer token should not be readable from inside the log viewer itself.
-_TOKEN_LINE_PREFIXES = ("Logs page access token:",)
+_TOKEN_LINE_PREFIXES = (
+    "Logs page access token:",
+    "Setup wizard access token:",
+)
 
 
 def _safe_text(text: str) -> str:

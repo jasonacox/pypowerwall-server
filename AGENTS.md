@@ -93,6 +93,16 @@ All API endpoints read from the in-memory cache populated by background polling.
 > (TEDAPI v1r backup events) is unauthenticated too: it caches the result (or
 > the failure) for 30 seconds, and one lock serializes every max_backup read
 > and write.
+>
+> **Setup admin exception**: the admin-token-protected `/api/setup/*` API is an
+> explicit configuration and diagnostics surface, not a monitoring data path.
+> Read-only diagnostic actions (`test-connection`, `network-status`,
+> `v1r/clients`, `v1r/register/status`) may make live, bounded gateway or Tesla
+> Cloud calls because they must verify credentials, connectivity or on-demand
+> key state instead of serving polled cache data. These calls must run through
+> `run_in_threadpool`, use bounded timeouts, serialize per gateway and must not
+> issue control, MQTT or key-removal commands from the diagnostic path. All
+> normal monitoring endpoints remain cache-first.
 
 ```python
 # ✅ Correct - read from cache
@@ -402,7 +412,8 @@ The `track_requests` middleware in `app/main.py` does double duty: request stati
 
 | File | Purpose |
 |------|---------|
-| `app/main.py` | FastAPI app, lifespan, auth cookie middleware, log filtering, router ordering, CLI |
+| `app/main.py` | FastAPI app, lifespan, auth cookie middleware, log filtering, router ordering |
+| `app/cli.py` | Command-line interface; applies `--config`/arguments before importing `app.main` |
 | `API.md` | Reference for every setting and route (kept complete by `tests/test_api_md.py`) |
 | `app/config.py` | Pydantic settings, environment variables |
 | `app/core/gateway_manager.py` | Connection management, polling, caching |
@@ -410,6 +421,10 @@ The `track_requests` middleware in `app/main.py` does double duty: request stati
 | `app/api/gateways.py` | Multi-gateway REST API |
 | `app/api/aggregates.py` | Combined data from all gateways |
 | `app/api/websockets.py` | Real-time streaming |
+| `app/api/setup.py` | Setup wizard status, validation, diagnostics and save API |
+| `app/core/setup.py` | Setup token, config persistence, default path and diagnostics |
+| `app/models/setup.py` | Setup request/response models |
+| `app/static/setup.html` | Setup wizard page |
 | `app/api/logs.py` | Admin-token-protected in-memory server log viewer API (`GET /api/logs`) |
 | `app/core/log_buffer.py` | Bounded in-memory log ring buffer and logging handler for `/logs` |
 | `app/static/logs.html` | Logs page (`/logs`) — admin-token gate and incremental log viewer |

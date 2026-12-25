@@ -1,0 +1,2020 @@
+:root {
+    color-scheme: dark;
+}
+
+.container {
+    flex: 1 0 auto;
+}
+
+/* Base tokens, reset, scrollbar and shared page chrome come from page.css.
+   Keep the pinned Setup gradient canvas on short steps so the background
+   shade stays consistent instead of stretching over the viewport height. */
+body {
+    display: flex;
+    flex-direction: column;
+    background-color: #1a2332;
+    background-repeat: no-repeat;
+    background-size: 100% 3140px;
+}
+
+a {
+    color: var(--accent-blue);
+}
+
+code,
+pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.command {
+    width: fit-content;
+    max-width: 100%;
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: #0b1017;
+    color: #b9d4f0;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.logo h1 {
+    margin: 0;
+}
+
+p {
+    margin: 0 0 12px;
+}
+
+.setup-shell {
+    padding: 0;
+}
+
+.setup-intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 420px);
+    gap: 24px;
+    align-items: start;
+    margin-bottom: 24px;
+    padding: 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+}
+
+
+
+h1,
+h2,
+h3,
+p {
+    margin-top: 0;
+}
+
+h2 {
+    font-size: 1.25rem;
+    margin-bottom: 10px;
+}
+
+h3 {
+    font-size: 1rem;
+    margin-bottom: 6px;
+}
+
+.lede {
+    max-width: 780px;
+    margin-bottom: 0;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    font-size: 0.9rem;
+}
+
+.lede + .lede {
+    margin-top: 8px;
+}
+
+.setup-intro h2 {
+    margin-bottom: 8px;
+    font-size: clamp(1.25rem, 2vw, 1.55rem);
+    font-weight: 600;
+}
+
+.setup-security-note {
+    display: grid;
+    gap: 5px;
+    min-width: 230px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--accent-yellow);
+    border-radius: 6px;
+    background: rgba(210, 153, 34, 0.12);
+    color: var(--text-primary);
+    font-size: 0.85em;
+    line-height: 1.5;
+}
+
+.setup-security-note strong {
+    color: var(--accent-yellow);
+}
+
+.stepper {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    margin: 0 0 20px;
+    padding: 0;
+    list-style: none;
+}
+
+.stepper li {
+    display: flex;
+    min-width: 0;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    color: var(--text-muted);
+    transition: all 0.3s ease;
+}
+
+.stepper li:hover {
+    border-color: rgba(88, 166, 255, 0.4);
+}
+
+.stepper li:has(.stepper-step:focus-visible) {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
+
+.stepper-step {
+    display: flex;
+    flex: 1 1 auto;
+    gap: 10px;
+    align-items: center;
+    min-width: 0;
+    width: 100%;
+    padding: 10px;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    appearance: none;
+    -webkit-appearance: none;
+}
+
+.stepper-step:focus-visible {
+    outline: none;
+}
+
+.stepper-step-number {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.stepper-step-text {
+    display: block;
+    min-width: 0;
+}
+
+.stepper strong,
+.stepper small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stepper small {
+    margin-top: 2px;
+    font-size: 0.7rem;
+}
+
+.stepper li.active,
+.stepper li.done {
+    color: var(--text-primary);
+}
+
+.stepper li.active {
+    border-color: rgba(88, 166, 255, 0.55);
+}
+
+.stepper li.done {
+    border-color: rgba(63, 185, 80, 0.45);
+}
+
+.stepper li.active .stepper-step-number {
+    background: var(--accent-blue);
+    color: #07111f;
+}
+
+.stepper li.done .stepper-step-number {
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+}
+
+.wizard-step {
+    display: none;
+}
+
+.wizard-step.active {
+    display: block;
+}
+
+.panel-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 686px);
+    justify-content: center;
+    gap: 20px;
+    align-items: stretch;
+}
+
+/* Before the first connection only the Access card exists. Center it at the
+   width of one panel instead of leaving the right half of the page empty. */
+.panel-grid.has-status {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    justify-content: normal;
+}
+
+.setup-card {
+    min-width: 0;
+    height: 100%;
+    padding: 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+    transition: all 0.3s ease;
+}
+
+.setup-card:hover {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 20px var(--glow-blue);
+}
+
+.setup-card h2,
+.section-heading h2 {
+    font-size: 0.85em;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--text-secondary);
+}
+
+.setup-card > h2,
+.card-heading {
+    min-height: 36px;
+    padding-bottom: 12px;
+    margin-bottom: 16px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.setup-card > h2 {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.setup-card > p {
+    font-size: 0.9em;
+    line-height: 1.5;
+}
+
+.card-heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.card-heading h2,
+.card-heading h3 {
+    margin-bottom: 0;
+}
+
+.section-heading {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 16px;
+    row-gap: 0;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 60px;
+    margin-bottom: 20px;
+    padding: 0 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+}
+
+.section-heading > div:first-child {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 44px;
+}
+
+.section-heading h2 {
+    margin-bottom: 0;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 23px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 12px;
+    background: rgba(139, 148, 158, 0.15);
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.status-pill.ok {
+    background: rgba(63, 185, 80, 0.15);
+    color: var(--accent-green);
+}
+
+.status-pill.warning {
+    background: rgba(210, 153, 34, 0.14);
+    color: var(--accent-yellow);
+}
+
+.status-pill.error {
+    background: rgba(248, 81, 73, 0.12);
+    color: var(--accent-red);
+}
+
+.status-list {
+    display: grid;
+    gap: 10px;
+    margin: 16px 0;
+}
+
+.status-list div {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr);
+    gap: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(48, 54, 61, 0.55);
+}
+
+.status-list dt {
+    color: var(--text-muted);
+    font-size: 0.75em;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.status-list dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    font-size: 0.9em;
+}
+
+.setup-form,
+.form-grid {
+    display: grid;
+    gap: 14px;
+}
+
+.form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.field,
+.settings-field {
+    background: var(--bg-secondary);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 16px;
+    gap: 10px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.field {
+    display: grid;
+    gap: 10px;
+}
+
+.field label,
+.setup-form label,
+.settings-field label {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.75em;
+    font-weight: 400;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.field .optional {
+    text-transform: none;
+}
+
+.optional {
+    color: var(--text-muted);
+    font-weight: 400;
+}
+
+input,
+select {
+    width: 100%;
+    min-height: 35px;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    /* Match the Console's Arial form controls; labels and hints stay on the
+       page font, just like the Console's control labels and hints. */
+    font-family: Arial, sans-serif;
+    font-size: 0.95em;
+    font-weight: 400;
+}
+
+select {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 36px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238b949e' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 11px center;
+    background-size: 14px;
+    color-scheme: dark;
+}
+
+select option {
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+}
+
+/* Text fields use the Console's border-only focus; buttons, links and
+   disclosure headers keep the browser's default focus treatment. */
+input:focus,
+select:focus {
+    outline: none;
+    border-color: var(--accent-blue);
+}
+
+.control-token-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+}
+
+.control-token-row input {
+    flex: 1;
+    min-width: 0;
+}
+
+.control-remember,
+.setup-form label.control-remember {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    font-weight: 400;
+    letter-spacing: normal;
+    text-transform: none;
+    cursor: pointer;
+    user-select: none;
+}
+
+.control-remember input[type="checkbox"] {
+    appearance: auto;
+    -webkit-appearance: auto;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    accent-color: var(--accent-green);
+    color-scheme: light;
+    cursor: pointer;
+}
+
+.control-remember input[type="checkbox"]::after {
+    content: none;
+}
+
+.control-remember input[type="checkbox"]:disabled {
+    cursor: wait;
+    opacity: 0.5;
+}
+
+.control-btn {
+    background: transparent;
+    color: var(--text-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    min-height: 35px;
+    padding: 8px 12px;
+    cursor: pointer;
+    /* Match the Console's Arial control buttons; leave the Console untouched. */
+    font-family: Arial, sans-serif;
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+
+.control-btn:hover:not(:disabled) {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.control-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.control-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
+}
+
+.control-icon-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+.control-label-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.control-label-row .control-icon-btn {
+    min-width: 22px;
+    width: 22px;
+    height: 22px;
+    min-height: 22px;
+    padding: 0;
+}
+
+.control-label-row .control-icon-btn svg {
+    width: 13px;
+    height: 13px;
+}
+
+.control-info-btn {
+    opacity: 0.75;
+}
+
+input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    width: 18px;
+    height: 18px;
+    min-height: 18px;
+    padding: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--bg-card);
+    cursor: pointer;
+    position: relative;
+    flex: none;
+}
+
+input[type="checkbox"]:checked {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.15);
+}
+
+input[type="checkbox"]:checked::after {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 2px;
+    width: 5px;
+    height: 9px;
+    border: solid var(--accent-green);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+
+.control-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    user-select: none;
+    min-height: 38px;
+}
+
+.control-toggle input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.control-toggle-track {
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: rgba(139, 148, 158, 0.4);
+    position: relative;
+    transition: background 0.15s ease;
+    flex-shrink: 0;
+}
+
+.control-toggle-thumb {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform 0.15s ease;
+}
+
+.control-toggle input:checked + .control-toggle-track {
+    background: var(--accent-green);
+}
+
+.control-toggle input:checked + .control-toggle-track .control-toggle-thumb {
+    transform: translateX(20px);
+}
+
+.control-toggle input:disabled + .control-toggle-track {
+    opacity: 0.4;
+}
+
+.control-toggle input:focus-visible + .control-toggle-track {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+}
+
+.control-toggle-text {
+    font-size: 0.9em;
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.settings-field .control-toggle {
+    display: inline-flex;
+    padding: 0;
+    background: none;
+    border: 0;
+    color: var(--text-primary);
+    font-size: 1em;
+    font-weight: 600;
+    letter-spacing: normal;
+    text-transform: none;
+    gap: 10px;
+}
+
+.field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+}
+
+/* Inline inputs and their action buttons share the Console's control height. */
+.field-row .btn,
+.control-token-row .control-btn,
+.scan-bar .btn {
+    min-height: 35px;
+}
+
+.hint {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.mode-effective {
+    color: var(--accent-yellow);
+    font-size: 0.8em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.hint.error {
+    color: var(--accent-red);
+}
+
+.hint.success {
+    color: var(--accent-green);
+}
+
+.hint.warning {
+    color: var(--accent-yellow);
+}
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 35px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    /* Match the Console's Arial control buttons; leave the Console untouched. */
+    font-family: Arial, sans-serif;
+    font-size: 0.9em;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.btn-primary {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.15);
+    color: var(--accent-green);
+    font-weight: 600;
+}
+
+/* Keep the green primary style on hover; the generic .btn:hover rule would
+   otherwise turn the border blue and the text white. */
+.btn-primary:hover:not(:disabled) {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.25);
+    color: var(--accent-green);
+}
+
+.btn-secondary {
+    background: transparent;
+}
+
+.btn-danger {
+    border-color: var(--accent-red);
+    background: transparent;
+    color: var(--accent-red);
+}
+
+.btn-danger:hover:not(:disabled) {
+    background: rgba(248, 81, 73, 0.15);
+    color: var(--accent-red);
+}
+
+.btn-small {
+    min-height: 30px;
+    padding: 5px 9px;
+    font-size: 0.75rem;
+}
+
+.button-row,
+.step-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 16px;
+}
+
+#continue-to-gateways {
+    margin-left: auto;
+}
+
+.step-actions {
+    justify-content: space-between;
+    margin-top: 20px;
+    padding: 16px 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+}
+
+/* Keep the review's two confirmation actions together on the right; the
+   generic space-between would strand Validate in the middle of the bar. */
+.review-actions #validate-config {
+    margin-left: auto;
+}
+
+/* The final confirmation is a focused result card, not a full-width form. */
+[data-step-panel="5"] > .setup-card {
+    max-width: 820px;
+    margin: 0 auto;
+}
+
+[data-step-panel="5"] > .setup-card > .button-row {
+    justify-content: space-between;
+}
+
+.notice {
+    padding: 10px 12px;
+    border: 0;
+    border-left: 3px solid var(--accent-blue);
+    border-radius: 6px;
+    background: rgba(88, 166, 255, 0.08);
+    color: var(--text-primary);
+    font-size: 0.85em;
+    line-height: 1.5;
+    margin-bottom: 12px;
+    overflow-wrap: anywhere;
+    white-space: pre-line;
+}
+
+.setup-alert {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 24px;
+    padding: 12px 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 0.9em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    backdrop-filter: blur(10px);
+    white-space: pre-line;
+}
+
+.setup-alert::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--accent-blue);
+}
+
+.setup-alert.success::before {
+    background: var(--accent-green);
+}
+
+.setup-alert.warning::before {
+    background: var(--accent-yellow);
+}
+
+.setup-alert.error::before {
+    background: var(--accent-red);
+}
+
+.notice.warning,
+.setup-alert.warning {
+    border-left-color: var(--accent-yellow);
+    background: rgba(210, 153, 34, 0.12);
+}
+
+.setup-warning {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+/* A warning belongs to one field but reads better as a full-width row:
+   keeping it inside the field would stretch the neighbouring grid cell and
+   leave a large empty area next to short fields. */
+.settings-group-body > .setup-warning {
+    grid-column: 1 / -1;
+}
+
+.setup-warning > strong,
+.setup-warning > p > strong:first-child {
+    color: var(--accent-yellow);
+}
+
+.setup-warning p {
+    margin: 0;
+}
+
+.setup-warning ul {
+    display: grid;
+    gap: 5px;
+    margin: 0;
+    padding-left: 20px;
+}
+
+.setup-warning a {
+    color: var(--accent-blue);
+}
+
+.notice.error,
+.setup-alert.error {
+    border-left-color: var(--accent-red);
+    background: rgba(248, 81, 73, 0.1);
+}
+
+.notice.success {
+    border-left-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.1);
+}
+
+.setup-alert.success {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.1);
+}
+
+.setup-alert.warning {
+    border-color: var(--accent-yellow);
+}
+
+.setup-alert.error {
+    border-color: var(--accent-red);
+}
+
+.config-readonly-panel {
+    display: grid;
+    gap: 8px;
+    margin: 0 0 20px;
+}
+
+.config-readonly-panel #config-readonly-warning {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 0;
+}
+
+.config-readonly-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+#status-warnings {
+    display: grid;
+    gap: 8px;
+}
+
+#validation-summary {
+    display: grid;
+    gap: 6px;
+}
+
+#validation-summary:empty,
+#save-result:empty {
+    display: none;
+}
+
+.scan-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.scan-bar input {
+    width: min(360px, 100%);
+}
+
+.scan-results {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+.scan-section {
+    margin: 0 0 20px;
+    padding: 20px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.scan-section:hover {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 20px var(--glow-blue);
+}
+
+.scan-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 20px;
+    margin: 0 0 12px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.75em;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-align: left;
+    text-transform: uppercase;
+    cursor: pointer;
+}
+
+.scan-toggle:hover {
+    color: var(--text-primary);
+}
+
+.scan-section.collapsed .scan-toggle {
+    margin-bottom: 0;
+}
+
+.scan-chevron {
+    display: inline-flex;
+    font-size: 0.85em;
+    transition: transform 0.15s ease;
+}
+
+.scan-section:not(.collapsed) .scan-chevron {
+    transform: rotate(90deg);
+}
+
+.scan-section.collapsed .scan-output-body {
+    display: none;
+}
+
+.scan-output-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.scan-field {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    background: var(--bg-secondary);
+    border: 1px solid transparent;
+    border-radius: 8px;
+}
+
+.scan-field .scan-bar {
+    margin-bottom: 0;
+}
+
+.scan-field .scan-bar input {
+    flex: 1 1 220px;
+    width: auto;
+    min-width: 0;
+}
+
+.scan-output-body .hint:empty {
+    display: none;
+}
+
+.scan-output-body .scan-results {
+    margin-bottom: 0;
+}
+
+.scan-results:empty {
+    display: none;
+}
+
+.scan-results .btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+
+.gateway-list {
+    display: grid;
+    gap: 20px;
+}
+
+.gateway-title {
+    font-weight: 600;
+}
+
+.gateway-index {
+    color: var(--accent-blue);
+    font-size: 0.75em;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.connection-diagnostics {
+    display: grid;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.gateway-card > [data-mode-help] {
+    margin-top: 12px;
+}
+
+.connection-diagnostics .notice,
+.cloud-messages .notice {
+    margin-bottom: 0;
+}
+
+.cloud-messages {
+    display: grid;
+    gap: 6px;
+}
+
+.diagnostic-step {
+    display: grid;
+    grid-template-columns: 90px minmax(0, 1fr);
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+}
+
+.diagnostic-step strong {
+    text-transform: capitalize;
+}
+
+.diagnostic-step.success strong {
+    color: var(--accent-green);
+}
+
+.diagnostic-step.warning strong {
+    color: var(--accent-yellow);
+}
+
+.diagnostic-step.failed strong {
+    color: var(--accent-red);
+}
+
+.settings-groups {
+    display: grid;
+    gap: 20px;
+}
+
+.settings-group {
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--bg-card);
+    backdrop-filter: blur(10px);
+    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+.settings-group:hover {
+    border-color: var(--accent-blue);
+    box-shadow: 0 0 20px var(--glow-blue);
+}
+
+.settings-group > summary {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 60px;
+    padding: 20px;
+    cursor: pointer;
+    color: var(--text-secondary);
+    font-size: 0.75em;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    list-style: none;
+    text-transform: uppercase;
+}
+
+.settings-group > summary::-webkit-details-marker {
+    display: none;
+}
+
+.settings-group > summary:hover {
+    color: var(--text-primary);
+}
+
+.settings-group-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.settings-group-badge {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 8px;
+    border-radius: 12px;
+    background: rgba(210, 153, 34, 0.14);
+    color: var(--accent-yellow);
+    font-size: 1em;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+.settings-group-badge[hidden] {
+    display: none;
+}
+
+.settings-group > summary::before {
+    content: "▶";
+    display: inline-flex;
+    flex: none;
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    transition: transform 0.15s ease;
+}
+
+.settings-group[open] > summary::before {
+    transform: rotate(90deg);
+}
+
+.settings-group-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    padding: 0 20px 20px;
+    align-items: start;
+}
+
+.settings-field {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+}
+
+.settings-field .optional {
+    text-transform: none;
+    font-weight: 400;
+}
+
+.settings-field .setting-default {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.setting-dependency {
+    display: grid;
+    gap: 6px;
+    margin-top: 2px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-color);
+    font-size: 0.8em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.setting-dependency-message {
+    color: var(--text-secondary);
+}
+
+.setting-dependency.warning .setting-dependency-message {
+    color: var(--accent-yellow);
+}
+
+.setting-dependency.info .setting-dependency-message {
+    color: var(--text-secondary);
+}
+
+.dependency-requirements {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.dependency-chip {
+    padding: 2px 9px;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: transparent;
+    color: var(--text-secondary);
+    /* Match the Console's Arial control buttons; leave the Console untouched. */
+    font-family: Arial, sans-serif;
+    font-size: 1em;
+    line-height: 1.25;
+    cursor: pointer;
+}
+
+.dependency-chip.ok {
+    border-color: rgba(63, 185, 80, 0.4);
+    color: var(--accent-green);
+}
+
+.dependency-chip.missing {
+    border-color: rgba(210, 153, 34, 0.5);
+    background: rgba(210, 153, 34, 0.08);
+    color: var(--accent-yellow);
+}
+
+.dependency-chip.optional,
+.dependency-chip.info {
+    border-color: var(--border-color);
+    color: var(--text-secondary);
+}
+
+.dependency-chip:hover {
+    border-color: var(--accent-blue);
+    color: var(--text-primary);
+}
+
+.migration-section {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-color);
+}
+
+.migration-section h3 {
+    margin-bottom: 8px;
+    color: var(--text-secondary);
+    font-size: 0.75em;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+}
+
+.migration-section .hint {
+    margin-bottom: 12px;
+}
+
+.migration-actions {
+    margin-top: 12px;
+}
+
+.migration-help {
+    margin-top: 16px;
+    margin-bottom: 0;
+}
+
+.migration-status {
+    margin-top: 16px;
+    margin-bottom: 0;
+}
+
+.migration-status:empty {
+    display: none;
+}
+
+#env-preview {
+    margin-top: 12px;
+}
+
+.review-json {
+    max-height: 440px;
+    overflow: auto;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: #0b1017;
+    color: #b9d4f0;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.confirm-dialog {
+    margin: auto;
+    background: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 24px;
+    max-width: 440px;
+    width: calc(100vw - 48px);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+.confirm-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.6);
+    backdrop-filter: blur(2px);
+}
+
+.confirm-dialog-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.confirm-dialog-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--accent-blue);
+}
+
+.confirm-dialog-icon svg {
+    width: 30px;
+    height: 30px;
+}
+
+.confirm-dialog.info .confirm-dialog-icon {
+    color: var(--accent-blue);
+}
+
+.confirm-dialog.caution .confirm-dialog-icon {
+    color: var(--accent-yellow);
+}
+
+.confirm-dialog.danger .confirm-dialog-icon {
+    color: var(--accent-red);
+}
+
+.confirm-dialog-title {
+    font-size: 1.1em;
+    font-weight: 600;
+}
+
+.confirm-dialog-body {
+    white-space: pre-line;
+    font-size: 0.92em;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    margin-bottom: 20px;
+}
+
+.confirm-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 10px;
+}
+
+.confirm-dialog .control-btn.confirm-proceed {
+    background: rgba(63, 185, 80, 0.15);
+    border-color: var(--accent-green);
+    color: var(--accent-green);
+    font-weight: 600;
+}
+
+.confirm-dialog .control-btn.confirm-proceed:hover {
+    background: rgba(63, 185, 80, 0.3);
+}
+
+.confirm-dialog .control-btn.confirm-danger {
+    background: rgba(248, 81, 73, 0.15);
+    border-color: var(--accent-red);
+    color: var(--accent-red);
+    font-weight: 600;
+}
+
+.confirm-dialog .control-btn.confirm-danger:hover {
+    background: rgba(248, 81, 73, 0.3);
+}
+
+.dialog-hint {
+    display: block;
+    margin: 0 0 8px;
+    color: var(--text-secondary);
+    font-size: 1em;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.dialog-hint:last-child {
+    margin-bottom: 0;
+}
+
+.dialog-hint code {
+    color: var(--text-primary);
+}
+
+.fleet-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.fleet-fields > div {
+    display: grid;
+    gap: 8px;
+}
+
+@media (max-width: 900px) {
+    .panel-grid,
+    .panel-grid.has-status,
+    .form-grid,
+    .settings-group-body,
+    .fleet-fields {
+        grid-template-columns: 1fr;
+    }
+
+    .panel-grid,
+    .panel-grid.has-status {
+        justify-content: normal;
+    }
+
+    [data-step-panel="5"] > .setup-card {
+        max-width: none;
+        margin: 0;
+    }
+
+    .setup-intro {
+        display: block;
+    }
+
+    .setup-security-note {
+        margin-top: 14px;
+    }
+
+    .stepper small {
+        display: none;
+    }
+}
+
+@media (max-width: 750px) {
+    .stepper-step-text {
+        display: none;
+    }
+
+    .stepper-step {
+        justify-content: center;
+    }
+}
+
+@media (max-width: 340px) {
+    .stepper {
+        gap: 6px;
+    }
+
+    .stepper-step {
+        padding: 6px;
+    }
+
+    .stepper-step-number {
+        width: 24px;
+        height: 24px;
+        flex-basis: 24px;
+        font-size: 0.72rem;
+    }
+}
+
+@media (max-width: 600px) {
+    .container {
+        padding: 12px;
+    }
+
+    .setup-intro,
+    .scan-section,
+    .step-actions,
+    .settings-group > summary {
+        padding: 16px;
+    }
+
+    .section-heading {
+        min-height: 60px;
+        padding: 0 16px;
+    }
+
+    .section-heading > div:first-child {
+        min-height: 0;
+    }
+
+    .setup-card {
+        padding: 16px;
+    }
+
+    .config-readonly-actions {
+        justify-content: flex-start;
+    }
+
+    .settings-group-body {
+        padding: 0 16px 16px;
+    }
+
+    .settings-group > summary {
+        min-height: 52px;
+    }
+
+    .field-row,
+    .status-list div {
+        grid-template-columns: 1fr;
+    }
+
+    .settings-heading {
+        display: grid;
+        gap: 8px;
+    }
+
+    .settings-heading .hint {
+        margin: 0;
+    }
+
+    .scan-field .scan-bar .btn,
+    .scan-results .btn {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+
+    .control-token-row.has-secret-actions {
+        flex-wrap: wrap;
+    }
+
+    .control-token-row.has-secret-actions input {
+        flex: 1 1 100%;
+    }
+
+    .control-token-row.has-secret-actions .control-btn {
+        flex: 0 0 auto;
+    }
+
+    .dependency-requirements {
+        display: grid;
+        grid-template-columns: 1fr;
+    }
+
+    .dependency-chip {
+        width: 100%;
+        min-height: 30px;
+        padding: 6px 9px;
+        text-align: left;
+    }
+
+    .review-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .review-actions #validate-config {
+        margin-left: 0;
+    }
+
+    .review-actions #save-config {
+        grid-column: 1 / -1;
+    }
+
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+        transition: none !important;
+        animation: none !important;
+    }
+}
+
+.cloud-auth,
+.v1r-registration {
+    display: grid;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: rgba(88, 166, 255, 0.04);
+}
+
+.cloud-login-result {
+    display: grid;
+    gap: 6px;
+}
+
+.cloud-token-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.cloud-token-field {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+
+@media (max-width: 600px) {
+    .cloud-token-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.v1r-registration-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.v1r-registration-head > div {
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.v1r-registration-head .hint {
+    margin: 4px 0 0;
+}
+
+.v1r-registration-title {
+    color: var(--text-secondary);
+    font-size: 0.75em;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+}
+
+.v1r-registration-head > .status-pill {
+    margin-left: auto;
+}
+
+.v1r-step {
+    display: grid;
+    gap: 10px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border-color);
+}
+
+.v1r-step-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-primary);
+    font-size: 0.9em;
+    font-weight: 600;
+}
+
+.v1r-step-title > span {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    flex: 0 0 22px;
+    border-radius: 50%;
+    background: rgba(88, 166, 255, 0.15);
+    color: var(--accent-blue);
+    font-size: 0.72em;
+    font-weight: 700;
+}
+
+.v1r-field-label {
+    color: var(--text-muted);
+    font-size: 0.75em;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.v1r-login-result {
+    display: grid;
+    gap: 10px;
+    padding: 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: rgba(88, 166, 255, 0.04);
+}
+
+.v1r-login-help {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    line-height: 1.5;
+}
+
+.v1r-existing-auth {
+    display: grid;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-color);
+}
+
+.v1r-subtitle {
+    color: var(--text-secondary);
+    font-size: 0.75em;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.v1r-auth-file-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.v1r-auth-file-name {
+    color: var(--text-secondary);
+    font-size: 0.8em;
+    overflow-wrap: anywhere;
+}
+
+.v1r-login-link {
+    justify-self: start;
+    text-decoration: none;
+}
+
+.fleet-login-result,
+.fleet-key-result {
+    display: grid;
+    gap: 10px;
+    padding: 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: rgba(88, 166, 255, 0.04);
+}
+
+.fleet-public-key {
+    max-height: 180px;
+    overflow: auto;
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: #0b1017;
+    color: #b9d4f0;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.v1r-auth-status,
+.v1r-register-status {
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    line-height: 1.5;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.v1r-auth-status.success,
+.v1r-register-status.success {
+    color: var(--accent-green);
+}
+
+.v1r-auth-status.warning,
+.v1r-register-status.warning {
+    color: var(--accent-yellow);
+}
+
+.v1r-auth-status.error,
+.v1r-register-status.error {
+    color: var(--accent-red);
+}
+
+.v1r-step .button-row {
+    margin-top: 0;
+}
+
+.v1r-sites .btn {
+    margin: 4px 6px 0 0;
+}
+
+.v1r-status {
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    line-height: 1.5;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.v1r-status.success {
+    color: var(--accent-green);
+}
+
+.v1r-status.warning {
+    color: var(--accent-yellow);
+}
+
+.v1r-status.error {
+    color: var(--accent-red);
+}
+
+.v1r-proof {
+    white-space: pre-line;
+    margin: 0;
+}
+
+.cloud-link a {
+    overflow-wrap: anywhere;
+}
+
+.cloud-sites .btn {
+    margin: 4px 6px 0 0;
+}
+
+.authorized-clients {
+    display: grid;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 16px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: rgba(88, 166, 255, 0.04);
+}
+
+.authorized-clients-list {
+    display: grid;
+    gap: 8px;
+}
+
+/* These panels already space their children with grid gap. A button row's
+   own top margin and empty status boxes would add a second gap. */
+.authorized-clients .button-row,
+.cloud-auth .button-row,
+.v1r-registration .button-row,
+.v1r-existing-auth .button-row,
+.v1r-login-result .button-row,
+.fleet-login-result .button-row,
+.fleet-key-result .button-row {
+    margin-top: 0;
+}
+
+.authorized-clients .notice,
+.v1r-step .notice {
+    margin-bottom: 0;
+}
+
+.authorized-clients-status:empty,
+.authorized-clients-list:empty,
+.v1r-auth-status:empty,
+.v1r-register-status:empty,
+.v1r-status:empty,
+.v1r-sites:empty,
+.fleet-auth-status:empty,
+.fleet-status:empty,
+.fleet-complete-status:empty,
+.cloud-link:empty,
+.cloud-sites:empty,
+.cloud-messages:empty,
+.connection-diagnostics:empty {
+    display: none;
+}
+
+.authorized-client-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+}
+
+.authorized-client-row.current {
+    border-color: var(--accent-green);
+}
+
+.authorized-client-main {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.authorized-client-main code {
+    overflow-wrap: anywhere;
+}
+
+.authorized-client-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: flex-start;
+}
+
+.authorized-client-key {
+    max-height: 160px;
+    margin: 4px 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.75em;
+}
+
+.authorized-clients-status {
+    min-height: 1.2em;
+    color: var(--text-secondary);
+    font-size: 0.85em;
+    overflow-wrap: anywhere;
+}
+
+.authorized-clients-status.success {
+    color: var(--accent-green);
+}
+
+.authorized-clients-status.warning {
+    color: var(--accent-yellow);
+}
+
+.authorized-clients-status.error {
+    color: var(--accent-red);
+}
+
+[hidden] {
+    display: none !important;
+}
