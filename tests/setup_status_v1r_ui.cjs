@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, completeFleetSetup, completeV1rLogin, startV1rLogin, uploadV1rAuthFile, updateV1rFileSelection, updateAuthFileSelection, focusSetting, focusGateway, openMigration, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -1934,4 +1934,552 @@ test('validation is serialized and ignores stale results after edits', async () 
     assert.equal(api.state.validated, false);
     assert.equal(elements["save-config"].disabled, true);
     assert.equal(elements["validate-config"].disabled, false);
+});
+
+test('useCloudAuth discards results when the site changes during the request', async () => {
+    let resolveUse;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveUse = resolve;
+            }),
+    });
+    const useButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Use existing Cloud auth",
+    };
+    const phase = { className: "", textContent: "" };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        "[data-cloud-phase]": phase,
+        ".cloud-messages": {
+            innerHTML: "",
+            querySelectorAll() {
+                return [];
+            },
+        },
+        ".cloud-use-existing": useButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".cloud-use-existing") ? [useButton] : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.useCloudAuth(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(useButton.disabled, true);
+    elements['[data-field="siteid"]'].value = "77777";
+    resolveUse({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "new@example.com",
+                authpath: "/data",
+                sites: [{ siteid: "99999", name: "Other" }],
+                siteid: "99999",
+                needs_site: false,
+                notes: ["Existing Cloud auth loaded."],
+            }),
+    });
+    await request;
+    assert.equal(elements['[data-field="siteid"]'].value, "77777");
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.match(
+        elements[".cloud-messages"].innerHTML,
+        /Connection settings changed/
+    );
+    assert.equal(phase.textContent, "Action required");
+    assert.equal(useButton.disabled, false);
+});
+
+test('completeFleetSetup discards results when the site changes during the request', async () => {
+    let resolveComplete;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveComplete = resolve;
+            }),
+    });
+    const completeButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Complete Tesla login",
+    };
+    const elements = {
+        ".fleet-callback": {
+            value: "https://example.com/callback?code=a&state=b",
+        },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".fleet-complete-status": { className: "", textContent: "" },
+        ".fleet-status": { className: "", textContent: "" },
+        "[data-fleet-phase]": { className: "", textContent: "" },
+        ".fleet-complete": completeButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".fleet-complete")
+                ? [completeButton]
+                : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.completeFleetSetup(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(completeButton.disabled, true);
+    elements['[data-field="siteid"]'].value = "77777";
+    resolveComplete({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                authpath: "/data",
+                config_file: "/data/.pypowerwall.fleetapi",
+                sites: [{ siteid: "99999", name: "Other" }],
+                siteid: "99999",
+                needs_site: false,
+                message: "FleetAPI login saved.",
+            }),
+    });
+    await request;
+    assert.equal(elements['[data-field="siteid"]'].value, "77777");
+    assert.match(elements[".fleet-complete-status"].textContent, /changed/);
+    assert.equal(
+        elements["[data-fleet-phase]"].textContent,
+        "Action required"
+    );
+    assert.equal(completeButton.disabled, false);
+});
+
+test('startV1rLogin detects gateway email changes used as fallback', async () => {
+    let resolveStart;
+    const { api, fetchCalls } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveStart = resolve;
+            }),
+    });
+    const loginButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        ".v1r-email": { value: "" },
+        ".v1r-region": { value: "us" },
+        ".v1r-login": loginButton,
+        ".v1r-login-link": { href: "", hidden: true },
+        ".v1r-login-result": { hidden: true },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".v1r-login") ? [loginButton] : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.startV1rLogin(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(loginButton.disabled, true);
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(JSON.parse(fetchCalls[0].opts.body).email, "owner@example.com");
+    elements['[data-field="email"]'].value = "other@example.com";
+    resolveStart({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                auth_url: "https://tesla.example/login",
+                expires_in: 600,
+            }),
+    });
+    await request;
+    assert.equal(elements[".v1r-login-link"].hidden, true);
+    assert.equal(elements[".v1r-login-link"].href, "");
+    assert.match(elements[".v1r-auth-status"].textContent, /Connection settings changed/);
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+    assert.equal(loginButton.disabled, false);
+});
+
+test('completeV1rLogin discards results when the gateway email changes', async () => {
+    let resolveComplete;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveComplete = resolve;
+            }),
+    });
+    const completeButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Complete Tesla login",
+    };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        '[data-field="email"]': { value: "owner@example.com" },
+        ".v1r-email": { value: "" },
+        ".v1r-callback": {
+            value: "https://tesla.example/callback?code=a&state=b",
+        },
+        ".v1r-sites": { innerHTML: "" },
+        ".v1r-login-result": { hidden: true },
+        ".v1r-login-link": { href: "#", hidden: true },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        ".v1r-register-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+        ".v1r-complete": completeButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".v1r-complete")
+                ? [completeButton]
+                : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.completeV1rLogin(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(completeButton.disabled, true);
+    elements['[data-field="email"]'].value = "other@example.com";
+    resolveComplete({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "auth@example.com",
+                authpath: "/data",
+                sites: [{ siteid: "99999", name: "Other" }],
+                siteid: "99999",
+                needs_site: false,
+                notes: ["Tesla authentication saved."],
+            }),
+    });
+    await request;
+    assert.equal(elements['[data-field="siteid"]'].value, "12345");
+    assert.equal(elements[".v1r-email"].value, "");
+    assert.equal(
+        elements[".v1r-callback"].value,
+        "https://tesla.example/callback?code=a&state=b"
+    );
+    assert.match(
+        elements[".v1r-auth-status"].textContent,
+        /Connection settings changed while completing the v1r Tesla login/
+    );
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+    assert.equal(completeButton.disabled, false);
+});
+
+test('uploadV1rAuthFile discards results when the v1r email changes', async () => {
+    let resolveUpload;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveUpload = resolve;
+            }),
+    });
+    const fileInput = {
+        value: "C:\\fakepath\\auth.auth",
+        files: [
+            {
+                name: "auth.auth",
+                size: 3,
+                lastModified: 1,
+                text: async () => "{}",
+            },
+        ],
+    };
+    const uploadButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Import auth file",
+    };
+    const fileButton = { disabled: false, dataset: {} };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="email"]': { value: "owner@example.com" },
+        ".v1r-email": { value: "" },
+        ".v1r-auth-file": fileInput,
+        "[data-v1r-file-name]": { textContent: "auth.auth" },
+        ".v1r-auth-upload": uploadButton,
+        ".v1r-auth-file-button": fileButton,
+        ".v1r-auth-status": { className: "", textContent: "" },
+        ".v1r-register-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const buttons = [uploadButton, fileButton];
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return buttons.filter((button) =>
+                selector.includes(
+                    button === uploadButton
+                        ? ".v1r-auth-upload"
+                        : ".v1r-auth-file-button"
+                )
+            );
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.uploadV1rAuthFile(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(uploadButton.disabled, true);
+    assert.equal(fileButton.disabled, true);
+    elements[".v1r-email"].value = "typed@example.com";
+    resolveUpload({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "auth@example.com",
+                message: "Imported v1r auth.",
+            }),
+    });
+    await request;
+    assert.equal(elements[".v1r-email"].value, "typed@example.com");
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.match(
+        elements[".v1r-auth-status"].textContent,
+        /Connection settings or the selected file changed/
+    );
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+    assert.equal(uploadButton.disabled, false);
+});
+
+test('file changes during an upload keep the upload button disabled', async () => {
+    let resolveUpload;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveUpload = resolve;
+            }),
+    });
+    const fileInput = {
+        value: "C:\\fakepath\\first.auth",
+        files: [
+            {
+                name: "first.auth",
+                size: 3,
+                lastModified: 1,
+                text: async () => "{}",
+            },
+        ],
+    };
+    const uploadButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Import auth file",
+    };
+    const fileButton = { disabled: false, dataset: {} };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="email"]': { value: "owner@example.com" },
+        ".v1r-email": { value: "" },
+        ".v1r-auth-file": fileInput,
+        "[data-v1r-file-name]": { textContent: "first.auth" },
+        ".v1r-auth-upload": uploadButton,
+        ".v1r-auth-file-button": fileButton,
+        ".v1r-auth-status": { className: "", textContent: "" },
+        ".v1r-register-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const buttons = [uploadButton, fileButton];
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return buttons.filter((button) =>
+                selector.includes(
+                    button === uploadButton
+                        ? ".v1r-auth-upload"
+                        : ".v1r-auth-file-button"
+                )
+            );
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.uploadV1rAuthFile(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(uploadButton.disabled, true);
+    assert.equal(fileButton.disabled, true);
+    fileInput.value = "C:\\fakepath\\second.auth";
+    fileInput.files = [
+        {
+            name: "second.auth",
+            size: 3,
+            lastModified: 2,
+            text: async () => "{}",
+        },
+    ];
+    api.updateV1rFileSelection(card);
+    assert.equal(elements["[data-v1r-file-name]"].textContent, "second.auth");
+    assert.equal(uploadButton.disabled, true);
+    resolveUpload({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "",
+                message: "Imported.",
+            }),
+    });
+    await request;
+    assert.equal(uploadButton.disabled, false);
+    assert.equal(fileButton.disabled, false);
+});
+
+test('successful cloud auth file import clears the selection and disables upload', async () => {
+    const { api } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    saved: true,
+                    email: "new@example.com",
+                    siteid: "99999",
+                    needs_site: false,
+                    message: "Imported Cloud auth.",
+                }),
+        }),
+    });
+    let selectedFileValue = "C:\\fakepath\\auth.auth";
+    let selectedFiles = [
+        {
+            name: "auth.auth",
+            size: 3,
+            lastModified: 1,
+            text: async () => "{}",
+        },
+    ];
+    const fileInput = {
+        get value() {
+            return selectedFileValue;
+        },
+        set value(next) {
+            selectedFileValue = next;
+            if (!next) selectedFiles = [];
+        },
+        get files() {
+            return selectedFiles;
+        },
+        set files(next) {
+            selectedFiles = next;
+        },
+    };
+    const uploadButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Import Cloud auth file",
+    };
+    const fileButton = { disabled: false, dataset: {} };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-auth-file": fileInput,
+        "[data-cloud-file-name]": { textContent: "auth.auth" },
+        ".cloud-import-status": { className: "", textContent: "" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-auth-upload": uploadButton,
+        ".cloud-auth-file-button": fileButton,
+    };
+    const buttons = [uploadButton, fileButton];
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return buttons.filter((button) =>
+                selector.includes(
+                    button === uploadButton
+                        ? ".cloud-auth-upload"
+                        : ".cloud-auth-file-button"
+                )
+            );
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    await api.uploadAuthFile(card, "cloud");
+    assert.equal(fileInput.value, "");
+    assert.equal(elements["[data-cloud-file-name]"].textContent, "No file selected");
+    assert.equal(uploadButton.disabled, true);
+    assert.equal(fileButton.disabled, false);
+});
+
+test('config action navigation guard covers dependency jumps and migration', () => {
+    const elements = {
+        "global-message": { hidden: true, textContent: "", className: "" },
+    };
+    const { api } = harness({ elements });
+    api.state.configActionBusy = true;
+    api.state.step = 2;
+    api.state.status = { can_write_yaml: true };
+    api.state.schema = { settings: [] };
+
+    api.focusSetting("siteid");
+    assert.equal(api.state.step, 2);
+    assert.match(
+        elements["global-message"].textContent,
+        /configuration action is still running/
+    );
+    assert.equal(elements["global-message"].className, "setup-alert warning");
+
+    elements["global-message"].textContent = "";
+    api.focusGateway("host", "home");
+    assert.equal(api.state.step, 2);
+    assert.match(
+        elements["global-message"].textContent,
+        /configuration action is still running/
+    );
+
+    elements["global-message"].textContent = "";
+    api.openMigration();
+    assert.equal(api.state.step, 2);
+    assert.match(
+        elements["global-message"].textContent,
+        /configuration action is still running/
+    );
 });

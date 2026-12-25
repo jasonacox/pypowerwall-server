@@ -31,6 +31,7 @@
         envRevision: null,
         envTarget: null,
         statusRefreshTimer: null,
+        statusSeq: 0,
         sessionSeq: 0,
         validationSeq: 0,
         configActionBusy: false,
@@ -153,6 +154,7 @@
 
     function resetSetupSession() {
         state.sessionSeq += 1;
+        state.statusSeq += 1;
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
@@ -1829,6 +1831,7 @@
         const action = beginAuthAction(card, [
             '[data-field="email"]',
             '[data-field="authpath"]',
+            '[data-field="siteid"]',
         ]);
         const contextChanged = () => {
             if (authActionResult(card, action) !== "changed") return false;
@@ -2219,6 +2222,7 @@
         const button = card.querySelector(".fleet-complete");
         const action = beginAuthAction(card, [
             '[data-field="authpath"]',
+            '[data-field="siteid"]',
             ".fleet-callback",
         ]);
         const contextChanged = () => {
@@ -2368,16 +2372,19 @@
         ".cloud-start",
         ".cloud-use-existing",
         ".cloud-complete",
+        ".cloud-auth-file-button",
         ".cloud-auth-upload",
         ".cloud-token-import",
         ".select-site",
         ".fleet-key",
         ".fleet-start",
         ".fleet-complete",
+        ".fleet-auth-file-button",
         ".fleet-auth-upload",
         ".fleet-sites button",
         ".v1r-login",
         ".v1r-complete",
+        ".v1r-auth-file-button",
         ".v1r-auth-upload",
         ".v1r-register",
         ".v1r-register-fleet",
@@ -2392,8 +2399,11 @@
     // session or overwrite the status of another action while it is running.
     function setGatewayActionBusy(card, busy) {
         if (busy) {
+            card._gatewayActionBusy = true;
             clearV1rPolling(card);
             cancelV1rCheckPolling(card);
+        } else {
+            card._gatewayActionBusy = false;
         }
         card.querySelectorAll(CARD_ACTION_SELECTOR).forEach((button) => {
             if (busy) {
@@ -2407,6 +2417,7 @@
     }
 
     function setAuthActionBusy(card, busy) {
+        card._authActionBusy = busy === true;
         card.querySelectorAll(CARD_ACTION_SELECTOR).forEach((button) => {
             if (busy) {
                 if (!button.disabled) button.dataset.authBusyWasEnabled = "true";
@@ -2593,13 +2604,17 @@
             : "auto";
     }
 
+    function cardActionBusy(card) {
+        return Boolean(card && (card._authActionBusy || card._gatewayActionBusy));
+    }
+
     function updateV1rFileSelection(card) {
         const fileInput = card.querySelector(".v1r-auth-file");
         const file = fileInput.files && fileInput.files[0];
-        card.querySelector("[data-v1r-file-name]").textContent = file
-            ? file.name
-            : "No file selected";
-        card.querySelector(".v1r-auth-upload").disabled = !file;
+        const name = card.querySelector("[data-v1r-file-name]");
+        if (name) name.textContent = file ? file.name : "No file selected";
+        const upload = card.querySelector(".v1r-auth-upload");
+        if (upload) upload.disabled = !file || cardActionBusy(card);
     }
 
     async function uploadV1rAuthFile(card) {
@@ -2618,13 +2633,15 @@
         clearV1rCheckPolling(card);
         const action = beginAuthAction(card, [
             '[data-field="authpath"]',
+            '[data-field="email"]',
+            ".v1r-email",
             ".v1r-auth-file",
         ]);
         const contextChanged = () => {
             if (authActionResult(card, action) !== "changed") return false;
             setV1rAuthStatus(
                 card,
-                "Connection settings or the selected file changed while uploading the v1r auth file. Choose the file again.",
+                "Connection settings or the selected file changed while uploading the v1r auth file. Run Import auth file again.",
                 "warning"
             );
             setV1rPhase(card, "Action required", "error");
@@ -2663,6 +2680,7 @@
         } finally {
             setV1rButtonBusy(button, false);
             endAuthAction(card, action);
+            updateV1rFileSelection(card);
         }
     }
 
@@ -2681,6 +2699,7 @@
         clearV1rCheckPolling(card);
         const action = beginAuthAction(card, [
             '[data-field="authpath"]',
+            '[data-field="email"]',
             ".v1r-email",
             ".v1r-region",
         ]);
@@ -2740,6 +2759,7 @@
         const action = beginAuthAction(card, [
             '[data-field="authpath"]',
             '[data-field="siteid"]',
+            '[data-field="email"]',
             ".v1r-email",
             ".v1r-callback",
         ]);
@@ -4072,6 +4092,7 @@
     }
 
     function focusSetting(name) {
+        if (blockConfigActionNavigation()) return;
         if (!state.schema) return;
         let input = document.querySelector('[data-setting="' + name + '"]');
         if (!input) {
@@ -4087,6 +4108,7 @@
     }
 
     function focusGateway(field, gatewayId) {
+        if (blockConfigActionNavigation()) return;
         setStep(2);
         window.setTimeout(() => {
             const cards = Array.from(document.querySelectorAll(".gateway-card"));
@@ -4507,6 +4529,7 @@
     }
 
     function openMigration() {
+        if (blockConfigActionNavigation()) return;
         if (!state.status) return;
         setStep(1);
         const migration = $("migration-section");
@@ -4909,6 +4932,7 @@
         if (!token) return;
         clearStatusRefresh();
         const sessionSeq = ++state.sessionSeq;
+        state.statusSeq += 1;
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
@@ -5174,9 +5198,17 @@
             return false;
         }
         const sessionSeq = state.sessionSeq;
+        const actionSeq = state.configActionSeq;
+        const statusSeq = ++state.statusSeq;
+        const stale = () =>
+            sessionSeq !== state.sessionSeq ||
+            !state.token ||
+            statusSeq !== state.statusSeq ||
+            actionSeq !== state.configActionSeq ||
+            state.configActionBusy;
         try {
             const status = await api("/status");
-            if (sessionSeq !== state.sessionSeq || !state.token) return false;
+            if (stale()) return false;
             state.status = status;
             renderStatus();
             if (!state.gatewaysRendered) {
@@ -5190,7 +5222,7 @@
             }
             return true;
         } catch (err) {
-            if (sessionSeq !== state.sessionSeq || !state.token) return false;
+            if (stale()) return false;
             if (!silent) {
                 message(err.message, "error");
             }
@@ -5384,8 +5416,10 @@
     function updateAuthFileSelection(card, fileSelector, nameSelector, uploadSelector) {
         const fileInput = card.querySelector(fileSelector);
         const file = fileInput.files && fileInput.files[0];
-        card.querySelector(nameSelector).textContent = file ? file.name : "No file selected";
-        card.querySelector(uploadSelector).disabled = !file;
+        const name = card.querySelector(nameSelector);
+        if (name) name.textContent = file ? file.name : "No file selected";
+        const upload = card.querySelector(uploadSelector);
+        if (upload) upload.disabled = !file || cardActionBusy(card);
     }
 
     async function importCloudTokens(card) {
@@ -5492,7 +5526,7 @@
         const contextChanged = () => {
             if (authActionResult(card, action) !== "changed") return false;
             showStatus(
-                "Connection settings or the selected file changed while importing the auth file. Choose the file again.",
+                "Connection settings or the selected file changed while importing the auth file. Run Import auth file again.",
                 "warning"
             );
             if (isFleet) {
@@ -5551,6 +5585,12 @@
         } finally {
             setV1rButtonBusy(button, false);
             endAuthAction(card, action);
+            updateAuthFileSelection(
+                card,
+                fileSelector,
+                isFleet ? "[data-fleet-file-name]" : "[data-cloud-file-name]",
+                isFleet ? ".fleet-auth-upload" : ".cloud-auth-upload"
+            );
         }
     }
 })();

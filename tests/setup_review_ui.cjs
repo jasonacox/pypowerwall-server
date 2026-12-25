@@ -323,6 +323,106 @@ test('stale status refresh responses are ignored after a session reset', async (
     assert.equal(f.elements['status-card'].hidden, true);
 });
 
+function addStatusElements(f) {
+    for (const id of [
+        'status-pill',
+        'status-source',
+        'status-path',
+        'status-gateways',
+        'status-writable',
+        'status-warnings',
+        'continue-to-gateways',
+        'delete-config',
+    ]) {
+        f.elements[id] = new Element(id);
+    }
+    f.elements['status-card'].closest = () => null;
+}
+
+test('status refresh responses are discarded after a config action started', async () => {
+    let resolveRefresh;
+    const f = fixture({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRefresh = resolve;
+            }),
+    });
+    addStatusElements(f);
+    f.api.state.token = 'secret';
+    f.api.state.sessionSeq = 3;
+    f.api.state.status = { state: 'configured', config_file_revision: 'rev-1' };
+    f.api.state.gatewaysRendered = true;
+    f.api.state.settingsRendered = true;
+
+    const request = f.api.refreshStatus();
+    await new Promise(setImmediate);
+    f.api.state.configActionSeq += 1;
+    f.api.state.configActionBusy = false;
+    f.api.state.status = {
+        state: 'restart_required',
+        config_file_revision: 'rev-2',
+    };
+    resolveRefresh({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 'configured',
+                config_file_revision: 'rev-1',
+            }),
+    });
+    assert.equal(await request, false);
+    assert.equal(f.api.state.status.state, 'restart_required');
+    assert.equal(f.api.state.status.config_file_revision, 'rev-2');
+    assert.equal(f.elements['status-card'].hidden, true);
+    assert.equal(f.elements['status-pill'].textContent, '');
+});
+
+test('latest status refresh wins over an older response', async () => {
+    const pending = [];
+    const f = fixture({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                pending.push(resolve);
+            }),
+    });
+    addStatusElements(f);
+    f.api.state.token = 'secret';
+    f.api.state.sessionSeq = 3;
+    f.api.state.status = { state: 'configured', config_file_revision: 'rev-1' };
+    f.api.state.gatewaysRendered = true;
+    f.api.state.settingsRendered = true;
+
+    const first = f.api.refreshStatus({ silent: true });
+    await new Promise(setImmediate);
+    const second = f.api.refreshStatus();
+    await new Promise(setImmediate);
+    assert.equal(pending.length, 2);
+    pending[1]({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 'restart_required',
+                config_file_revision: 'rev-new',
+            }),
+    });
+    assert.equal(await second, true);
+    assert.equal(f.api.state.status.state, 'restart_required');
+    pending[0]({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 'configured',
+                config_file_revision: 'rev-old',
+            }),
+    });
+    assert.equal(await first, false);
+    assert.equal(f.api.state.status.state, 'restart_required');
+    assert.equal(f.api.state.status.config_file_revision, 'rev-new');
+});
+
 test('starting a new connection clears stale migration and scan views', () => {
     const f = fixture({ fetchImpl: () => new Promise(() => {}) });
     f.elements['env-preview'] = { hidden: false, textContent: 'old yaml' };
