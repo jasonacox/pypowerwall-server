@@ -11,7 +11,7 @@ const setupSource = fs.readFileSync(
 );
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { initSetupTokenStorage, storeSetupToken, clearStoredSetupToken, api, state, SETUP_TOKEN_KEY, SETUP_REMEMBER_KEY };\n})();\n'
+    'globalThis.__PWSetupTest = { initSetupTokenStorage, storeSetupToken, clearStoredSetupToken, connectWithToken, resetSetupSession, api, state, SETUP_TOKEN_KEY, SETUP_REMEMBER_KEY };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -28,6 +28,9 @@ class Element {
     addEventListener(type, fn) {
         if (!this.listeners[type]) this.listeners[type] = [];
         this.listeners[type].push(fn);
+    }
+    focus() {
+        this.focused = true;
     }
     dispatch(type, event = {}) {
         event.target = event.target || this;
@@ -189,6 +192,84 @@ test('cross-tab removal clears the saved setup token and active session', () => 
     assert.equal(f.elements['status-card'].hidden, true);
     assert.match(f.elements['global-message'].textContent, /cleared in another tab/);
     assert.match(f.elements['global-message'].className, /warning/);
+});
+
+test('cross-tab token removal clears rendered wizard state and returns to step 1', () => {
+    const f = fixture({ base: '/pws' });
+    f.elements['gateway-list'] = { innerHTML: '<article>old gateway</article>' };
+    f.elements['settings-groups'] = { innerHTML: '<details>old settings</details>' };
+    f.elements['save-status'] = { textContent: 'Saved', className: 'status-pill ok' };
+    f.elements['save-result'] = { textContent: 'saved', className: 'notice success' };
+    f.api.state.token = 'secret';
+    f.api.state.status = { state: 'configured' };
+    f.api.state.schema = { settings: [] };
+    f.api.state.step = 4;
+    f.api.state.saved = true;
+    f.api.state.validated = true;
+    f.api.state.gatewaysRendered = true;
+    f.api.state.settingsRendered = true;
+    f.elements['status-card'].hidden = false;
+
+    for (const fn of f.window.listeners.storage || []) {
+        fn({ key: 'pw_setup_token:/pws', newValue: null });
+    }
+
+    assert.equal(f.api.state.token, '');
+    assert.equal(f.api.state.status, null);
+    assert.equal(f.api.state.schema, null);
+    assert.equal(f.api.state.step, 1);
+    assert.equal(f.api.state.saved, false);
+    assert.equal(f.api.state.validated, false);
+    assert.equal(f.api.state.gatewaysRendered, false);
+    assert.equal(f.api.state.settingsRendered, false);
+    assert.equal(f.elements['gateway-list'].innerHTML, '');
+    assert.equal(f.elements['settings-groups'].innerHTML, '');
+    assert.equal(f.elements['save-status'].textContent, 'Ready');
+    assert.equal(f.elements['save-result'].textContent, '');
+    assert.equal(f.elements['status-card'].hidden, true);
+});
+
+test('failed reconnect clears the previously connected setup view', async () => {
+    const f = fixture({
+        fetchImpl: async () => ({
+            ok: false,
+            status: 401,
+            text: async () => JSON.stringify({ detail: 'Invalid setup token' }),
+        }),
+    });
+    f.elements['gateway-list'] = { innerHTML: '<article>old gateway</article>' };
+    f.elements['settings-groups'] = { innerHTML: '<details>old settings</details>' };
+    f.elements['save-status'] = { textContent: 'Saved', className: 'status-pill ok' };
+    f.elements['save-result'] = { textContent: 'saved', className: 'notice success' };
+    f.elements['setup-token'].value = 'wrong-token';
+    f.elements['setup-remember'].checked = true;
+    f.api.state.token = 'old-token';
+    f.api.state.status = { state: 'configured' };
+    f.api.state.schema = { settings: [] };
+    f.api.state.step = 3;
+    f.api.state.saved = true;
+    f.api.state.validated = true;
+    f.elements['status-card'].hidden = false;
+
+    await f.api.connectWithToken({ preventDefault() {} });
+
+    assert.equal(f.api.state.token, '');
+    assert.equal(f.api.state.status, null);
+    assert.equal(f.api.state.schema, null);
+    assert.equal(f.api.state.step, 1);
+    assert.equal(f.api.state.saved, false);
+    assert.equal(f.api.state.validated, false);
+    assert.equal(f.elements['gateway-list'].innerHTML, '');
+    assert.equal(f.elements['settings-groups'].innerHTML, '');
+    assert.equal(f.elements['save-status'].textContent, 'Ready');
+    assert.equal(f.elements['save-result'].textContent, '');
+    assert.equal(f.elements['status-card'].hidden, true);
+    assert.equal(f.elements['setup-token'].value, '');
+    assert.equal(f.elements['setup-token'].focused, true);
+    assert.equal(f.localStorage.getItem('pw_setup_token'), null);
+    assert.equal(f.sessionStorage.getItem('pw_setup_token'), null);
+    assert.match(f.elements['global-message'].textContent, /Invalid setup token/);
+    assert.match(f.elements['global-message'].className, /error/);
 });
 
 test('setup API honors a longer per-request timeout and strips it from fetch options', async () => {

@@ -548,8 +548,8 @@ mount is sufficient when those files are stored under `/data`.
 | POST | `/api/setup/auth/cloud/site` | setup | Persist a site selection after a multi-site login. |
 | POST | `/api/setup/v1r/key` | setup | Explicitly generate or inspect the canonical v1r RSA key. |
 | POST | `/api/setup/v1r/auth-file` | setup | Validate and import a browser-selected `.pypowerwall.auth` file into the selected auth path with owner-only permissions. |
-| POST | `/api/setup/v1r/register` | setup | Register the canonical public key using the Owner API login or the saved FleetAPI config; returns the site list if a site must be selected, otherwise the key state and physical-proof guidance. |
-| POST | `/api/setup/v1r/register/status` | setup | Live, bounded, read-only verification check for an existing canonical v1r key. It does not generate a key, refresh a token or write auth files; a missing key or expired token returns an error. |
+| POST | `/api/setup/v1r/register` | setup | Register the public key using the Owner API login or the saved FleetAPI config; uses the configured `rsa_key_path` when supplied, otherwise the canonical key in the auth path. Returns the site list if a site must be selected, otherwise the key state and physical-proof guidance. |
+| POST | `/api/setup/v1r/register/status` | setup | Live, bounded, read-only verification check for an existing v1r key (`rsa_key_path` when supplied, otherwise the canonical key in the auth path). It does not generate a key, refresh a token or write auth files; a missing key or expired token returns an error. |
 | POST | `/api/setup/v1r/clients` | setup | List the gateway's authorized keys; `?details=true` adds descriptions, identifiers and public keys. Live, bounded, read-only; needs TEDAPI/v1r. |
 | POST | `/api/setup/v1r/clients/remove` | setup | Remove one authorized key by fingerprint prefix over signed v1r; refuses the current server key unless explicitly allowed. |
 | POST | `/api/setup/network-status` | setup | Live, bounded, read-only Wi-Fi/Ethernet/cellular status and signal strength; MAC, IPv4 and SSID are not requested. |

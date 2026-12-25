@@ -51,6 +51,14 @@ def test_gateway_type_is_normalized_and_validated():
 def test_site_id_fields_are_numeric_and_trimmed():
     assert SetupV1rRegisterRequest(siteid=" 123 ").siteid == "123"
     assert SetupV1rStatusRequest(siteid="123").siteid == "123"
+    assert (
+        SetupV1rRegisterRequest(siteid="123", rsa_key_path="/keys/k.pem").rsa_key_path
+        == "/keys/k.pem"
+    )
+    assert (
+        SetupV1rStatusRequest(siteid="123", rsa_key_path="/keys/k.pem").rsa_key_path
+        == "/keys/k.pem"
+    )
     assert SetupFleetSiteRequest(siteid="123").siteid == "123"
     assert (
         SetupCloudSiteRequest(

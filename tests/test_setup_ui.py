@@ -1007,3 +1007,17 @@ def test_setup_uses_shared_page_chrome_without_scrollbar_gutter_script():
     assert "PROXY_BASE" in js and "STORAGE_SUFFIX" in js
     assert 'card.querySelector(\'[data-field="siteid"]\')' in js
     assert "payload.siteid = siteid;" in js
+
+
+def test_setup_ui_keeps_edge_case_state_consistent():
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "js" / "setup.js").read_text(encoding="utf-8")
+    assert "function resetSetupSession()" in js
+    assert "function updateV1rFormChange(card)" in js
+    assert 'card.dataset.v1rNeedsSite = "true";' in js
+    assert 'applyV1rResult(card, result, { readOnly: true });' in js
+    assert "function resetAuthorizedClients(card)" in js
+    assert "function clearCloudLoginUi(card)" in js
+    assert "function clearFleetLoginUi(card)" in js
+    assert "function clearV1rLoginUi(card)" in js
+    assert 'if (hostModes.includes(mode)) {\n            data.host = value("host");' in js

@@ -12,11 +12,11 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, v1rStatusRequest, startV1rPolling, pollV1rVerification, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
-function harness() {
+function harness(options = {}) {
     const fetchCalls = [];
     const timers = [];
     const cleared = [];
@@ -41,6 +41,7 @@ function harness() {
         },
         fetch: async (url, opts) => {
             fetchCalls.push({ url, opts });
+            if (options.fetchImpl) return options.fetchImpl(url, opts);
             return {
                 ok: true,
                 status: 200,
@@ -90,12 +91,17 @@ function pollingCard(overrides = {}) {
     const values = {
         authpath: ' /data/auth ',
         email: ' owner@example.com ',
+        gatewayEmail: '',
         siteid: ' 12345 ',
+        mode: 'tedapi_v1r',
+        keyPath: '/data/tedapi_rsa_private.pem',
         ...overrides,
     };
     const elements = {
         '[data-field="authpath"]': { value: values.authpath },
-        '[data-field="rsa_key_path"]': { value: '' },
+        '[data-field="mode"]': { value: values.mode },
+        '[data-field="email"]': { value: values.gatewayEmail },
+        '[data-field="rsa_key_path"]': { value: values.keyPath },
         '.v1r-email': { value: values.email },
         '[data-field="siteid"]': { value: values.siteid },
         '.v1r-sites': { innerHTML: '' },
@@ -103,6 +109,16 @@ function pollingCard(overrides = {}) {
         '.v1r-check': {
             hidden: false,
             textContent: 'Check verification',
+            dataset: {},
+            disabled: false,
+        },
+        '.v1r-register': {
+            textContent: 'Register with Owner API',
+            dataset: {},
+            disabled: false,
+        },
+        '.v1r-register-fleet': {
+            textContent: 'Register with FleetAPI',
             dataset: {},
             disabled: false,
         },
@@ -114,7 +130,7 @@ function pollingCard(overrides = {}) {
         elements,
         card: {
             querySelector(selector) { return elements[selector] || null; },
-            dataset: { v1rMethod: 'fleet' },
+            dataset: { v1rMethod: 'fleetapi' },
         },
     };
 }
@@ -229,7 +245,8 @@ test('v1r status request keeps the existing payload and headers', async () => {
         authpath: '/data/auth',
         email: 'owner@example.com',
         siteid: '12345',
-        method: 'fleet',
+        method: 'fleetapi',
+        rsa_key_path: '/data/tedapi_rsa_private.pem',
     });
 
     const defaultCard = pollingCard();
@@ -237,6 +254,27 @@ test('v1r status request keeps the existing payload and headers', async () => {
     await api.v1rStatusRequest(defaultCard.card);
     assert.equal(fetchCalls.length, 2);
     assert.equal(JSON.parse(fetchCalls[1].opts.body).method, 'owner');
+
+    const fleetCard = pollingCard({ mode: 'hybrid_fleetapi', keyPath: ' /keys/custom.pem ' });
+    fleetCard.card.dataset = {};
+    await api.v1rStatusRequest(fleetCard.card);
+    const fleetPayload = JSON.parse(fetchCalls[2].opts.body);
+    assert.equal(fleetPayload.method, 'fleetapi');
+    assert.equal(fleetPayload.rsa_key_path, '/keys/custom.pem');
+});
+
+test('v1r status request falls back to the gateway email when the v1r email is blank', async () => {
+    const { api, fetchCalls } = harness();
+    const { card } = pollingCard({ email: '   ', gatewayEmail: ' gateway@example.com ' });
+
+    await api.v1rStatusRequest(card);
+
+    const payload = JSON.parse(fetchCalls[0].opts.body);
+    assert.equal(payload.email, 'gateway@example.com');
+
+    const explicit = pollingCard({ email: 'owner@example.com', gatewayEmail: 'gateway@example.com' });
+    await api.v1rStatusRequest(explicit.card);
+    assert.equal(JSON.parse(fetchCalls[1].opts.body).email, 'owner@example.com');
 });
 
 test('automatic v1r polling keeps three attempts at five seconds', async () => {
@@ -392,4 +430,158 @@ test('Check verification visibility follows v1r mode and configured key path', (
     }
     const missing = { querySelector() { return null; } };
     assert.doesNotThrow(() => api.updateV1rCheckVisibility(missing));
+});
+
+test('needs_site keeps Check verification hidden until a site is selected', () => {
+    const { api } = harness();
+    const { card, elements } = pollingCard({ siteid: '   ' });
+    const needsSite = {
+        fingerprint: '9baf986162016ddd',
+        private_key_path: '/data/tedapi_rsa_private.pem',
+        needs_site: true,
+        sites: [],
+        message: 'Select the Tesla energy site for this gateway, then register the key.',
+    };
+
+    api.applyV1rResult(card, needsSite);
+    assert.equal(elements['.v1r-check'].hidden, true);
+
+    // Editing unrelated fields while the site is still missing must not reveal it.
+    elements['.v1r-email'].value = 'other@example.com';
+    api.updateV1rFormChange(card);
+    assert.equal(elements['.v1r-check'].hidden, true);
+
+    elements['[data-field="siteid"]'].value = '12345';
+    api.updateV1rFormChange(card);
+    assert.equal(elements['.v1r-check'].hidden, false);
+});
+
+test('read-only v1r status results never overwrite the form or mark it dirty', () => {
+    const { api } = harness();
+    const { card, elements } = pollingCard({
+        keyPath: '/keys/custom.pem',
+        siteid: '12345',
+    });
+    api.state.saved = true;
+    api.state.savedSnapshot = 'saved-snapshot';
+    api.state.validated = true;
+
+    api.applyV1rResult(
+        card,
+        {
+            verified: true,
+            pending: false,
+            timed_out: false,
+            removed: false,
+            needs_site: false,
+            fingerprint: '9baf986162016ddd',
+            private_key_path: '/data/tedapi_rsa_private.pem',
+            siteid: '99999',
+            sites: [],
+            message: 'Key is VERIFIED and ready for use.',
+        },
+        { readOnly: true }
+    );
+
+    assert.equal(elements['[data-field="rsa_key_path"]'].value, '/keys/custom.pem');
+    assert.equal(elements['[data-field="siteid"]'].value, '12345');
+    assert.equal(api.state.saved, true);
+    assert.equal(api.state.savedSnapshot, 'saved-snapshot');
+    assert.equal(api.state.validated, true);
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Verified');
+});
+
+test('registration results only mark the form dirty when values actually change', () => {
+    const { api } = harness();
+    const { card, elements } = pollingCard({
+        keyPath: '/data/tedapi_rsa_private.pem',
+        siteid: '12345',
+    });
+    // pollingCard overrides siteid with the exact value stored in the field.
+    elements['[data-field="siteid"]'].value = '12345';
+    const result = {
+        verified: true,
+        pending: false,
+        timed_out: false,
+        removed: false,
+        needs_site: false,
+        fingerprint: '9baf986162016ddd',
+        private_key_path: '/data/tedapi_rsa_private.pem',
+        siteid: '12345',
+        sites: [],
+        message: 'Key is VERIFIED and ready for use.',
+    };
+
+    api.state.saved = true;
+    api.state.savedSnapshot = 'saved-snapshot';
+    api.state.validated = true;
+    api.applyV1rResult(card, result);
+    assert.equal(api.state.saved, true);
+    assert.equal(api.state.savedSnapshot, 'saved-snapshot');
+
+    api.applyV1rResult(card, {
+        ...result,
+        private_key_path: '/keys/generated.pem',
+    });
+    assert.equal(elements['[data-field="rsa_key_path"]'].value, '/keys/generated.pem');
+    assert.equal(api.state.saved, false);
+    assert.equal(api.state.savedSnapshot, null);
+    assert.equal(api.state.validated, false);
+});
+
+test('failed v1r registration restores Check verification and sends the key path', async () => {
+    const fetchPayloads = [];
+    const { api } = harness({
+        fetchImpl: async (url, opts) => {
+            fetchPayloads.push(JSON.parse(opts.body));
+            return {
+                ok: false,
+                status: 500,
+                text: async () => JSON.stringify({ detail: 'Simulated failure' }),
+            };
+        },
+    });
+    const { card, elements } = pollingCard({ keyPath: '/keys/custom.pem' });
+    elements['.v1r-check'].hidden = false;
+
+    await api.registerV1rKey(card, 'fleetapi');
+
+    assert.equal(elements['.v1r-check'].hidden, false);
+    assert.equal(elements['.v1r-register-status'].textContent, 'Simulated failure');
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Action required');
+    assert.equal(elements['.v1r-register-fleet'].disabled, false);
+    assert.equal(elements['.v1r-register-fleet'].textContent, 'Register with FleetAPI');
+    assert.deepEqual(fetchPayloads[0], {
+        authpath: '/data/auth',
+        email: 'owner@example.com',
+        siteid: '12345',
+        method: 'fleetapi',
+        rsa_key_path: '/keys/custom.pem',
+    });
+});
+
+test('login helpers clear stale cloud, fleet and v1r login UI', () => {
+    const { api } = harness();
+    const elements = {
+        '.cloud-link': { innerHTML: 'old link' },
+        '.cloud-login-result': { hidden: false },
+        '.fleet-login-result': { hidden: false },
+        '.fleet-login-link': { hidden: false },
+        '.v1r-login-result': { hidden: false },
+        '.v1r-login-link': { hidden: false },
+    };
+    const card = {
+        querySelector(selector) { return elements[selector] || null; },
+    };
+
+    api.clearCloudLoginUi(card);
+    api.clearFleetLoginUi(card);
+    api.clearV1rLoginUi(card);
+
+    assert.equal(elements['.cloud-link'].innerHTML, '');
+    assert.equal(elements['.cloud-login-result'].hidden, true);
+    assert.equal(elements['.fleet-login-result'].hidden, true);
+    assert.equal(elements['.fleet-login-link'].hidden, true);
+    assert.equal(elements['.v1r-login-result'].hidden, true);
+    assert.equal(elements['.v1r-login-link'].hidden, true);
 });

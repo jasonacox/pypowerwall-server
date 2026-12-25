@@ -241,6 +241,56 @@ for (const [mode, visible] of Object.entries(tedapiDiagnosticsVisibility)) {
     });
 }
 
+test('cloud and fleetapi modes do not send hidden host or port fields', () => {
+    for (const mode of ['cloud', 'fleetapi']) {
+        const { card, fields } = makeCard(mode);
+        fields.port.value = '8443';
+        updateModeFields(card);
+        const data = collectGateway(card);
+        assert.equal(Object.prototype.hasOwnProperty.call(data, 'host'), false, mode);
+        assert.equal(Object.prototype.hasOwnProperty.call(data, 'port'), false, mode);
+    }
+    const local = makeCard('local');
+    local.fields.port.value = '8443';
+    updateModeFields(local.card);
+    assert.equal(collectGateway(local.card).port, 8443);
+});
+
+test('mode changes reset stale authorized-client results and remove actions', () => {
+    const { card, elements } = makeCard('tedapi_v1r');
+    elements['.authorized-clients-list'] = {
+        innerHTML: '<button class="authorized-client-remove">Remove</button>',
+    };
+    elements['.authorized-clients-status'] = {
+        className: 'authorized-clients-status error',
+        textContent: 'old error',
+    };
+    elements['[data-authorized-clients-phase]'] = {
+        className: 'status-pill ok',
+        textContent: '2 keys',
+    };
+    elements['[data-authorized-clients-warning]'] = {
+        hidden: false,
+        textContent: 'old warning',
+    };
+    elements['.authorized-clients-details'] = { checked: true };
+
+    updateModeFields(card);
+
+    assert.doesNotMatch(
+        elements['.authorized-clients-list'].innerHTML,
+        /authorized-client-remove/
+    );
+    assert.match(elements['.authorized-clients-list'].innerHTML, /Refresh to read/);
+    assert.equal(elements['.authorized-clients-status'].className, 'authorized-clients-status');
+    assert.equal(elements['.authorized-clients-status'].textContent, '');
+    assert.equal(elements['[data-authorized-clients-phase]'].className, 'status-pill');
+    assert.equal(elements['[data-authorized-clients-phase]'].textContent, 'Not loaded');
+    assert.equal(elements['[data-authorized-clients-warning]'].hidden, true);
+    assert.equal(elements['[data-authorized-clients-warning]'].textContent, '');
+    assert.equal(elements['.authorized-clients-details'].checked, false);
+});
+
 test('editing after save marks the configuration dirty', () => {
     state.status = { config_file_revision: 'rev-1' };
     state.saved = true;

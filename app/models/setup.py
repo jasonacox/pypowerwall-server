@@ -267,6 +267,7 @@ class SetupV1rRegisterRequest(BaseModel):
     email: Optional[str] = None
     siteid: Optional[str] = None
     method: Literal["owner", "fleetapi"] = "owner"
+    rsa_key_path: Optional[str] = None
 
     @field_validator("siteid")
     @classmethod
@@ -279,6 +280,7 @@ class SetupV1rStatusRequest(BaseModel):
     email: Optional[str] = None
     siteid: str
     method: Literal["owner", "fleetapi"] = "owner"
+    rsa_key_path: Optional[str] = None
 
     @field_validator("siteid")
     @classmethod

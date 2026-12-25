@@ -2853,15 +2853,22 @@ def _v1r_key_material(root: Path) -> Tuple[bytes, str, Path, Path]:
     )
 
 
-def _v1r_existing_key_material(root: Path) -> Tuple[bytes, str, Path, Path]:
+def _v1r_existing_key_material(
+    root: Path, rsa_key_path: Optional[str] = None
+) -> Tuple[bytes, str, Path, Path]:
     """Read the existing v1r key without generating or writing anything."""
     from cryptography.hazmat.primitives import serialization
 
-    private_key_path = root / "tedapi_rsa_private.pem"
-    public_key_path = root / "tedapi_rsa_public.der"
+    configured_key = (rsa_key_path or "").strip()
+    if configured_key:
+        private_key_path = Path(os.path.expanduser(configured_key))
+        public_key_path = private_key_path.parent / "tedapi_rsa_public.der"
+    else:
+        private_key_path = root / "tedapi_rsa_private.pem"
+        public_key_path = root / "tedapi_rsa_public.der"
     if not private_key_path.is_file():
         raise ValueError(
-            "no v1r RSA key found; generate a key before checking verification"
+            "no v1r RSA key found; generate a key before registering or checking verification"
         )
     try:
         private_key = serialization.load_pem_private_key(
@@ -3141,7 +3148,14 @@ def _v1r_register_locked(
 ) -> SetupV1rResult:
     from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
 
-    public_der, fingerprint, private_key_path, public_key_path = _v1r_key_material(root)
+    if (request.rsa_key_path or "").strip():
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_existing_key_material(root, request.rsa_key_path)
+        )
+    else:
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_key_material(root)
+        )
     if request.method == "fleetapi":
         config = _fleet_read_config(root)
         if not config.get("access_token") and config.get("refresh_token"):
@@ -3268,9 +3282,14 @@ def _v1r_registration_status_locked(
 ) -> SetupV1rResult:
     from pypowerwall.v1r_register import _check_key_state, api_call, OWNER_API_BASE
 
-    public_der, fingerprint, private_key_path, public_key_path = (
-        _v1r_existing_key_material(root)
-    )
+    if (request.rsa_key_path or "").strip():
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_existing_key_material(root, request.rsa_key_path)
+        )
+    else:
+        public_der, fingerprint, private_key_path, public_key_path = (
+            _v1r_existing_key_material(root)
+        )
     payload = _v1r_status_payload()
     if request.method == "fleetapi":
         state = _check_key_state(

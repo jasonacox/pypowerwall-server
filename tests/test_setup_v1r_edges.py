@@ -517,6 +517,98 @@ def test_v1r_status_expired_token_does_not_refresh(v1r_env, monkeypatch):
         )
 
 
+def test_v1r_status_uses_configured_rsa_key_path(v1r_env, tmp_path, monkeypatch):
+    custom = tmp_path / "custom-keys"
+    custom.mkdir()
+    public_der = _write_key(custom)
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_v1r_command",
+        lambda root, siteid, payload, allow_refresh=True: {"ok": True},
+    )
+    key_path = custom / "tedapi_rsa_private.pem"
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env),
+            siteid="123",
+            method="fleetapi",
+            rsa_key_path=str(key_path),
+        )
+    )
+    assert result.private_key_path == str(key_path)
+    assert result.public_key_path == str(custom / "tedapi_rsa_public.der")
+    assert result.fingerprint == hashlib.sha256(public_der).hexdigest()
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+
+
+def test_v1r_status_explicit_key_path_does_not_fall_back_to_authpath(
+    v1r_env, tmp_path, monkeypatch
+):
+    _write_key(v1r_env)
+    missing = tmp_path / "missing" / "tedapi_rsa_private.pem"
+    monkeypatch.setattr(
+        setup_core,
+        "_fleet_v1r_command",
+        lambda root, siteid, payload, allow_refresh=True: {"ok": True},
+    )
+    with pytest.raises(ValueError, match="no v1r RSA key"):
+        setup_core.v1r_registration_status(
+            SetupV1rStatusRequest(
+                authpath=str(v1r_env),
+                siteid="123",
+                method="fleetapi",
+                rsa_key_path=str(missing),
+            )
+        )
+
+
+def test_v1r_register_uses_configured_rsa_key_path(v1r_env, tmp_path, monkeypatch):
+    _auth(v1r_env)
+    custom = tmp_path / "custom-keys"
+    custom.mkdir()
+    public_der = _write_key(custom)
+    monkeypatch.setattr(
+        setup_core,
+        "_v1r_auth_token",
+        lambda root, email=None, allow_refresh=True: ("token", "owner@example.com"),
+    )
+    monkeypatch.setattr(setup_core, "_v1r_sites", lambda token: [_site("123")])
+    import pypowerwall.v1r_register as register_module
+
+    monkeypatch.setattr(register_module, "api_call", lambda *a, **k: (200, {"ok": True}))
+    monkeypatch.setattr(
+        register_module,
+        "_check_key_state",
+        lambda response, pubkey_der=None: 3,
+    )
+    key_path = custom / "tedapi_rsa_private.pem"
+    result = setup_core.v1r_register(
+        SetupV1rRegisterRequest(
+            authpath=str(v1r_env),
+            siteid="123",
+            rsa_key_path=str(key_path),
+        )
+    )
+    assert result.private_key_path == str(key_path)
+    assert result.fingerprint == hashlib.sha256(public_der).hexdigest()
+    assert result.verified is True
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+
+
+def test_v1r_register_missing_explicit_key_does_not_generate(v1r_env, tmp_path):
+    _auth(v1r_env)
+    missing = tmp_path / "missing" / "tedapi_rsa_private.pem"
+    with pytest.raises(ValueError, match="no v1r RSA key"):
+        setup_core.v1r_register(
+            SetupV1rRegisterRequest(
+                authpath=str(v1r_env),
+                siteid="123",
+                rsa_key_path=str(missing),
+            )
+        )
+    assert not (v1r_env / "tedapi_rsa_private.pem").exists()
+
+
 def test_cloud_complete_uses_explicit_valid_site(v1r_env, monkeypatch):
     setup_core._CLOUD_AUTH_STATES["state"] = {
         "verifier": "v",
