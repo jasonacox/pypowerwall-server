@@ -25,6 +25,15 @@ function harness(options = {}) {
             matchMedia: () => ({ matches: false }),
             scrollTo() {},
             confirm: options.confirm || (() => false),
+            setTimeout(fn, delay) {
+                const id = timers.length + 1;
+                timers.push({ id, fn, delay });
+                return id;
+            },
+            clearTimeout(id) {
+                const index = timers.findIndex((timer) => timer.id === id);
+                if (index >= 0) timers.splice(index, 1);
+            },
         },
         document: {
             addEventListener() {},
@@ -1955,6 +1964,151 @@ test('validation is serialized and ignores stale results after edits', async () 
     assert.equal(api.state.validated, false);
     assert.equal(elements["save-config"].disabled, true);
     assert.equal(elements["validate-config"].disabled, false);
+    assert.equal(
+        elements["validation-summary"].className,
+        "notice warning"
+    );
+    assert.match(
+        elements["validation-summary"].textContent,
+        /changed during validation/
+    );
+});
+
+test('background form changes refresh step 4 and move out of step 5', () => {
+    const elements = {
+        "setup-intro": { hidden: false },
+        "global-message": {
+            hidden: true,
+            textContent: "",
+            className: "",
+            classList: { contains: () => false },
+        },
+        "review-json": { textContent: "" },
+        "validation-summary": {
+            className: "",
+            textContent: "",
+            replaceChildren() {},
+            appendChild() {},
+            scrollIntoView() {},
+        },
+        "save-config": { disabled: false, textContent: "Save configuration" },
+        "save-status": { textContent: "Saved", className: "status-pill ok" },
+        "save-result": { className: "notice success", textContent: "saved" },
+    };
+    const { api } = harness({ elements });
+    api.state.step = 4;
+    api.state.saved = false;
+    api.state.validated = true;
+
+    api.markDirty();
+    assert.equal(api.state.step, 4);
+    assert.equal(api.state.validated, false);
+    assert.equal(elements["save-config"].disabled, true);
+    assert.equal(
+        elements["validation-summary"].className,
+        "notice warning"
+    );
+    assert.match(
+        elements["validation-summary"].textContent,
+        /configuration changed\. Validate again/i
+    );
+    assert.deepEqual(JSON.parse(elements["review-json"].textContent), {
+        gateways: [],
+    });
+
+    api.state.step = 5;
+    api.state.saved = true;
+    api.state.savedSnapshot = "{}";
+    api.state.validated = true;
+    api.markDirty();
+    assert.equal(api.state.step, 4);
+    assert.equal(api.state.saved, false);
+    assert.equal(api.state.validated, false);
+    assert.equal(elements["save-status"].textContent, "Not saved");
+    assert.equal(elements["save-config"].disabled, true);
+    assert.match(
+        elements["validation-summary"].textContent,
+        /changed since it was saved/
+    );
+    assert.match(
+        elements["global-message"].textContent,
+        /changed since it was saved/
+    );
+});
+
+test('programmatic field sync refreshes dependencies and foreign login UI', async () => {
+    const siteInput = { value: "12345" };
+    const { api, timers } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    saved: true,
+                    email: "background@example.com",
+                    authpath: "/data",
+                    sites: [{ siteid: "99999", name: "Other" }],
+                    siteid: "99999",
+                    needs_site: false,
+                    notes: ["Existing Cloud auth loaded."],
+                }),
+        }),
+        querySelectorAll: (selector) =>
+            selector.includes('[data-field="siteid"]') ? [siteInput] : [],
+    });
+    const useButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Use existing Cloud auth",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': siteInput,
+        ".cloud-region": { value: "us" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-messages": {
+            innerHTML: "",
+            querySelectorAll() {
+                return [];
+            },
+        },
+        ".cloud-link": { innerHTML: "" },
+        ".cloud-login-result": { hidden: true },
+        ".cloud-use-existing": useButton,
+        ".v1r-email": { value: "" },
+        ".v1r-login-link": { href: "#", hidden: false },
+        ".v1r-login-result": { hidden: false },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".cloud-use-existing") ? [useButton] : [];
+        },
+        dataset: {},
+        _v1rLoginContext: {
+            email: "owner@example.com",
+            authpath: "/data",
+            region: "us",
+        },
+    };
+    api.state.token = "token";
+    api.state.step = 2;
+
+    await api.useCloudAuth(card);
+    assert.equal(elements['[data-field="email"]'].value, "background@example.com");
+    assert.equal(siteInput.value, "99999");
+    assert.equal(timers.filter((timer) => timer.delay === 700).length, 1);
+    assert.equal(card._v1rLoginContext, undefined);
+    assert.equal(elements[".v1r-login-result"].hidden, true);
+    assert.equal(elements[".v1r-login-link"].hidden, true);
+    assert.match(elements[".v1r-auth-status"].textContent, /since starting/);
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Auth loaded");
 });
 
 test('useCloudAuth discards results when the site changes during the request', async () => {

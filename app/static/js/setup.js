@@ -69,11 +69,46 @@
         box.className = "setup-alert " + (kind || "");
     }
 
+    function updateReviewJson() {
+        const reviewJson = $("review-json");
+        if (!reviewJson) return;
+        reviewJson.textContent = JSON.stringify(
+            maskedRequest(buildRequest()),
+            null,
+            2
+        );
+    }
+
+    function setValidationWarning(text) {
+        const summary = $("validation-summary");
+        if (!summary) return;
+        summary.className = "notice warning";
+        summary.textContent = text;
+    }
+
     function markDirty() {
         state.validationSeq += 1;
         state.validated = false;
         const saveButton = $("save-config");
         if (saveButton) saveButton.disabled = true;
+        if (state.step === 4) {
+            updateReviewJson();
+            setValidationWarning("The configuration changed. Validate again.");
+        } else if (state.step === 5) {
+            updateReviewJson();
+            setValidationWarning(
+                "Configuration changed since it was saved. Validate and save again."
+            );
+            if ($("setup-intro")) {
+                setStep(4);
+            } else {
+                state.step = 4;
+            }
+            message(
+                "Configuration changed since it was saved. Validate and save again.",
+                "warning"
+            );
+        }
         if (!state.saved) return;
         state.saved = false;
         state.savedSnapshot = null;
@@ -87,6 +122,12 @@
             result.className = "notice";
             result.textContent = "";
         }
+    }
+
+    function recordProgrammaticFieldChange(card) {
+        markDirty();
+        scheduleDependencyRefresh();
+        if (card) invalidateStaleLoginContext(card);
     }
 
     function formSnapshot() {
@@ -1962,7 +2003,7 @@
             if (result.email && syncGatewayEmail(card, result.email)) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
             const sites = (result.sites || [])
                 .map((site) => {
                     const selected = String(result.siteid) === String(site.siteid);
@@ -2062,7 +2103,7 @@
             if (result.email && syncGatewayEmail(card, result.email)) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
             const sites = (result.sites || [])
                 .map((site) => {
                     const selected = String(result.siteid) === String(site.siteid);
@@ -2128,7 +2169,7 @@
             });
             if (authActionResult(card, action) === "stale") return;
             if (contextChanged()) return;
-            if (syncSiteIdFields(siteid, card)) markDirty();
+            if (syncSiteIdFields(siteid, card)) recordProgrammaticFieldChange(card);
             setCloudPhase(card, "Site selected", "ok");
             container.innerHTML = '<div class="notice success">Site ' + escapeHtml(siteid) + " selected.</div>";
         } catch (err) {
@@ -2397,7 +2438,7 @@
             card.querySelector(".fleet-callback").value = "";
             clearFleetLoginUi(card);
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
-                markDirty();
+                recordProgrammaticFieldChange(card);
             }
             renderFleetSites(card, result.sites || []);
             setFleetCompleteStatus(card, result.message, result.needs_site ? "warning" : "success");
@@ -2455,7 +2496,7 @@
             });
             if (authActionResult(card, action) === "stale") return;
             if (contextChanged()) return;
-            if (syncSiteIdFields(siteid, card)) markDirty();
+            if (syncSiteIdFields(siteid, card)) recordProgrammaticFieldChange(card);
             renderFleetSites(card, sites);
             setFleetStatus(card, result.message, "success");
             setFleetPhase(card, "Site selected", "ok");
@@ -2639,7 +2680,9 @@
     }
 
     function selectV1rSiteId(siteid, card) {
-        if (syncSiteIdFields(siteid, card || null)) markDirty();
+        if (syncSiteIdFields(siteid, card || null)) {
+            recordProgrammaticFieldChange(card || null);
+        }
     }
 
     function renderV1rSites(card, sites) {
@@ -2692,7 +2735,7 @@
             ) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
         }
         renderV1rSites(card, result.sites || []);
         const proof = card.querySelector(".v1r-proof");
@@ -2814,7 +2857,7 @@
             updateV1rFileSelection(card);
             clearV1rLoginUi(card);
             if (syncV1rEmail(card, result.email, { gatewayIfEmpty: true })) {
-                markDirty();
+                recordProgrammaticFieldChange(card);
             }
             setV1rAuthStatus(card, result.message, "success");
             setV1rRegisterStatus(card, "Tesla login is ready. Register the v1r key.", "success");
@@ -2964,7 +3007,7 @@
             if (syncV1rEmail(card, result.email, { gatewayIfEmpty: true })) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
             renderV1rSites(card, result.sites || []);
             setV1rAuthStatus(
                 card,
@@ -3436,7 +3479,7 @@
                 const changed =
                     keyInput.value !== String(result.private_key_path);
                 keyInput.value = result.private_key_path;
-                if (changed) markDirty();
+                if (changed) recordProgrammaticFieldChange(card);
             }
             updateV1rCheckVisibility(card);
             setV1rRegisterStatus(
@@ -4784,6 +4827,9 @@
                 if (!configActionCurrent(action)) return;
                 const changedDuringWrite =
                     formSnapshot() !== formSnapshotBeforeWrite;
+                if (changedDuringWrite && state.step === 4) {
+                    updateReviewJson();
+                }
                 const writtenMessage =
                     "Configuration written to " +
                     result.config_path +
@@ -4840,8 +4886,7 @@
     function renderReview() {
         if (state.configActionBusy) return;
         state.validationSeq += 1;
-        const request = buildRequest();
-        $("review-json").textContent = JSON.stringify(maskedRequest(request), null, 2);
+        updateReviewJson();
         const summary = $("validation-summary");
         summary.className = "notice";
         summary.replaceChildren();
@@ -4896,15 +4941,25 @@
         if (validateButton) validateButton.disabled = true;
         summary.className = "notice";
         summary.textContent = "Validating…";
+        const stale = () => {
+            if (!configActionCurrent(action)) return true;
+            if (validationSeq !== state.validationSeq) {
+                setValidationWarning(
+                    "The configuration changed during validation. Validate again."
+                );
+                const saveButton = $("save-config");
+                if (saveButton) saveButton.disabled = true;
+                state.validated = false;
+                return true;
+            }
+            return false;
+        };
         try {
             const result = await api("/validate", {
                 method: "POST",
                 body: JSON.stringify(buildRequest()),
             });
-            if (
-                !configActionCurrent(action) ||
-                validationSeq !== state.validationSeq
-            ) {
+            if (stale()) {
                 return;
             }
             if (result.valid) {
@@ -4934,10 +4989,7 @@
                 summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
             }
         } catch (err) {
-            if (
-                !configActionCurrent(action) ||
-                validationSeq !== state.validationSeq
-            ) {
+            if (stale()) {
                 return;
             }
             summary.className = "notice error";
@@ -5061,6 +5113,7 @@
                 renderStatus();
                 if (changedDuringSave) {
                     rememberSavedGatewayIds(payload.gateways);
+                    updateReviewJson();
                     state.validated = false;
                     saveButton.disabled = true;
                     saveButton.textContent = "Save configuration";
@@ -5488,7 +5541,7 @@
                     card = updated[updated.length - 1];
                 } else {
                     card.querySelector('[data-field="host"]').value = gateway.ip;
-                    markDirty();
+                    recordProgrammaticFieldChange(card);
                 }
                 if (card) {
                     card.scrollIntoView({ block: "center", behavior: motionBehavior() });
@@ -5714,7 +5767,7 @@
             if (result.email && syncGatewayEmail(card, result.email)) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
             clearCloudLoginUi(card);
             setCloudPhase(card, "Tokens saved", "ok");
             showStatus(result.message, "success");
@@ -5801,7 +5854,7 @@
             if (result.email && syncGatewayEmail(card, result.email)) {
                 changed = true;
             }
-            if (changed) markDirty();
+            if (changed) recordProgrammaticFieldChange(card);
             showStatus(result.message, "success");
             if (isFleet) {
                 clearFleetLoginUi(card);
