@@ -3455,9 +3455,10 @@ def _v1r_registration_status_locked(
         else [request.method]
     )
     last_error: Optional[Exception] = None
-    for method in methods:
+    last_result: Optional[SetupV1rResult] = None
+    for index, method in enumerate(methods):
         try:
-            return _v1r_registration_status_with_method(
+            result = _v1r_registration_status_with_method(
                 request,
                 root,
                 siteid,
@@ -3468,9 +3469,22 @@ def _v1r_registration_status_locked(
                 method,
             )
         except Exception as exc:
+            last_result = None
             last_error = exc
+            continue
+        last_error = None
+        if (
+            request.method == "auto"
+            and result.state is None
+            and index + 1 < len(methods)
+        ):
+            last_result = result
+            continue
+        return result
     if last_error is not None:
         raise last_error
+    if last_result is not None:
+        return last_result
     raise ValueError("v1r key status check failed")
 
 

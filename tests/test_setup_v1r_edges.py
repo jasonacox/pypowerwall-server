@@ -772,6 +772,43 @@ def test_v1r_status_auto_falls_back_to_fleetapi(v1r_env, monkeypatch):
     assert attempts == ["owner", "fleetapi"]
 
 
+def test_v1r_status_auto_falls_back_when_owner_reports_no_state(
+    v1r_env, monkeypatch
+):
+    _write_key(v1r_env)
+    _auth(v1r_env)
+    _fleet(v1r_env)
+    fleet_calls = []
+    monkeypatch.setattr(
+        setup_core,
+        "_v1r_auth_token",
+        lambda root, email=None, allow_refresh=True: ("token", "owner@example.com"),
+    )
+    import pypowerwall.v1r_register as register_module
+
+    monkeypatch.setattr(
+        register_module, "api_call", lambda *a, **k: (200, {"owner": True})
+    )
+
+    def fake_fleet(root, siteid, payload, allow_refresh=True):
+        fleet_calls.append(allow_refresh)
+        return {"fleet": True}
+
+    def check_state(response, pubkey_der=None):
+        return 3 if response.get("fleet") else None
+
+    monkeypatch.setattr(setup_core, "_fleet_v1r_command", fake_fleet)
+    monkeypatch.setattr(register_module, "_check_key_state", check_state)
+    result = setup_core.v1r_registration_status(
+        SetupV1rStatusRequest(
+            authpath=str(v1r_env), siteid="123", method="auto"
+        )
+    )
+    assert result.verified is True
+    assert result.state == 3
+    assert fleet_calls == [False]
+
+
 def test_v1r_status_auto_without_auth_files_uses_owner_error(v1r_env):
     _write_key(v1r_env)
     with pytest.raises(ValueError, match="Tesla login required"):

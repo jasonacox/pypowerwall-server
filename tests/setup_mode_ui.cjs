@@ -321,6 +321,26 @@ for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
     });
 }
 
+test('navigation is blocked while a configuration action is running', () => {
+    const previousBusy = state.configActionBusy;
+    const previousStep = state.step;
+    state.configActionBusy = true;
+    state.step = 2;
+    elements['global-message'].textContent = '';
+    elements['global-message'].className = '';
+    try {
+        openStep(3);
+        assert.equal(state.step, 2);
+        assert.match(
+            elements['global-message'].textContent,
+            /configuration action is still running/
+        );
+    } finally {
+        state.configActionBusy = previousBusy;
+        state.step = previousStep;
+    }
+});
+
 test('cloud and fleetapi modes do not send hidden host or port fields', () => {
     for (const mode of ['cloud', 'fleetapi']) {
         const { card, fields } = makeCard(mode);

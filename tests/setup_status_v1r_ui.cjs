@@ -1158,6 +1158,192 @@ test('checkAuth discards results when connection settings change', async () => {
     assert.equal(checkButton.disabled, false);
 });
 
+test('cloud auth action discards results when form context changes during request', async () => {
+    let resolveUse;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveUse = resolve;
+            }),
+    });
+    const cloudStart = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const cloudUse = {
+        disabled: false,
+        dataset: {},
+        textContent: "Use existing Cloud auth",
+    };
+    const phase = { className: "", textContent: "" };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        "[data-cloud-phase]": phase,
+        ".cloud-messages": {
+            innerHTML: "",
+            querySelectorAll() {
+                return [];
+            },
+        },
+        ".cloud-start": cloudStart,
+        ".cloud-use-existing": cloudUse,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return Object.entries(elements)
+                .filter(
+                    ([key, value]) =>
+                        key.startsWith(".") &&
+                        value &&
+                        typeof value === "object" &&
+                        "disabled" in value &&
+                        selector.includes(key)
+                )
+                .map(([, value]) => value);
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.useCloudAuth(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(cloudStart.disabled, true);
+    elements['[data-field="authpath"]'].value = "/other";
+    resolveUse({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "new@example.com",
+                authpath: "/other",
+                sites: [{ siteid: "99999", name: "Other" }],
+                siteid: "99999",
+                needs_site: false,
+                notes: ["Existing Cloud auth loaded."],
+            }),
+    });
+    await request;
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.equal(elements['[data-field="siteid"]'].value, "12345");
+    assert.match(
+        elements[".cloud-messages"].innerHTML,
+        /Connection settings changed/
+    );
+    assert.equal(phase.textContent, "Action required");
+    assert.equal(cloudStart.disabled, false);
+});
+
+test('generateKey discards results after context change or session reset', async () => {
+    let resolver;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolver = resolve;
+            }),
+    });
+    const { card, elements } = pollingCard({ keyPath: "/keys/custom.pem" });
+    card.dataset = {};
+    api.state.token = "token";
+
+    const first = api.generateKey(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    elements['[data-field="authpath"]'].value = "/other";
+    resolver({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                created: true,
+                private_key_path: "/keys/generated.pem",
+                public_key_path: "/keys/tedapi_rsa_public.der",
+                fingerprint: "abc",
+            }),
+    });
+    await first;
+    assert.equal(
+        elements['[data-field="rsa_key_path"]'].value,
+        "/keys/custom.pem"
+    );
+    assert.match(
+        elements[".v1r-register-status"].textContent,
+        /Connection settings changed/
+    );
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+
+    elements['[data-field="authpath"]'].value = "/data/auth";
+    elements[".v1r-register-status"].textContent = "";
+    elements["[data-v1r-phase]"].textContent = "";
+    const second = api.generateKey(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.resetSetupSession();
+    resolver({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                created: true,
+                private_key_path: "/keys/generated.pem",
+                public_key_path: "/keys/tedapi_rsa_public.der",
+                fingerprint: "abc",
+            }),
+    });
+    await second;
+    assert.equal(
+        elements['[data-field="rsa_key_path"]'].value,
+        "/keys/custom.pem"
+    );
+    assert.equal(
+        elements[".v1r-register-status"].textContent,
+        "Generating an RSA-4096 key…"
+    );
+    assert.equal(elements["[data-v1r-phase]"].textContent, "");
+});
+
+test('card busy covers auth and gateway buttons and stops active check polling', () => {
+    const { api } = harness();
+    const buttons = [
+        ".test-gateway",
+        ".generate-key",
+        ".cloud-start",
+        ".v1r-check",
+    ].map((selector) => ({
+        selector,
+        disabled: false,
+        dataset: {},
+        textContent: "Action",
+    }));
+    const elements = {
+        ".v1r-check": buttons[3],
+        ".v1r-status": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return buttons.filter((button) => selector.includes(button.selector));
+        },
+        _v1rCheckActive: true,
+    };
+
+    api.setGatewayActionBusy(card, true);
+    assert.equal(card._v1rCheckActive, false);
+    assert.match(
+        elements[".v1r-status"].textContent,
+        /Verification check stopped/
+    );
+    assert.ok(buttons.every((button) => button.disabled));
+    api.setGatewayActionBusy(card, false);
+    assert.ok(buttons.every((button) => !button.disabled));
+});
+
 test('validation is serialized and ignores stale results after edits', async () => {
     let resolveValidate;
     const elements = {

@@ -171,6 +171,15 @@
         if (readonlyPanel) readonlyPanel.hidden = true;
         const readonlyActions = $("config-readonly-actions");
         if (readonlyActions) readonlyActions.hidden = true;
+        resetConfigActionControls();
+        if ($("setup-intro")) {
+            setStep(1);
+        } else {
+            renderReadOnlyWarning();
+        }
+    }
+
+    function resetConfigActionControls() {
         const writeButton = $("write-yaml-config");
         if (writeButton) {
             writeButton.disabled = false;
@@ -182,11 +191,6 @@
         if (previewButton) previewButton.disabled = false;
         const deleteButton = $("delete-config");
         if (deleteButton) deleteButton.disabled = false;
-        if ($("setup-intro")) {
-            setStep(1);
-        } else {
-            renderReadOnlyWarning();
-        }
     }
 
     function beginConfigAction() {
@@ -1099,6 +1103,13 @@
 
     function openStep(step) {
         if (!Number.isInteger(step)) return;
+        if (state.configActionBusy) {
+            message(
+                "A configuration action is still running. Wait for it to finish.",
+                "warning"
+            );
+            return;
+        }
         if (step > 1 && !state.status) {
             message("Connect with the setup token first.", "warning");
             return;
@@ -1462,12 +1473,17 @@
     }
 
     function updateV1rMethodContext(card) {
-        const modeInput = card.querySelector('[data-field="mode"]');
-        const authpathInput = card.querySelector('[data-field="authpath"]');
-        const context =
-            (modeInput ? modeInput.value : "") +
-            "|" +
-            (authpathInput ? authpathInput.value.trim() : "");
+        const fieldValue = (selector) => {
+            const input = card.querySelector(selector);
+            return input ? input.value.trim() : "";
+        };
+        const context = [
+            fieldValue('[data-field="mode"]'),
+            fieldValue('[data-field="authpath"]'),
+            fieldValue('[data-field="email"]'),
+            fieldValue(".v1r-email"),
+            fieldValue('[data-field="rsa_key_path"]'),
+        ].join("|");
         if (
             card._v1rMethodContext !== undefined &&
             card._v1rMethodContext !== context &&
@@ -1690,21 +1706,34 @@
             container.innerHTML = '<div class="notice error">Tesla account email and auth path are required.</div>';
             return;
         }
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+            ".cloud-region",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setCloudPhase(card, "Action required", "error");
+            container.innerHTML =
+                '<div class="notice warning">Connection settings changed while starting the Tesla login. Run Start Tesla login again.</div>';
+            return true;
+        };
         try {
             try {
                 const existing = await api("/auth/status", {
                     method: "POST",
                     body: JSON.stringify({ mode: "cloud", authpath: authpath || null }),
                 });
-                if (!isAuthActionCurrent(card, action)) return;
+                if (authActionResult(card, action) === "stale") return;
+                if (contextChanged()) return;
                 if (existing.files && existing.files.auth) {
                     const overwrite = await confirmAction(
                         "Overwrite existing Cloud auth?",
                         "A Cloud auth file already exists in the selected auth path. Starting a new Tesla login replaces it.",
                         { mode: "caution", okLabel: "Overwrite" }
                     );
-                    if (!isAuthActionCurrent(card, action)) return;
+                    if (authActionResult(card, action) === "stale") return;
+                    if (contextChanged()) return;
                     if (!overwrite) {
                         setCloudPhase(card, "Existing auth kept", "warning");
                         container.innerHTML = '<div class="notice warning">Existing auth kept. Use "Use existing Cloud auth" to select its site.</div>';
@@ -1712,7 +1741,8 @@
                     }
                 }
             } catch {
-                if (!isAuthActionCurrent(card, action)) return;
+                if (authActionResult(card, action) === "stale") return;
+                if (contextChanged()) return;
                 // The start endpoint still performs its own auth-file handling.
             }
             container.innerHTML = '<div class="notice">Building the Tesla login URL…</div>';
@@ -1721,7 +1751,8 @@
                     method: "POST",
                     body: JSON.stringify({ email: email, authpath: authpath, region: region }),
                 });
-                if (!isAuthActionCurrent(card, action)) return;
+                if (authActionResult(card, action) === "stale") return;
+                if (contextChanged()) return;
                 card.querySelector(".cloud-link").innerHTML =
                     'Open this link, sign in, then copy the resulting callback URL:<br><a href="' +
                     escapeHtml(result.auth_url) +
@@ -1731,7 +1762,8 @@
                 setCloudPhase(card, "Login ready", "ok");
                 container.innerHTML = "";
             } catch (err) {
-                if (!isAuthActionCurrent(card, action)) return;
+                if (authActionResult(card, action) === "stale") return;
+                if (contextChanged()) return;
                 setCloudPhase(card, "Action required", "error");
                 container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
             }
@@ -1749,7 +1781,17 @@
             container.innerHTML = '<div class="notice error">Auth path is required.</div>';
             return;
         }
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setCloudPhase(card, "Action required", "error");
+            container.innerHTML =
+                '<div class="notice warning">Connection settings changed while checking the existing Tesla auth file. Run Use existing Cloud auth again.</div>';
+            return true;
+        };
         container.innerHTML = '<div class="notice">Checking the existing Tesla auth file…</div>';
         try {
             const result = await api("/auth/cloud/use", {
@@ -1757,7 +1799,8 @@
                 method: "POST",
                 body: JSON.stringify({ email: email || null, authpath: authpath }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             let changed = false;
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
                 changed = true;
@@ -1797,7 +1840,8 @@
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
@@ -1813,7 +1857,19 @@
             container.innerHTML = '<div class="notice error">Paste the callback URL first.</div>';
             return;
         }
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+            ".cloud-callback",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setCloudPhase(card, "Action required", "error");
+            container.innerHTML =
+                '<div class="notice warning">Connection settings changed while completing the Tesla login. Run Complete Tesla login again.</div>';
+            return true;
+        };
         container.innerHTML = '<div class="notice">Exchanging the Tesla authorization code…</div>';
         try {
             const result = await api("/auth/cloud/complete", {
@@ -1826,7 +1882,8 @@
                         null,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             card.querySelector(".cloud-callback").value = "";
             let changed = false;
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
@@ -1866,7 +1923,8 @@
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
@@ -1876,7 +1934,18 @@
 
     async function selectCloudSite(card, siteid) {
         const container = card.querySelector(".cloud-messages");
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setCloudPhase(card, "Action required", "error");
+            container.innerHTML =
+                '<div class="notice warning">Connection settings changed while selecting the site. Select the site again.</div>';
+            return true;
+        };
         try {
             await api("/auth/cloud/site", {
      timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
@@ -1887,12 +1956,14 @@
                     siteid: siteid,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             if (syncSiteIdFields(siteid, card)) markDirty();
             setCloudPhase(card, "Site selected", "ok");
             container.innerHTML = '<div class="notice success">Site ' + escapeHtml(siteid) + " selected.</div>";
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
@@ -1923,7 +1994,17 @@
     async function generateFleetKey(card) {
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const button = card.querySelector(".fleet-key");
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, ['[data-field="authpath"]']);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setFleetAuthStatus(
+                card,
+                "Auth path changed while generating the FleetAPI key. Run Generate PEM key again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Generating…");
         setFleetAuthStatus(card, "Generating the FleetAPI EC key pair…", "");
         try {
@@ -1932,7 +2013,8 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             const box = card.querySelector(".fleet-key-result");
             box.hidden = false;
             card.querySelector("[data-fleet-public-key]").textContent = result.public_key_pem;
@@ -1945,7 +2027,8 @@
             );
             setFleetPhase(card, "Key ready", result.created ? "ok" : "warning");
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setFleetAuthStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
@@ -1991,7 +2074,24 @@
             return;
         }
         const button = card.querySelector(".fleet-start");
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            ".fleet-client-id",
+            ".fleet-client-secret",
+            ".fleet-domain",
+            ".fleet-redirect",
+            ".fleet-region",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setFleetAuthStatus(
+                card,
+                "FleetAPI settings changed while starting setup. Run Verify and start setup again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Verifying…");
         setFleetAuthStatus(card, "Verifying the public key and registering the partner account…", "");
         setFleetPhase(card, "Partner setup", "");
@@ -2008,7 +2108,8 @@
                     region: region,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             const link = card.querySelector(".fleet-login-link");
             link.href = result.auth_url;
             link.hidden = false;
@@ -2020,7 +2121,8 @@
             );
             setFleetPhase(card, "Tesla sign-in", "warning");
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setFleetAuthStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
@@ -2037,7 +2139,20 @@
         }
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const button = card.querySelector(".fleet-complete");
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            ".fleet-callback",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setFleetCompleteStatus(
+                card,
+                "FleetAPI settings changed while completing login. Run Complete Tesla login again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Completing…");
         setFleetCompleteStatus(card, "Exchanging the FleetAPI authorization code…", "");
         try {
@@ -2049,7 +2164,8 @@
                     callback_url: callback,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             card.querySelector(".fleet-callback").value = "";
             clearFleetLoginUi(card);
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
@@ -2060,7 +2176,8 @@
             setFleetStatus(card, result.message, result.needs_site ? "warning" : "success");
             setFleetPhase(card, result.needs_site ? "Select site" : "Ready", result.needs_site ? "warning" : "ok");
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setFleetCompleteStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
@@ -2087,7 +2204,20 @@
 
     async function selectFleetSite(card, siteid, sites) {
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setFleetStatus(
+                card,
+                "Connection settings changed while selecting the FleetAPI site. Select the site again.",
+                "warning"
+            );
+            setFleetPhase(card, "Action required", "error");
+            return true;
+        };
         setFleetStatus(card, "Saving the FleetAPI site selection…", "");
         try {
             const result = await api("/fleetapi/site", {
@@ -2095,13 +2225,15 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null, siteid: siteid }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             if (syncSiteIdFields(siteid, card)) markDirty();
             renderFleetSites(card, sites);
             setFleetStatus(card, result.message, "success");
             setFleetPhase(card, "Site selected", "ok");
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setFleetStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
@@ -2154,21 +2286,6 @@
         ".check-auth",
     ].join(", ");
 
-    // The gateway bridge handles one setup connection reliably at a time.
-    // Serialize the read-only gateway actions so a second click cannot open a
-    // competing TLS session while the first action is still running.
-    function setGatewayActionBusy(card, busy) {
-        card.querySelectorAll(GATEWAY_ACTION_SELECTOR).forEach((button) => {
-            if (busy) {
-                if (!button.disabled) button.dataset.busyWasEnabled = "true";
-                button.disabled = true;
-            } else if (button.dataset.busyWasEnabled === "true") {
-                delete button.dataset.busyWasEnabled;
-                button.disabled = false;
-            }
-        });
-    }
-
     const AUTH_ACTION_SELECTOR = [
         ".cloud-start",
         ".cloud-use-existing",
@@ -2190,8 +2307,29 @@
         ".v1r-sites button",
     ].join(", ");
 
+    const CARD_ACTION_SELECTOR = [GATEWAY_ACTION_SELECTOR, AUTH_ACTION_SELECTOR].join(", ");
+
+    // The gateway bridge handles one setup connection reliably at a time.
+    // Serialize card actions so a second click cannot open a competing TLS
+    // session or overwrite the status of another action while it is running.
+    function setGatewayActionBusy(card, busy) {
+        if (busy) {
+            clearV1rPolling(card);
+            cancelV1rCheckPolling(card);
+        }
+        card.querySelectorAll(CARD_ACTION_SELECTOR).forEach((button) => {
+            if (busy) {
+                if (!button.disabled) button.dataset.busyWasEnabled = "true";
+                button.disabled = true;
+            } else if (button.dataset.busyWasEnabled === "true") {
+                delete button.dataset.busyWasEnabled;
+                button.disabled = false;
+            }
+        });
+    }
+
     function setAuthActionBusy(card, busy) {
-        card.querySelectorAll(AUTH_ACTION_SELECTOR).forEach((button) => {
+        card.querySelectorAll(CARD_ACTION_SELECTOR).forEach((button) => {
             if (busy) {
                 if (!button.disabled) button.dataset.authBusyWasEnabled = "true";
                 button.disabled = true;
@@ -2202,11 +2340,38 @@
         });
     }
 
-    function beginAuthAction(card) {
+    function authContextSnapshot(card, selectors) {
+        if (!selectors || !selectors.length) return null;
+        return JSON.stringify(
+            selectors.map((selector) => {
+                const input = card.querySelector(selector);
+                if (!input) return "";
+                if (input.files) {
+                    return Array.from(input.files)
+                        .map(
+                            (file) =>
+                                file.name + ":" + file.size + ":" + file.lastModified
+                        )
+                        .join(",");
+                }
+                return String(input.value == null ? "" : input.value).trim();
+            })
+        );
+    }
+
+    function beginAuthAction(card, selectors) {
+        clearV1rPolling(card);
+        cancelV1rCheckPolling(card);
         const seq = (card._authActionSeq = (card._authActionSeq || 0) + 1);
+        const action = {
+            seq,
+            sessionSeq: state.sessionSeq,
+            selectors: selectors || [],
+            snapshot: authContextSnapshot(card, selectors),
+        };
         card._authActionBusySeq = seq;
         setAuthActionBusy(card, true);
-        return { seq, sessionSeq: state.sessionSeq };
+        return action;
     }
 
     function isAuthActionCurrent(card, action) {
@@ -2216,6 +2381,18 @@
                 card._authActionSeq === action.seq &&
                 document.body.contains(card)
         );
+    }
+
+    function authActionResult(card, action) {
+        if (!isAuthActionCurrent(card, action)) return "stale";
+        if (
+            action.selectors &&
+            action.selectors.length &&
+            authContextSnapshot(card, action.selectors) !== action.snapshot
+        ) {
+            return "changed";
+        }
+        return "ok";
     }
 
     function endAuthAction(card, action) {
@@ -2361,13 +2538,27 @@
         const button = card.querySelector(".v1r-auth-upload");
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            ".v1r-auth-file",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setV1rAuthStatus(
+                card,
+                "Connection settings or the selected file changed while uploading the v1r auth file. Choose the file again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Uploading…");
         setV1rAuthStatus(card, "Reading and saving the Tesla login…", "");
         try {
             const authpath = card.querySelector('[data-field="authpath"]').value.trim();
             const content = await file.text();
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             const result = await api("/v1r/auth-file", {
                 method: "POST",
                 body: JSON.stringify({
@@ -2375,7 +2566,8 @@
                     content: content,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             fileInput.value = "";
             updateV1rFileSelection(card);
             clearV1rLoginUi(card);
@@ -2386,7 +2578,8 @@
             setV1rRegisterStatus(card, "Tesla login is ready. Register the v1r key.", "success");
             setV1rPhase(card, "Ready to register", "ok");
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
@@ -2408,7 +2601,21 @@
         const button = card.querySelector(".v1r-login");
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            ".v1r-email",
+            ".v1r-region",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setV1rAuthStatus(
+                card,
+                "Connection settings changed while starting the v1r Tesla login. Run Start Tesla login again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Starting…");
         setV1rAuthStatus(card, "Building the Tesla login URL…", "");
         setV1rPhase(card, "Tesla sign-in", "");
@@ -2421,7 +2628,8 @@
                     region: region,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             const link = card.querySelector(".v1r-login-link");
             link.href = result.auth_url;
             link.hidden = false;
@@ -2432,7 +2640,8 @@
                 "warning"
             );
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
@@ -2450,7 +2659,22 @@
         const button = card.querySelector(".v1r-complete");
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+            ".v1r-email",
+            ".v1r-callback",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setV1rAuthStatus(
+                card,
+                "Connection settings changed while completing the v1r Tesla login. Run Complete Tesla login again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Completing…");
         setV1rAuthStatus(card, "Exchanging the Tesla authorization code…", "");
         try {
@@ -2464,7 +2688,8 @@
                         null,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             card.querySelector(".v1r-callback").value = "";
             clearV1rLoginUi(card);
             let changed = false;
@@ -2489,7 +2714,8 @@
                 setV1rPhase(card, "Ready to register", "ok");
             }
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
@@ -2510,7 +2736,25 @@
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
         setV1rButtonBusy(card.querySelector(".v1r-check"), false);
-        const action = beginAuthAction(card);
+        const action = beginAuthAction(card, [
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+            '[data-field="rsa_key_path"]',
+            ".v1r-email",
+            '[data-field="email"]',
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            setV1rRegisterStatus(
+                card,
+                "Connection settings changed while registering the v1r key. Run Register again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+            if (card.dataset) delete card.dataset.v1rMethod;
+            updateV1rCheckVisibility(card);
+            return true;
+        };
         card.querySelector(".v1r-proof").hidden = true;
         card.querySelector(".v1r-check").hidden = true;
         setV1rButtonBusy(button, true, "Registering…");
@@ -2528,12 +2772,14 @@
                     rsa_key_path: rsaKeyPath || null,
                 }),
             });
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             if (card.dataset) card.dataset.v1rMethod = method;
             applyV1rResult(card, result);
             if (result.pending) startV1rPolling(card);
         } catch (err) {
-            if (!isAuthActionCurrent(card, action)) return;
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             if (card.dataset) {
                 if (previousMethod) {
                     card.dataset.v1rMethod = previousMethod;
@@ -2566,6 +2812,24 @@
         }
     }
 
+    function cancelV1rCheckPolling(card) {
+        const wasActive = card._v1rCheckActive === true;
+        clearV1rCheckPolling(card);
+        if (!wasActive) return;
+        card._v1rCheckActive = false;
+        if (typeof card.querySelector === "function") {
+            const button = card.querySelector(".v1r-check");
+            if (button) setV1rButtonBusy(button, false);
+            if (card.querySelector(".v1r-status")) {
+                setV1rStatus(
+                    card,
+                    "Verification check stopped. Run Check verification again.",
+                    "warning"
+                );
+            }
+        }
+    }
+
     function v1rStatusRequest(card) {
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const email = v1rEmailValue(card);
@@ -2588,7 +2852,7 @@
 
     function startV1rPolling(card) {
         clearV1rPolling(card);
-        clearV1rCheckPolling(card);
+        cancelV1rCheckPolling(card);
         const generation = card._v1rPollingGeneration;
         let remaining = 3;
         const current = () =>
@@ -2649,6 +2913,7 @@
             (card._v1rCheckGeneration || 0) === generation &&
             document.body.contains(card);
         if (!current()) return;
+        card._v1rCheckActive = true;
         const request = v1rStatusRequest(card);
         const button = card.querySelector(".v1r-check");
         if (first) {
@@ -2660,11 +2925,13 @@
             if (!current()) return;
             applyV1rResult(card, result, { readOnly: true });
             if (result.verified || result.timed_out || result.removed || result.needs_site) {
+                card._v1rCheckActive = false;
                 setV1rButtonBusy(button, false);
                 return;
             }
         } catch (err) {
             if (!current()) return;
+            card._v1rCheckActive = false;
             setV1rStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
             setV1rButtonBusy(button, false);
@@ -2672,6 +2939,7 @@
         }
         if (!current()) return;
         if (Date.now() >= deadline) {
+            card._v1rCheckActive = false;
             setV1rStatus(
                 card,
                 "Verification is still pending after 120 seconds. Check again.",
@@ -2771,6 +3039,23 @@
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".generate-key");
         const keyInput = card.querySelector('[data-field="rsa_key_path"]');
+        const sessionSeq = state.sessionSeq;
+        const snapshot = JSON.stringify([
+            card.querySelector('[data-field="mode"]').value,
+            card.querySelector('[data-field="authpath"]').value.trim(),
+            keyInput ? keyInput.value.trim() : "",
+        ]);
+        const contextChanged = () => {
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return "stale";
+            }
+            const current = JSON.stringify([
+                card.querySelector('[data-field="mode"]').value,
+                card.querySelector('[data-field="authpath"]').value.trim(),
+                keyInput ? keyInput.value.trim() : "",
+            ]);
+            return current === snapshot ? "ok" : "changed";
+        };
         container.innerHTML = "";
         setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Generating…");
@@ -2786,6 +3071,17 @@
                     rsa_key_path: rsaKeyPath || null,
                 }),
             });
+            const status = contextChanged();
+            if (status === "stale") return;
+            if (status === "changed") {
+                setV1rRegisterStatus(
+                    card,
+                    "Connection settings changed while generating the v1r key. Run Generate v1r key again.",
+                    "warning"
+                );
+                setV1rPhase(card, "Action required", "error");
+                return;
+            }
             if (keyInput && result.private_key_path) {
                 const changed =
                     keyInput.value !== String(result.private_key_path);
@@ -2803,6 +3099,17 @@
             );
             setV1rPhase(card, "Key ready", "ok");
         } catch (err) {
+            const status = contextChanged();
+            if (status === "stale") return;
+            if (status === "changed") {
+                setV1rRegisterStatus(
+                    card,
+                    "Connection settings changed while generating the v1r key. Run Generate v1r key again.",
+                    "warning"
+                );
+                setV1rPhase(card, "Action required", "error");
+                return;
+            }
             setV1rRegisterStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
@@ -3266,6 +3573,7 @@
 
     async function removeAuthorizedClient(card, fingerprint) {
         if (!fingerprint) return;
+        const sessionSeq = state.sessionSeq;
         const short = fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "");
         const confirmed = await confirmAction(
             "Remove authorized key?",
@@ -3276,6 +3584,9 @@
             { mode: "danger", okLabel: "Remove" }
         );
         if (!confirmed) {
+            return;
+        }
+        if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
             return;
         }
         const status = card.querySelector(".authorized-clients-status");
@@ -4387,6 +4698,10 @@
         if (!token) return;
         clearStatusRefresh();
         const sessionSeq = ++state.sessionSeq;
+        state.validationSeq += 1;
+        state.configActionBusy = false;
+        state.configActionSeq += 1;
+        resetConfigActionControls();
         state.token = token;
         storeSetupToken(token);
         message("");
@@ -4630,6 +4945,15 @@
 
     async function refreshStatus(options = {}) {
         const silent = options && options.silent === true;
+        if (state.configActionBusy) {
+            if (!silent) {
+                message(
+                    "A configuration action is still running. Wait for it to finish.",
+                    "warning"
+                );
+            }
+            return false;
+        }
         const sessionSeq = state.sessionSeq;
         try {
             const status = await api("/status");
