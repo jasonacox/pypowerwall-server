@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, v1rStatusRequest, startV1rPolling, pollV1rVerification, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, v1rStatusRequest, startV1rPolling, pollV1rVerification, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -95,6 +95,7 @@ function pollingCard(overrides = {}) {
     };
     const elements = {
         '[data-field="authpath"]': { value: values.authpath },
+        '[data-field="rsa_key_path"]': { value: '' },
         '.v1r-email': { value: values.email },
         '[data-field="siteid"]': { value: values.siteid },
         '.v1r-sites': { innerHTML: '' },
@@ -301,4 +302,94 @@ test('manual v1r polling still sends an empty site id like before', async () => 
 
     assert.equal(fetchCalls.length, 1);
     assert.equal(JSON.parse(fetchCalls[0].opts.body).siteid, '');
+});
+
+test('Check verification stays visible for unknown and verified v1r key states', () => {
+    const { api } = harness();
+    const { card, elements } = pollingCard();
+    const base = {
+        fingerprint: '9baf986162016ddd',
+        private_key_path: '/data/tedapi_rsa_private.pem',
+        needs_site: false,
+        sites: [],
+    };
+
+    api.applyV1rResult(card, {
+        ...base,
+        state: null,
+        message: 'No key state was reported. Check verification again.',
+    });
+    assert.equal(elements['.v1r-check'].hidden, false);
+    assert.equal(elements['.v1r-proof'].hidden, true);
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Check status');
+    assert.match(elements['.v1r-status'].textContent, /No key state was reported/);
+    assert.match(elements['.v1r-status'].textContent, /Fingerprint: 9baf986162016ddd/);
+
+    api.applyV1rResult(card, {
+        ...base,
+        state: 3,
+        verified: true,
+        pending: false,
+        message: 'Key is VERIFIED and ready for use.',
+    });
+    assert.equal(elements['.v1r-check'].hidden, false);
+    assert.equal(elements['.v1r-proof'].hidden, true);
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Verified');
+
+    api.applyV1rResult(card, {
+        ...base,
+        state: 1,
+        pending: true,
+        proof_hint: 'Physical proof instructions',
+        message: 'Key registered.',
+    });
+    assert.equal(elements['.v1r-check'].hidden, false);
+    assert.equal(elements['.v1r-proof'].hidden, false);
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Pending verification');
+
+    api.applyV1rResult(card, {
+        ...base,
+        state: null,
+        needs_site: true,
+        message: 'Select the Tesla energy site for this gateway, then register the key.',
+    });
+    assert.equal(elements['.v1r-check'].hidden, true);
+    assert.equal(elements['[data-v1r-phase]'].textContent, 'Select site');
+});
+
+test('Check verification visibility follows v1r mode and configured key path', () => {
+    const { api } = harness();
+    const makeCard = (mode, key) => {
+        const elements = {
+            '.v1r-check': { hidden: true },
+            '[data-field="mode"]': { value: mode },
+            '[data-field="rsa_key_path"]': { value: key },
+        };
+        return {
+            elements,
+            card: {
+                querySelector(selector) {
+                    return elements[selector] || null;
+                },
+            },
+        };
+    };
+
+    for (const mode of ['tedapi_v1r', 'hybrid', 'hybrid_fleetapi']) {
+        const { card, elements } = makeCard(mode, '/data/tedapi_rsa_private.pem');
+        api.updateV1rCheckVisibility(card);
+        assert.equal(elements['.v1r-check'].hidden, false, mode);
+    }
+    for (const [mode, key] of [
+        ['tedapi_v1r', ''],
+        ['local', '/data/tedapi_rsa_private.pem'],
+        ['cloud', '/data/tedapi_rsa_private.pem'],
+        ['tedapi', '/data/tedapi_rsa_private.pem'],
+    ]) {
+        const { card, elements } = makeCard(mode, key);
+        api.updateV1rCheckVisibility(card);
+        assert.equal(elements['.v1r-check'].hidden, true, `${mode}:${key}`);
+    }
+    const missing = { querySelector() { return null; } };
+    assert.doesNotThrow(() => api.updateV1rCheckVisibility(missing));
 });

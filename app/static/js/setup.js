@@ -1130,8 +1130,14 @@
         }
         const mode = card.querySelector('[data-field="mode"]');
         mode.addEventListener("change", () => updateModeFields(card));
-        card.addEventListener("input", () => updateEffectiveModeNote(card));
-        card.addEventListener("change", () => updateEffectiveModeNote(card));
+        card.addEventListener("input", () => {
+            updateEffectiveModeNote(card);
+            updateV1rCheckVisibility(card);
+        });
+        card.addEventListener("change", () => {
+            updateEffectiveModeNote(card);
+            updateV1rCheckVisibility(card);
+        });
         const refreshTitle = () => {
             const name = card.querySelector('[data-field="name"]').value.trim();
             const id = card.querySelector('[data-field="id"]').value.trim();
@@ -1274,6 +1280,17 @@
         note.hidden = !text;
     }
 
+    function updateV1rCheckVisibility(card) {
+        const button = card.querySelector(".v1r-check");
+        if (!button) return;
+        const modeInput = card.querySelector('[data-field="mode"]');
+        const keyInput = card.querySelector('[data-field="rsa_key_path"]');
+        const mode = modeInput ? modeInput.value : "";
+        const hasKey = Boolean(keyInput && keyInput.value.trim());
+        const v1rModes = ["tedapi_v1r", "hybrid", "hybrid_fleetapi"];
+        button.hidden = !(v1rModes.includes(mode) && hasKey);
+    }
+
     function updateModeFields(card) {
         const mode = card.querySelector('[data-field="mode"]').value;
         const description = card.querySelector("[data-mode-description]");
@@ -1332,6 +1349,7 @@
         cloudAuth.hidden = !cloudControlModes.includes(mode);
         const v1rRegistration = card.querySelector("[data-v1r-registration]");
         if (v1rRegistration) v1rRegistration.hidden = !v1rModes.includes(mode);
+        updateV1rCheckVisibility(card);
         const fleetRegistration = card.querySelector("[data-fleet-registration]");
         if (fleetRegistration) fleetRegistration.hidden = !fleetControlModes.includes(mode);
         const help = card.querySelector("[data-mode-help]");
@@ -1856,7 +1874,13 @@
         const proof = card.querySelector(".v1r-proof");
         proof.hidden = !(result.pending && result.proof_hint);
         proof.textContent = result.proof_hint || "";
-        card.querySelector(".v1r-check").hidden = !result.pending;
+        const check = card.querySelector(".v1r-check");
+        if (check) {
+            const hasKey = Boolean(
+                result.fingerprint || result.private_key_path || result.pending
+            );
+            check.hidden = Boolean(result.needs_site) || !hasKey;
+        }
         if (result.needs_site) {
             setV1rStatus(card, "", "");
             setV1rRegisterStatus(card, result.message || "", "warning");
@@ -2223,6 +2247,7 @@
                 body: JSON.stringify({ authpath: authpath || null }),
             });
             card.querySelector('[data-field="rsa_key_path"]').value = result.private_key_path;
+            updateV1rCheckVisibility(card);
             markDirty();
             setV1rRegisterStatus(
                 card,
