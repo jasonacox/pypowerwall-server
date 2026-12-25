@@ -35,6 +35,7 @@
         validationSeq: 0,
         configActionBusy: false,
         configActionSeq: 0,
+        scanSeq: 0,
     };
 
     function motionBehavior() {
@@ -116,6 +117,7 @@
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
+        state.scanSeq += 1;
         clearStatusRefresh();
         if (state.dependencyTimer && typeof window.clearTimeout === "function") {
             window.clearTimeout(state.dependencyTimer);
@@ -191,6 +193,11 @@
         if (previewButton) previewButton.disabled = false;
         const deleteButton = $("delete-config");
         if (deleteButton) deleteButton.disabled = false;
+        const scanButton = $("scan-gateways");
+        if (scanButton) {
+            scanButton.disabled = false;
+            scanButton.textContent = "Scan network";
+        }
     }
 
     function beginConfigAction() {
@@ -1101,15 +1108,18 @@
         window.scrollTo({ top: 0, behavior: motionBehavior() });
     }
 
+    function blockConfigActionNavigation() {
+        if (!state.configActionBusy) return false;
+        message(
+            "A configuration action is still running. Wait for it to finish.",
+            "warning"
+        );
+        return true;
+    }
+
     function openStep(step) {
         if (!Number.isInteger(step)) return;
-        if (state.configActionBusy) {
-            message(
-                "A configuration action is still running. Wait for it to finish.",
-                "warning"
-            );
-            return;
-        }
+        if (blockConfigActionNavigation()) return;
         if (step > 1 && !state.status) {
             message("Connect with the setup token first.", "warning");
             return;
@@ -2850,16 +2860,43 @@
         });
     }
 
+    function v1rStatusContext(card) {
+        const fieldValue = (selector) => {
+            const input = card.querySelector(selector);
+            return input ? input.value.trim() : "";
+        };
+        return JSON.stringify([
+            v1rMethodForCard(card),
+            fieldValue('[data-field="authpath"]'),
+            v1rEmailValue(card),
+            fieldValue('[data-field="siteid"]'),
+            fieldValue('[data-field="rsa_key_path"]'),
+        ]);
+    }
+
     function startV1rPolling(card) {
         clearV1rPolling(card);
         cancelV1rCheckPolling(card);
         const generation = card._v1rPollingGeneration;
+        const contextSnapshot = v1rStatusContext(card);
         let remaining = 3;
         const current = () =>
             card._v1rPollingGeneration === generation &&
             document.body.contains(card);
+        const contextChanged = () => v1rStatusContext(card) !== contextSnapshot;
+        const stopForContext = () => {
+            setV1rRegisterStatus(
+                card,
+                "Automatic status check stopped because connection settings changed. Use Check verification.",
+                "warning"
+            );
+        };
         const tick = async () => {
             if (!current() || remaining <= 0) return;
+            if (contextChanged()) {
+                stopForContext();
+                return;
+            }
             remaining -= 1;
             const siteid = card.querySelector('[data-field="siteid"]').value.trim();
             if (!siteid) return;
@@ -2867,12 +2904,20 @@
             try {
                 const result = await request;
                 if (!current()) return;
+                if (contextChanged()) {
+                    stopForContext();
+                    return;
+                }
                 applyV1rResult(card, result, { readOnly: true });
                 if (result.verified || result.timed_out || result.removed || result.needs_site) {
                     return;
                 }
             } catch {
                 if (!current()) return;
+                if (contextChanged()) {
+                    stopForContext();
+                    return;
+                }
                 setV1rRegisterStatus(
                     card,
                     "Automatic status check failed; use Check verification.",
@@ -2881,6 +2926,10 @@
                 return;
             }
             if (remaining > 0 && current()) {
+                if (contextChanged()) {
+                    stopForContext();
+                    return;
+                }
                 card._v1rPollTimer = setTimeout(tick, 5000);
             }
         };
@@ -2900,22 +2949,47 @@
             card,
             Date.now() + 120000,
             true,
-            card._v1rCheckGeneration
+            card._v1rCheckGeneration,
+            v1rStatusContext(card)
         );
     }
 
-    async function pollV1rVerification(card, deadline, first, generation) {
+    async function pollV1rVerification(
+        card,
+        deadline,
+        first,
+        generation,
+        contextSnapshot
+    ) {
         if (!document.body.contains(card)) return;
         if (generation === undefined) {
             generation = card._v1rCheckGeneration || 0;
         }
+        if (contextSnapshot === undefined) {
+            contextSnapshot = v1rStatusContext(card);
+        }
         const current = () =>
             (card._v1rCheckGeneration || 0) === generation &&
             document.body.contains(card);
+        const contextChanged = () => v1rStatusContext(card) !== contextSnapshot;
+        const button = card.querySelector(".v1r-check");
+        const stopForContext = () => {
+            card._v1rCheckActive = false;
+            setV1rButtonBusy(button, false);
+            setV1rStatus(
+                card,
+                "Connection settings changed while checking verification. Run Check verification again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+        };
         if (!current()) return;
+        if (contextChanged()) {
+            stopForContext();
+            return;
+        }
         card._v1rCheckActive = true;
         const request = v1rStatusRequest(card);
-        const button = card.querySelector(".v1r-check");
         if (first) {
             setV1rButtonBusy(button, true, "Checking…");
             setV1rStatus(card, "Checking key verification…", "");
@@ -2923,6 +2997,10 @@
         try {
             const result = await request;
             if (!current()) return;
+            if (contextChanged()) {
+                stopForContext();
+                return;
+            }
             applyV1rResult(card, result, { readOnly: true });
             if (result.verified || result.timed_out || result.removed || result.needs_site) {
                 card._v1rCheckActive = false;
@@ -2931,6 +3009,10 @@
             }
         } catch (err) {
             if (!current()) return;
+            if (contextChanged()) {
+                stopForContext();
+                return;
+            }
             card._v1rCheckActive = false;
             setV1rStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
@@ -2938,6 +3020,10 @@
             return;
         }
         if (!current()) return;
+        if (contextChanged()) {
+            stopForContext();
+            return;
+        }
         if (Date.now() >= deadline) {
             card._v1rCheckActive = false;
             setV1rStatus(
@@ -2955,7 +3041,8 @@
                     card,
                     deadline,
                     false,
-                    generation
+                    generation,
+                    contextSnapshot
                 ),
             10000
         );
@@ -3540,6 +3627,15 @@
         status.textContent = details
             ? "Reading descriptions and public keys…"
             : "Reading authorized keys…";
+        const snapshot = gatewayFormSnapshot(card);
+        const contextChanged = () => gatewayFormSnapshot(card) !== snapshot;
+        const warnContext = () => {
+            status.className = "authorized-clients-status warning";
+            status.textContent =
+                "Gateway settings changed while reading authorized keys. Refresh keys again.";
+            phase.className = "status-pill error";
+            phase.textContent = "Action required";
+        };
         try {
             const result = await api(
                 "/v1r/clients?details=" + (details ? "true" : "false"),
@@ -3552,9 +3648,17 @@
             if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
                 return;
             }
+            if (contextChanged()) {
+                warnContext();
+                return;
+            }
             renderAuthorizedClients(card, result);
         } catch (err) {
             if (card._authorizedClientsSeq !== seq || !document.body.contains(card)) {
+                return;
+            }
+            if (contextChanged()) {
+                warnContext();
                 return;
             }
             status.className = "authorized-clients-status error";
@@ -3574,6 +3678,7 @@
     async function removeAuthorizedClient(card, fingerprint) {
         if (!fingerprint) return;
         const sessionSeq = state.sessionSeq;
+        const snapshot = gatewayFormSnapshot(card);
         const short = fingerprint.slice(0, 24) + (fingerprint.length > 24 ? "…" : "");
         const confirmed = await confirmAction(
             "Remove authorized key?",
@@ -3590,6 +3695,16 @@
             return;
         }
         const status = card.querySelector(".authorized-clients-status");
+        const phase = card.querySelector("[data-authorized-clients-phase]");
+        const contextChanged = () => gatewayFormSnapshot(card) !== snapshot;
+        if (contextChanged()) {
+            status.className = "authorized-clients-status warning";
+            status.textContent =
+                "Gateway settings changed before removing the authorized key. Refresh keys and try again.";
+            phase.className = "status-pill error";
+            phase.textContent = "Action required";
+            return;
+        }
         const details = card.querySelector(".authorized-clients-details").checked;
         const seq = card._authorizedClientsSeq || 0;
         setGatewayActionBusy(card, true);
@@ -3610,6 +3725,14 @@
             if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
                 return;
             }
+            if (contextChanged()) {
+                status.className = "authorized-clients-status warning";
+                status.textContent =
+                    "Gateway settings changed while removing the authorized key. Refresh keys to verify the result.";
+                phase.className = "status-pill warning";
+                phase.textContent = "Unconfirmed";
+                return;
+            }
             renderAuthorizedClients(card, result);
             status.className =
                 "authorized-clients-status " + (result.removed ? "success" : "warning");
@@ -3618,11 +3741,18 @@
                 (result.removed
                     ? "Authorized key removed."
                     : "Removal was not confirmed; re-check the list before retrying.");
-            const phase = card.querySelector("[data-authorized-clients-phase]");
             phase.className = "status-pill " + (result.removed ? "ok" : "warning");
             phase.textContent = result.removed ? "Removed" : "Unconfirmed";
         } catch (err) {
             if ((card._authorizedClientsSeq || 0) !== seq || !document.body.contains(card)) {
+                return;
+            }
+            if (contextChanged()) {
+                status.className = "authorized-clients-status warning";
+                status.textContent =
+                    "Gateway settings changed while removing the authorized key. Refresh keys to verify the result.";
+                phase.className = "status-pill warning";
+                phase.textContent = "Unconfirmed";
                 return;
             }
             status.className = "authorized-clients-status error";
@@ -4406,6 +4536,7 @@
     }
 
     function renderReview() {
+        if (state.configActionBusy) return;
         state.validationSeq += 1;
         const request = buildRequest();
         $("review-json").textContent = JSON.stringify(maskedRequest(request), null, 2);
@@ -4701,6 +4832,7 @@
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
+        state.scanSeq += 1;
         resetConfigActionControls();
         state.token = token;
         storeSetupToken(token);
@@ -5032,6 +5164,8 @@
         const button = $("scan-gateways");
         const status = $("scan-status");
         const cidr = $("scan-cidr").value.trim();
+        const sessionSeq = state.sessionSeq;
+        const seq = (state.scanSeq = (state.scanSeq || 0) + 1);
         setV1rButtonBusy(button, true, "Scanning…");
         status.className = "hint";
         status.textContent = "Scanning the private network…";
@@ -5042,12 +5176,20 @@
                 method: "POST",
                 body: JSON.stringify({ cidr: cidr || null }),
             });
+            if (seq !== state.scanSeq || sessionSeq !== state.sessionSeq) {
+                return;
+            }
             renderScanResults(result);
         } catch (err) {
+            if (seq !== state.scanSeq || sessionSeq !== state.sessionSeq) {
+                return;
+            }
             status.className = "hint error";
             status.textContent = err.message;
         } finally {
-            setV1rButtonBusy(button, false);
+            if (seq === state.scanSeq) {
+                setV1rButtonBusy(button, false);
+            }
         }
     }
 
@@ -5078,6 +5220,7 @@
         });
         $("scan-gateways").addEventListener("click", scanNetwork);
         $("continue-to-gateways").addEventListener("click", () => {
+            if (blockConfigActionNavigation()) return;
             if (!state.status) return;
             if (!state.gatewaysRendered) {
                 renderGateways();
@@ -5085,6 +5228,7 @@
             setStep(2);
         });
         $("continue-to-settings").addEventListener("click", () => {
+            if (blockConfigActionNavigation()) return;
             if (!state.schema) return;
             if (!state.settingsRendered) {
                 renderSettings();
@@ -5126,7 +5270,10 @@
             gatewayList.addEventListener("input", handleGatewayFieldEdit);
             gatewayList.addEventListener("change", handleGatewayFieldEdit);
         }
-        $("continue-to-review").addEventListener("click", renderReview);
+        $("continue-to-review").addEventListener("click", () => {
+            if (blockConfigActionNavigation()) return;
+            renderReview();
+        });
         $("validate-config").addEventListener("click", validateConfig);
         $("save-config").addEventListener("click", () => saveConfig());
         document.querySelectorAll("[data-back]").forEach((button) => {
@@ -5174,6 +5321,22 @@
             showStatus("Paste the Refresh Token first.", "error");
             return;
         }
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+            ".cloud-refresh-token",
+            ".cloud-access-token",
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            showStatus(
+                "Tesla login settings or tokens changed while saving the pasted tokens. Paste the tokens again.",
+                "warning"
+            );
+            setCloudPhase(card, "Action required", "error");
+            return true;
+        };
         setV1rButtonBusy(button, true, "Saving.");
         showStatus("Saving the pasted tokens.", "");
         try {
@@ -5187,6 +5350,8 @@
                     access_token: access.value.trim() || null,
                 }),
             });
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             refresh.value = "";
             access.value = "";
             let changed = false;
@@ -5201,9 +5366,12 @@
             setCloudPhase(card, "Tokens saved", "ok");
             showStatus(result.message, "success");
         } catch (err) {
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             showStatus(err.message, "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -5227,12 +5395,34 @@
             showStatus("The selected auth file is too large.", "error");
             return;
         }
+        const fileSelector = isFleet ? ".fleet-auth-file" : ".cloud-auth-file";
+        const action = beginAuthAction(card, [
+            '[data-field="email"]',
+            '[data-field="authpath"]',
+            '[data-field="siteid"]',
+            fileSelector,
+        ]);
+        const contextChanged = () => {
+            if (authActionResult(card, action) !== "changed") return false;
+            showStatus(
+                "Connection settings or the selected file changed while importing the auth file. Choose the file again.",
+                "warning"
+            );
+            if (isFleet) {
+                setFleetPhase(card, "Action required", "error");
+            } else {
+                setCloudPhase(card, "Action required", "error");
+            }
+            return true;
+        };
         setV1rButtonBusy(button, true, "Importing…");
         showStatus("Importing the auth file…", "");
         try {
             const authpath = card.querySelector('[data-field="authpath"]').value.trim();
             const siteid = card.querySelector('[data-field="siteid"]').value.trim();
             const content = await file.text();
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             const result = await api("/auth/file", {
                 method: "POST",
                 body: JSON.stringify({
@@ -5242,6 +5432,8 @@
                     content: content,
                 }),
             });
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             fileInput.value = "";
             updateAuthFileSelection(
                 card,
@@ -5266,9 +5458,12 @@
                 setCloudPhase(card, "Config imported", "ok");
             }
         } catch (err) {
+            if (authActionResult(card, action) === "stale") return;
+            if (contextChanged()) return;
             showStatus(err.message, "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 })();

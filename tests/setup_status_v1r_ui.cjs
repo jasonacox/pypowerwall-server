@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, generateKey, checkAuth, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, validateConfig, markDirty, saveConfig, resetSetupSession, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, resetSetupSession, scanNetwork, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -1342,6 +1342,347 @@ test('card busy covers auth and gateway buttons and stops active check polling',
     assert.ok(buttons.every((button) => button.disabled));
     api.setGatewayActionBusy(card, false);
     assert.ok(buttons.every((button) => !button.disabled));
+});
+
+test('cloud token import is mutually busy and discards changed context', async () => {
+    let resolveTokens;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveTokens = resolve;
+            }),
+    });
+    const tokenButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Save pasted tokens",
+    };
+    const startButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const refresh = { value: "rt-value" };
+    const access = { value: "" };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-refresh-token": refresh,
+        ".cloud-access-token": access,
+        ".cloud-token-status": { className: "", textContent: "" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-token-import": tokenButton,
+        ".cloud-start": startButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return [tokenButton, startButton].filter((button) =>
+                selector.includes(
+                    button === tokenButton
+                        ? ".cloud-token-import"
+                        : ".cloud-start"
+                )
+            );
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.importCloudTokens(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(tokenButton.disabled, true);
+    assert.equal(startButton.disabled, true);
+    refresh.value = "rt-changed";
+    resolveTokens({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "new@example.com",
+                siteid: "99999",
+                needs_site: false,
+                message: "Saved tokens.",
+            }),
+    });
+    await request;
+    assert.equal(refresh.value, "rt-changed");
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Action required");
+    assert.match(elements[".cloud-token-status"].textContent, /changed/);
+    assert.equal(tokenButton.disabled, false);
+    assert.equal(startButton.disabled, false);
+});
+
+test('cloud auth file import discards changed context and keeps the file selection', async () => {
+    let resolveImport;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveImport = resolve;
+            }),
+    });
+    const fileInput = {
+        value: "C:\\fakepath\\first.auth",
+        files: [
+            {
+                name: "first.auth",
+                size: 3,
+                lastModified: 1,
+                text: async () => "{}",
+            },
+        ],
+    };
+    const uploadButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Import Cloud auth file",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-auth-file": fileInput,
+        ".cloud-import-status": { className: "", textContent: "" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-auth-upload": uploadButton,
+        ".cloud-auth-file-button": { disabled: false, dataset: {} },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".cloud-auth-upload") ||
+                selector.includes(".cloud-auth-file-button")
+                ? selector.includes(".cloud-auth-upload")
+                    ? [uploadButton]
+                    : [elements[".cloud-auth-file-button"]]
+                : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    const request = api.uploadAuthFile(card, "cloud");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fileInput.value = "C:\\fakepath\\second.auth";
+    fileInput.files = [
+        {
+            name: "second.auth",
+            size: 3,
+            lastModified: 2,
+            text: async () => "{}",
+        },
+    ];
+    resolveImport({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "new@example.com",
+                siteid: "99999",
+                needs_site: false,
+                message: "Imported Cloud auth.",
+            }),
+    });
+    await request;
+    assert.equal(fileInput.value, "C:\\fakepath\\second.auth");
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Action required");
+    assert.match(elements[".cloud-import-status"].textContent, /changed/);
+    assert.equal(uploadButton.disabled, false);
+});
+
+test('Check verification polling stops when its context changes', async () => {
+    let resolveStatus;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveStatus = resolve;
+            }),
+    });
+    const { card, elements } = pollingCard();
+
+    const request = api.checkV1rKey(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(elements[".v1r-check"].disabled, true);
+    elements['[data-field="siteid"]'].value = "99999";
+    resolveStatus({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 3,
+                state_name: "VERIFIED",
+                verified: true,
+                pending: false,
+                timed_out: false,
+                removed: false,
+                needs_site: false,
+                sites: [],
+                siteid: "12345",
+                fingerprint: "abc",
+                private_key_path: "/data/tedapi_rsa_private.pem",
+                message: "Key is VERIFIED and ready for use.",
+            }),
+    });
+    await request;
+    assert.match(
+        elements[".v1r-status"].textContent,
+        /Connection settings changed/
+    );
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+    assert.equal(elements[".v1r-check"].disabled, false);
+});
+
+test('automatic v1r polling stops when its context changes', async () => {
+    let resolveStatus;
+    const { api, timers } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveStatus = resolve;
+            }),
+    });
+    const { card, elements } = pollingCard();
+
+    api.startV1rPolling(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    elements['[data-field="authpath"]'].value = "/other";
+    resolveStatus({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 1,
+                state_name: "PENDING",
+                verified: false,
+                pending: true,
+                timed_out: false,
+                removed: false,
+                needs_site: false,
+                sites: [],
+                siteid: "12345",
+                fingerprint: "abc",
+                private_key_path: "/data/tedapi_rsa_private.pem",
+                message: "Key registered.",
+            }),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.match(
+        elements[".v1r-register-status"].textContent,
+        /Automatic status check stopped/
+    );
+    assert.equal(
+        timers.filter((timer) => timer.delay === 5000).length,
+        0
+    );
+});
+
+test('authorized-client refresh discards results when gateway settings change', async () => {
+    let resolveRequest;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRequest = resolve;
+            }),
+        querySelectorAll: () => [],
+    });
+    const refreshButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Refresh keys",
+    };
+    const detailsToggle = { disabled: false, checked: false };
+    const elements = {
+        '.authorized-clients-refresh': refreshButton,
+        '.authorized-clients-details': detailsToggle,
+        '.authorized-clients-status': { className: '', textContent: '' },
+        '[data-authorized-clients-phase]': { className: '', textContent: '' },
+        '.authorized-clients-list': { innerHTML: '' },
+        '[data-field="mode"]': { value: "tedapi_v1r" },
+        '[data-field="host"]': { value: "192.168.1.10" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll() {
+            return [];
+        },
+        dataset: {},
+    };
+
+    const request = api.refreshAuthorizedClients(card, false);
+    assert.equal(refreshButton.disabled, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    elements['[data-field="host"]'].value = "192.168.1.20";
+    resolveRequest({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                clients: [{ fingerprint: "a".repeat(64), current_key: false }],
+                details: false,
+            }),
+    });
+    await request;
+    assert.equal(elements['.authorized-clients-list'].innerHTML, "");
+    assert.match(
+        elements['.authorized-clients-status'].textContent,
+        /Gateway settings changed/
+    );
+    assert.equal(elements['[data-authorized-clients-phase]'].textContent, "Action required");
+    assert.equal(refreshButton.disabled, false);
+});
+
+test('scan results are ignored after a session reset', async () => {
+    let resolveScan;
+    const scanButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Scan network",
+    };
+    const scanStatus = { className: "hint", textContent: "" };
+    const scanResults = { innerHTML: "" };
+    const elements = {
+        "scan-gateways": scanButton,
+        "scan-status": scanStatus,
+        "scan-results": scanResults,
+        "scan-cidr": { value: "" },
+    };
+    const { api } = harness({
+        elements,
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveScan = resolve;
+            }),
+    });
+    api.state.token = "token";
+
+    const request = api.scanNetwork();
+    assert.equal(scanButton.disabled, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    api.resetSetupSession();
+    resolveScan({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                message: "Found 1 gateway",
+                gateways: [{ ip: "192.168.1.50" }],
+            }),
+    });
+    await request;
+    assert.equal(scanResults.innerHTML, "");
+    assert.doesNotMatch(scanStatus.textContent, /Found 1 gateway/);
+    assert.equal(scanButton.disabled, false);
+    assert.equal(scanButton.textContent, "Scan network");
 });
 
 test('validation is serialized and ignores stale results after edits', async () => {
