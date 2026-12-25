@@ -71,7 +71,8 @@ async def test_damaged_file_is_kept_and_history_restarts(tmp_path, damage):
 
 
 @pytest.mark.asyncio
-async def test_query_that_finds_damage_starts_recovery(tmp_path):
+@pytest.mark.parametrize("found_by", ["chart", "status"])
+async def test_query_that_finds_damage_starts_recovery(tmp_path, found_by):
     """Damage in old rows breaks the charts while new samples still save."""
     path = tmp_path / "ts.db"
     await _healthy_file(path, 2000, start=-3000)
@@ -90,13 +91,44 @@ async def test_query_that_finds_damage_starts_recovery(tmp_path):
     try:
         await _record(store, 1)
         assert store._write_failures == 0  # recording doesn't notice
-        with pytest.raises(sqlite3.DatabaseError):
-            await store.get_samples(limit=10_000)
+        if found_by == "status":
+            await store.status()  # hides the error from its caller
+        else:
+            with pytest.raises(sqlite3.DatabaseError):
+                await store.get_samples(limit=10_000)
         await _record(store, 3)
         assert len(_kept(tmp_path)) == 1
         assert (await store.get_samples(limit=10_000))["count"] == 3
     finally:
         await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_query_on_the_writer_connection_notes_damage(tmp_path):
+    """Without a read-only connection, a query that fails to open the file and
+    returns an empty result still starts recovery."""
+    path = tmp_path / "ts.db"
+    _garbage(path)
+    store = TimeSeriesStore(str(path))
+    store._read_unavailable = True
+    try:
+        assert (await store.get_samples())["samples"] == []
+        assert store._damaged
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_second_damaged_copy_does_not_replace_the_first(tmp_path):
+    path = tmp_path / "ts.db"
+    contents = set()
+    for _ in range(2):  # both within a second
+        _garbage(path)
+        contents.add(path.read_bytes())
+        store = TimeSeriesStore(str(path))
+        await _record(store, 2)
+        await store.stop()
+    assert {(tmp_path / name).read_bytes() for name in _kept(tmp_path)} == contents
 
 
 @pytest.mark.asyncio

@@ -609,8 +609,13 @@ class TimeSeriesStore:
                 if conn is not None:
                     yield lambda: conn
                     return
+
+        def writer_conn() -> sqlite3.Connection:
+            with self._watch_for_damage():  # callers may handle the error
+                return self._ensure_conn()
+
         with self._lock, self._watch_for_damage():
-            yield self._ensure_conn
+            yield writer_conn
 
     @contextmanager
     def _watch_for_damage(self) -> Iterator[None]:
@@ -826,7 +831,7 @@ class TimeSeriesStore:
             if self._file_is_sound():
                 return  # a passing read error: the next write reopens it
             path = Path(self._db_path)
-            kept = f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}"
+            kept = f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S-%f}"
             try:
                 copies = [
                     p
@@ -863,7 +868,8 @@ class TimeSeriesStore:
         """Full SQLite check on a fresh connection. Caller holds the locks."""
         conn = None
         try:
-            conn = sqlite3.connect(self._db_path, timeout=10.0)
+            # Short wait: recording and queries are held up meanwhile
+            conn = sqlite3.connect(self._db_path, timeout=2.0)
             return conn.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok"
         except sqlite3.Error as e:
             return not _is_damage(e)
@@ -1966,6 +1972,7 @@ class TimeSeriesStore:
                         ).fetchall()
                     ]
                 except sqlite3.Error as e:
+                    self._note_damage(e)
                     logger.debug("TimeSeriesStore status query failed: %s", e)
         return {
             "enabled": True,
