@@ -312,11 +312,12 @@
         return false;
     }
 
-    function rememberSavedGatewayIds(gateways) {
+    function rememberSavedGatewayIds(gateways, cards) {
         const savedIds = (gateways || []).map((gateway) =>
             gateway && gateway.id ? String(gateway.id) : ""
         );
-        document.querySelectorAll(".gateway-card").forEach((card, index) => {
+        const targets = cards || Array.from(document.querySelectorAll(".gateway-card"));
+        targets.forEach((card, index) => {
             const input = card.querySelector('[data-field="id"]');
             const id = savedIds[index] || (input ? input.value.trim() : "");
             if (id) card.dataset.originalId = id;
@@ -5052,6 +5053,9 @@
             state.savedSnapshot = null;
             try {
                 const payload = buildRequest();
+                const payloadCards = Array.from(
+                    document.querySelectorAll(".gateway-card")
+                );
                 const result = await api("/configure", {
                     method: "POST",
                     body: JSON.stringify(
@@ -5112,7 +5116,7 @@
                 }
                 renderStatus();
                 if (changedDuringSave) {
-                    rememberSavedGatewayIds(payload.gateways);
+                    rememberSavedGatewayIds(payload.gateways, payloadCards);
                     updateReviewJson();
                     state.validated = false;
                     saveButton.disabled = true;

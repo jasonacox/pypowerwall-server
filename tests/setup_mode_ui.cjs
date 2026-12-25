@@ -566,6 +566,30 @@ test('saved gateway IDs become the next original IDs', () => {
     assert.equal(card.dataset.originalId, 'new-id');
 });
 
+test('saved gateway IDs use the captured payload cards', () => {
+    const makeCard = (value) => ({
+        dataset: {},
+        querySelector(selector) {
+            return selector === '[data-field="id"]' ? { value } : null;
+        },
+    });
+    const first = makeCard('renamed-first');
+    const second = makeCard('second');
+    const added = makeCard('added');
+    gatewayCards = [added];
+    try {
+        rememberSavedGatewayIds(
+            [{ id: 'saved-first' }, { id: 'saved-second' }],
+            [first, second]
+        );
+    } finally {
+        gatewayCards = [];
+    }
+    assert.equal(first.dataset.originalId, 'saved-first');
+    assert.equal(second.dataset.originalId, 'saved-second');
+    assert.equal(added.dataset.originalId, undefined);
+});
+
 test('blank new gateway skips advisory dependency validation', async () => {
     const previousStatus = state.status;
     const previousStep = state.step;

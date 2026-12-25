@@ -12,6 +12,7 @@ from app.config import settings
 from app.core import setup as setup_core
 from app.models.setup import (
     SetupCloudAuthCompleteRequest,
+    SetupFleetKeyRequest,
     SetupV1rRegisterRequest,
     SetupV1rSite,
     SetupV1rStatusRequest,
@@ -831,6 +832,39 @@ def test_action_lock_keys_resolve_symlinks(tmp_path, monkeypatch):
     assert setup_core._v1r_key_action_key(alias_key) == setup_core._v1r_key_action_key(
         real_key
     )
+
+
+def test_key_generation_uses_atomic_replace(tmp_path, monkeypatch):
+    replacements = []
+    real_replace = setup_core.os.replace
+
+    def tracking_replace(source, destination):
+        replacements.append((Path(source), Path(destination)))
+        return real_replace(source, destination)
+
+    monkeypatch.setattr(setup_core.os, "replace", tracking_replace)
+    auth = tmp_path / "auth"
+    auth.mkdir()
+    custom = tmp_path / "keys" / "custom.pem"
+    v1r_result = setup_core.v1r_key(str(auth), str(custom))
+    destinations = [destination for _, destination in replacements]
+    assert Path(v1r_result["private_key_path"]) in destinations
+    assert Path(v1r_result["public_key_path"]) in destinations
+    assert not [
+        entry for entry in custom.parent.iterdir() if entry.name.endswith(".tmp")
+    ]
+
+    fleet_root = tmp_path / "fleet"
+    fleet_root.mkdir()
+    fleet_result = setup_core.fleet_generate_key(
+        SetupFleetKeyRequest(authpath=str(fleet_root))
+    )
+    destinations = [destination for _, destination in replacements]
+    assert Path(fleet_result.private_key_path) in destinations
+    assert Path(fleet_result.public_key_path) in destinations
+    assert not [
+        entry for entry in fleet_root.iterdir() if entry.name.endswith(".tmp")
+    ]
 
 
 def test_v1r_status_auto_falls_back_when_owner_reports_no_state(

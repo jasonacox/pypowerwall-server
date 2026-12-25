@@ -2954,18 +2954,8 @@ def _v1r_generate_key_file(
         serialization.Encoding.DER,
         serialization.PublicFormat.PKCS1,
     )
-    fd = os.open(
-        str(private_key_path),
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-        0o600,
-    )
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(pem)
-    try:
-        os.chmod(private_key_path, 0o600)
-    except OSError:
-        pass
-    public_key_path.write_bytes(public_der)
+    _write_private_file(private_key_path, pem, binary=True)
+    _write_private_file(public_key_path, public_der, binary=True, mode=0o644)
     return public_der
 
 
@@ -4462,24 +4452,14 @@ def _fleet_generate_key_locked(path: Path) -> SetupFleetKeyResult:
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption(),
         )
-        with open(
-            os.open(private_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
-        ) as handle:
-            handle.write(private_pem)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(private_path, 0o600)
+        _write_private_file(private_path, private_pem, binary=True)
         created = True
     public_pem = private_key.public_key().public_bytes(
         encoding=serialization.Encoding.PEM,
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
     if not public_path.is_file() or public_path.read_bytes() != public_pem:
-        public_path.write_bytes(public_pem)
-        try:
-            os.chmod(public_path, 0o644)
-        except OSError:
-            pass
+        _write_private_file(public_path, public_pem, binary=True, mode=0o644)
     return SetupFleetKeyResult(
         created=created,
         private_key_path=str(private_path),
@@ -4546,7 +4526,12 @@ def scan_gateways(request: SetupScanRequest) -> SetupScanResult:
 
 
 def _write_private_file(
-    path: Path, content: Any, *, binary: bool, newline: bool = True
+    path: Path,
+    content: Any,
+    *,
+    binary: bool,
+    newline: bool = True,
+    mode: int = 0o600,
 ) -> None:
     fd, temp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
@@ -4564,7 +4549,7 @@ def _write_private_file(
                     handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-        os.chmod(temp_name, 0o600)
+        os.chmod(temp_name, mode)
         os.replace(temp_name, path)
     except Exception:
         try:
