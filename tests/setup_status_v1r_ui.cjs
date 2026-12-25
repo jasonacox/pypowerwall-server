@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, resetSetupSession, scanNetwork, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -73,6 +73,11 @@ function harness(options = {}) {
                 status: 200,
                 text: async () => JSON.stringify({ ok: true }),
             };
+        },
+        navigator: {
+            clipboard: {
+                writeText: options.writeClipboard || (async () => {}),
+            },
         },
         AbortController: global.AbortController,
         setTimeout: (fn, delay) => {
@@ -1683,6 +1688,206 @@ test('scan results are ignored after a session reset', async () => {
     assert.doesNotMatch(scanStatus.textContent, /Found 1 gateway/);
     assert.equal(scanButton.disabled, false);
     assert.equal(scanButton.textContent, "Scan network");
+});
+
+test('resetSetupSession clears migration and scan view state', () => {
+    const scanButton = {
+        disabled: true,
+        textContent: "Scanning…",
+        dataset: {},
+    };
+    const elements = {
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "activate-env": { hidden: false },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "old" },
+        "scan-results": { innerHTML: "<button>old</button>" },
+        "scan-status": { textContent: "Found 1", className: "hint error" },
+        "scan-cidr": { value: "192.168.1.0/24" },
+        "scan-output": {
+            classList: {
+                added: false,
+                add() {
+                    this.added = true;
+                },
+            },
+        },
+        "scan-output-toggle": {
+            attrs: {},
+            setAttribute(key, value) {
+                this.attrs[key] = value;
+            },
+        },
+        "scan-gateways": scanButton,
+    };
+    const { api } = harness({ elements });
+    api.state.envRevision = "rev";
+    api.state.envTarget = "/data/gateways.yaml";
+    api.state.scanSeq = 3;
+
+    api.resetSetupSession();
+
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.ok(api.state.scanSeq > 3);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.equal(elements["env-import-status"].textContent, "");
+    assert.equal(elements["scan-results"].innerHTML, "");
+    assert.equal(elements["scan-status"].textContent, "");
+    assert.equal(elements["scan-cidr"].value, "");
+    assert.equal(elements["scan-output"].classList.added, true);
+    assert.equal(elements["scan-output-toggle"].attrs["aria-expanded"], "false");
+    assert.equal(scanButton.disabled, false);
+    assert.equal(scanButton.textContent, "Scan network");
+});
+
+test('writeYamlConfig warns when the form changes during the write', async () => {
+    let resolveWrite;
+    const hostInput = { value: "192.168.1.10" };
+    const fakeCard = {
+        dataset: {},
+        querySelector(selector) {
+            const match = selector.match(/^\[data-field="([^"]+)"\]$/);
+            if (!match) return null;
+            if (match[1] === "host") return hostInput;
+            if (match[1] === "id") return { value: "home" };
+            return null;
+        },
+        querySelectorAll(selector) {
+            if (selector !== "[data-field]") return [];
+            return [
+                {
+                    dataset: { field: "host" },
+                    type: "text",
+                    value: hostInput.value,
+                },
+            ];
+        },
+    };
+    const elements = {
+        "write-yaml-config": { disabled: false, textContent: "Write to YAML" },
+        "global-message": { hidden: true, textContent: "", className: "" },
+    };
+    const { api } = harness({
+        elements,
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveWrite = resolve;
+            }),
+        querySelectorAll: (selector) =>
+            selector === ".gateway-card" ? [fakeCard] : [],
+    });
+    api.state.status = { can_write_yaml: true };
+    api.state.sessionSeq = 1;
+    api.state.configActionBusy = false;
+    api.state.configActionSeq = 0;
+
+    const request = api.writeYamlConfig(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(elements["write-yaml-config"].disabled, true);
+    hostInput.value = "192.168.1.20";
+    resolveWrite({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                config_path: "/data/gateways.yaml",
+                revision: "rev-1",
+                backup_path: null,
+            }),
+    });
+    await request;
+    assert.match(
+        elements["global-message"].textContent,
+        /form changed during the write/
+    );
+    assert.equal(elements["global-message"].className, "setup-alert warning");
+    assert.equal(api.state.status.config_file_revision, "rev-1");
+    assert.equal(elements["write-yaml-config"].disabled, false);
+});
+
+test('dependency validation responses are ignored after a session change', async () => {
+    let resolveValidate;
+    const fakeCard = {
+        dataset: {},
+        querySelector(selector) {
+            if (selector === '[data-field="id"]') return { value: "home" };
+            return null;
+        },
+    };
+    const { api, fetchCalls } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveValidate = resolve;
+            }),
+        querySelectorAll: (selector) =>
+            selector === ".gateway-card" ? [fakeCard] : [],
+    });
+    api.state.status = {};
+    api.state.step = 2;
+    api.state.sessionSeq = 1;
+    api.state.dependencies = [];
+    api.state.dependencySeq = 0;
+
+    const request = api.refreshDependencies();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetchCalls.length, 1);
+    api.state.sessionSeq += 1;
+    resolveValidate({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                dependencies: [
+                    {
+                        setting: "battery_dispatch",
+                        level: "warning",
+                        message: "Requires:",
+                        requirements: [],
+                    },
+                ],
+            }),
+    });
+    await request;
+    assert.deepEqual(api.state.dependencies, []);
+});
+
+test('copyFleetKey warns when context changes while copying', async () => {
+    let resolveClipboard;
+    const { api } = harness({
+        writeClipboard: () =>
+            new Promise((resolve) => {
+                resolveClipboard = resolve;
+            }),
+    });
+    const authpath = { value: "/data" };
+    const status = { className: "", textContent: "" };
+    const elements = {
+        "[data-fleet-public-key]": { textContent: "PUBLIC KEY" },
+        '[data-field="authpath"]': authpath,
+        ".fleet-auth-status": status,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+    };
+    api.state.sessionSeq = 2;
+
+    const request = api.copyFleetKey(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    authpath.value = "/other";
+    resolveClipboard();
+    await request;
+    assert.match(status.textContent, /settings changed while copying/);
+    assert.equal(
+        status.className,
+        "v1r-auth-status fleet-auth-status warning"
+    );
 });
 
 test('validation is serialized and ignores stale results after edits', async () => {

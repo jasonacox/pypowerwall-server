@@ -323,6 +323,48 @@ test('stale status refresh responses are ignored after a session reset', async (
     assert.equal(f.elements['status-card'].hidden, true);
 });
 
+test('starting a new connection clears stale migration and scan views', () => {
+    const f = fixture({ fetchImpl: () => new Promise(() => {}) });
+    f.elements['env-preview'] = { hidden: false, textContent: 'old yaml' };
+    f.elements['activate-env'] = { hidden: false };
+    f.elements['env-import-help'] = { hidden: false, textContent: 'old help' };
+    f.elements['env-import-status'] = { textContent: 'old status', className: '' };
+    f.elements['scan-results'] = { innerHTML: 'old scan' };
+    f.elements['scan-status'] = { textContent: 'Found 1', className: 'hint' };
+    f.elements['scan-cidr'] = { value: '192.168.1.0/24' };
+    f.elements['scan-output'] = {
+        classList: {
+            add() {},
+        },
+    };
+    f.elements['scan-output-toggle'] = { setAttribute() {} };
+    f.elements['scan-gateways'] = {
+        disabled: true,
+        textContent: 'Scanning…',
+        dataset: {},
+    };
+    f.elements['setup-token'].value = 'secret';
+    f.api.state.envRevision = 'rev';
+    f.api.state.envTarget = '/data/gateways.yaml';
+    f.api.state.scanSeq = 2;
+
+    f.api.connectWithToken({ preventDefault() {} });
+
+    assert.equal(f.api.state.envRevision, null);
+    assert.equal(f.api.state.envTarget, null);
+    assert.ok(f.api.state.scanSeq > 2);
+    assert.equal(f.elements['env-preview'].hidden, true);
+    assert.equal(f.elements['env-preview'].textContent, '');
+    assert.equal(f.elements['activate-env'].hidden, true);
+    assert.equal(f.elements['env-import-help'].hidden, true);
+    assert.equal(f.elements['env-import-status'].textContent, '');
+    assert.equal(f.elements['scan-results'].innerHTML, '');
+    assert.equal(f.elements['scan-status'].textContent, '');
+    assert.equal(f.elements['scan-cidr'].value, '');
+    assert.equal(f.elements['scan-gateways'].disabled, false);
+    assert.equal(f.elements['scan-gateways'].textContent, 'Scan network');
+});
+
 test('setup API honors a longer per-request timeout and strips it from fetch options', async () => {
     let rejectBody;
     const f = fixture({

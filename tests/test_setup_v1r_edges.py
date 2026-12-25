@@ -772,6 +772,45 @@ def test_v1r_status_auto_falls_back_to_fleetapi(v1r_env, monkeypatch):
     assert attempts == ["owner", "fleetapi"]
 
 
+def test_v1r_action_lock_orders_stripes_not_logical_keys(tmp_path, monkeypatch):
+    events = []
+
+    class FakeLock:
+        def __init__(self, name):
+            self.name = name
+
+        def acquire(self):
+            events.append(("acquire", self.name))
+
+        def release(self):
+            events.append(("release", self.name))
+
+    auth_lock = FakeLock("auth")
+    key_lock = FakeLock("key")
+    monkeypatch.setattr(
+        setup_core,
+        "_action_lock_slot",
+        lambda key: 1 if key.startswith("authpath:") else 0,
+    )
+    monkeypatch.setattr(setup_core, "_authpath_action_lock", lambda root: auth_lock)
+    monkeypatch.setattr(
+        setup_core,
+        "_action_lock_for_key",
+        lambda key: key_lock if key.startswith("v1r-key:") else auth_lock,
+    )
+
+    with setup_core._v1r_action_lock(tmp_path / "auth", str(tmp_path / "k.pem")):
+        events.append(("body",))
+
+    assert events == [
+        ("acquire", "key"),
+        ("acquire", "auth"),
+        ("body",),
+        ("release", "auth"),
+        ("release", "key"),
+    ]
+
+
 def test_v1r_status_auto_falls_back_when_owner_reports_no_state(
     v1r_env, monkeypatch
 ):

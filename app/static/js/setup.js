@@ -112,12 +112,50 @@
         return formSnapshot() !== state.savedSnapshot;
     }
 
+    function resetMigrationView() {
+        state.envRevision = null;
+        state.envTarget = null;
+        const box = $("env-preview");
+        if (box) {
+            box.hidden = true;
+            box.textContent = "";
+        }
+        const help = $("env-import-help");
+        if (help) {
+            help.hidden = true;
+            help.textContent = "";
+        }
+        const status = $("env-import-status");
+        if (status) {
+            status.textContent = "";
+            status.className = "hint migration-status";
+        }
+        const activate = $("activate-env");
+        if (activate) activate.hidden = true;
+    }
+
+    function resetScanView() {
+        state.scanSeq += 1;
+        const results = $("scan-results");
+        if (results) results.innerHTML = "";
+        const status = $("scan-status");
+        if (status) {
+            status.textContent = "";
+            status.className = "hint";
+        }
+        const cidr = $("scan-cidr");
+        if (cidr) cidr.value = "";
+        const section = $("scan-output");
+        if (section) section.classList.add("collapsed");
+        const toggle = $("scan-output-toggle");
+        if (toggle) toggle.setAttribute("aria-expanded", "false");
+    }
+
     function resetSetupSession() {
         state.sessionSeq += 1;
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
-        state.scanSeq += 1;
         clearStatusRefresh();
         if (state.dependencyTimer && typeof window.clearTimeout === "function") {
             window.clearTimeout(state.dependencyTimer);
@@ -136,8 +174,8 @@
         state.dependencies = [];
         state.dependencySeq += 1;
         state.dependencyTimer = null;
-        state.envRevision = null;
-        state.envTarget = null;
+        resetMigrationView();
+        resetScanView();
 
         const statusCard = $("status-card");
         if (statusCard) {
@@ -1233,10 +1271,7 @@
         if (migration) {
             migration.hidden = !status.env_migration_available;
             if (migration.hidden) {
-                $("env-preview").hidden = true;
-                $("activate-env").hidden = true;
-                $("env-import-help").hidden = true;
-                $("env-import-status").textContent = "";
+                resetMigrationView();
             }
         }
         state.initialSettings = Object.assign({}, status.settings || {});
@@ -2053,6 +2088,17 @@
             setFleetAuthStatus(card, "Generate the PEM key first.", "error");
             return;
         }
+        const sessionSeq = state.sessionSeq;
+        const authpathInput = card.querySelector('[data-field="authpath"]');
+        const authpathAtStart = authpathInput ? authpathInput.value.trim() : "";
+        const contextChanged = () => {
+            const currentAuthpathInput = card.querySelector('[data-field="authpath"]');
+            const currentAuthpath = currentAuthpathInput
+                ? currentAuthpathInput.value.trim()
+                : "";
+            const currentKey = card.querySelector("[data-fleet-public-key]").textContent;
+            return currentAuthpath !== authpathAtStart || currentKey !== text;
+        };
         try {
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 await navigator.clipboard.writeText(text);
@@ -2064,8 +2110,30 @@
                 selection.addRange(range);
                 document.execCommand("copy");
             }
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (contextChanged()) {
+                setFleetAuthStatus(
+                    card,
+                    "FleetAPI settings changed while copying the public key. Copy it again.",
+                    "warning"
+                );
+                return;
+            }
             setFleetAuthStatus(card, "Public key copied to the clipboard.", "success");
         } catch {
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (contextChanged()) {
+                setFleetAuthStatus(
+                    card,
+                    "FleetAPI settings changed while copying the public key. Copy it again.",
+                    "warning"
+                );
+                return;
+            }
             setFleetAuthStatus(card, "Copy failed; select the public key text and copy it manually.", "warning");
         }
     }
@@ -4251,6 +4319,7 @@
     async function refreshDependencies() {
         if ((state.step !== 2 && state.step !== 3) || !state.status) return;
         const sequence = ++state.dependencySeq;
+        const sessionSeq = state.sessionSeq;
         const cards = Array.from(document.querySelectorAll(".gateway-card"));
         if (
             cards.some((card) => {
@@ -4273,6 +4342,7 @@
             });
             if (
                 sequence !== state.dependencySeq ||
+                sessionSeq !== state.sessionSeq ||
                 (state.step !== 2 && state.step !== 3)
             ) {
                 return;
@@ -4283,7 +4353,9 @@
             renderDependencies();
             renderGatewayDependencies();
         } catch {
-            if (sequence !== state.dependencySeq) return;
+            if (sequence !== state.dependencySeq || sessionSeq !== state.sessionSeq) {
+                return;
+            }
             state.dependencies = [];
             renderDependencies();
             renderGatewayDependencies();
@@ -4478,6 +4550,7 @@
                 button.disabled = true;
                 button.textContent = "Writing…";
             }
+            const formSnapshotBeforeWrite = formSnapshot();
             try {
                 const result = await api("/write-yaml", {
                     method: "POST",
@@ -4488,15 +4561,22 @@
                     ),
                 });
                 if (!configActionCurrent(action)) return;
-                message(
+                const changedDuringWrite =
+                    formSnapshot() !== formSnapshotBeforeWrite;
+                const writtenMessage =
                     "Configuration written to " +
-                        result.config_path +
-                        ". Remove gateway/settings environment variables and restart " +
-                        "to activate the file." +
-                        (result.backup_path
-                            ? " Backup: " + result.backup_path
-                            : ""),
-                    "success"
+                    result.config_path +
+                    ". Remove gateway/settings environment variables and restart " +
+                    "to activate the file." +
+                    (result.backup_path
+                        ? " Backup: " + result.backup_path
+                        : "");
+                message(
+                    changedDuringWrite
+                        ? writtenMessage +
+                              " The form changed during the write; validate and save again to write the current form values."
+                        : writtenMessage,
+                    changedDuringWrite ? "warning" : "success"
                 );
                 if (state.status) {
                     state.status.write_yaml_path = result.config_path;
@@ -4832,7 +4912,14 @@
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
-        state.scanSeq += 1;
+        state.dependencySeq += 1;
+        state.dependencies = [];
+        if (state.dependencyTimer && typeof window.clearTimeout === "function") {
+            window.clearTimeout(state.dependencyTimer);
+        }
+        state.dependencyTimer = null;
+        resetMigrationView();
+        resetScanView();
         resetConfigActionControls();
         state.token = token;
         storeSetupToken(token);

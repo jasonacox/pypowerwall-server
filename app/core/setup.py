@@ -1042,10 +1042,13 @@ def _gateway_action_key(config: GatewayConfig) -> str:
     return f"gateway-id:{config.id}"
 
 
-def _action_lock_for_key(key: str) -> Any:
+def _action_lock_slot(key: str) -> int:
     digest = hashlib.sha256(key.encode("utf-8")).digest()
-    slot = int.from_bytes(digest[:4], "big") % _GATEWAY_ACTION_LOCK_STRIPES
-    return _GATEWAY_ACTION_LOCKS[slot]
+    return int.from_bytes(digest[:4], "big") % _GATEWAY_ACTION_LOCK_STRIPES
+
+
+def _action_lock_for_key(key: str) -> Any:
+    return _GATEWAY_ACTION_LOCKS[_action_lock_slot(key)]
 
 
 def _gateway_action_lock(config: GatewayConfig) -> Any:
@@ -1071,13 +1074,20 @@ def _v1r_action_lock(root: Path, rsa_key_path: Optional[str] = None) -> Any:
         return
     auth_key = _authpath_action_key(root)
     key_key = _v1r_key_action_key(configured)
-    keys = sorted({auth_key, key_key})
-    locks = [
-        _authpath_action_lock(root)
-        if key == auth_key
-        else _action_lock_for_key(key)
-        for key in keys
-    ]
+    entries = []
+    for key in sorted({auth_key, key_key}):
+        if key == auth_key:
+            entries.append((_action_lock_slot(auth_key), _authpath_action_lock(root)))
+        else:
+            entries.append((_action_lock_slot(key), _action_lock_for_key(key)))
+    entries.sort(key=lambda item: item[0])
+    locks = []
+    seen = set()
+    for _slot, lock in entries:
+        if id(lock) in seen:
+            continue
+        seen.add(id(lock))
+        locks.append(lock)
     for lock in locks:
         lock.acquire()
     try:
