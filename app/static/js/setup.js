@@ -158,6 +158,7 @@
         state.validationSeq += 1;
         state.configActionBusy = false;
         state.configActionSeq += 1;
+        closeActiveDialog();
         clearStatusRefresh();
         if (state.dependencyTimer && typeof window.clearTimeout === "function") {
             window.clearTimeout(state.dependencyTimer);
@@ -229,6 +230,11 @@
         }
         const validateButton = $("validate-config");
         if (validateButton) validateButton.disabled = false;
+        const saveButton = $("save-config");
+        if (saveButton) {
+            saveButton.disabled = true;
+            saveButton.textContent = "Save configuration";
+        }
         const previewButton = $("preview-env");
         if (previewButton) previewButton.disabled = false;
         const deleteButton = $("delete-config");
@@ -964,6 +970,10 @@
 
     let activeDialogFinish = null;
 
+    function closeActiveDialog() {
+        if (activeDialogFinish) activeDialogFinish(false);
+    }
+
     function openDialog(options) {
         const config = Object.assign(
             { mode: "info", okLabel: "Close", showCancel: false },
@@ -1372,6 +1382,7 @@
         card.querySelector('[data-field="id"]').addEventListener("input", refreshTitle);
         card.querySelector('[data-field="name"]').addEventListener("input", refreshTitle);
         card.querySelector(".remove-gateway").addEventListener("click", async () => {
+            const sessionSeq = state.sessionSeq;
             const name = card.querySelector(".gateway-title").textContent.trim() || "this gateway";
             const fields = [
                 "id",
@@ -1398,6 +1409,9 @@
                     { mode: "danger", okLabel: "Remove" }
                 );
                 if (!confirmed) return;
+            }
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
             }
             card.remove();
             markDirty();
@@ -1551,6 +1565,7 @@
         updateV1rCheckVisibility(card);
         const cloudFlags = updateCloudAuthVisibility(card);
         updateCloudHybridHelp(card, cloudFlags);
+        invalidateStaleLoginContext(card);
     }
 
     function hasCloudHybridFields(card, mode) {
@@ -1726,6 +1741,7 @@
         if (link) link.innerHTML = "";
         const result = card.querySelector(".cloud-login-result");
         if (result) result.hidden = true;
+        delete card._cloudLoginContext;
     }
 
     function clearFleetLoginUi(card) {
@@ -1740,6 +1756,66 @@
         if (result) result.hidden = true;
         const link = card.querySelector(".v1r-login-link");
         if (link) link.hidden = true;
+        delete card._v1rLoginContext;
+    }
+
+    function captureCloudLoginContext(card) {
+        const value = (selector) => {
+            const input = card.querySelector(selector);
+            return input ? String(input.value == null ? "" : input.value).trim() : "";
+        };
+        const region = card.querySelector(".cloud-region");
+        return {
+            email: value('[data-field="email"]'),
+            authpath: value('[data-field="authpath"]'),
+            region: region ? region.value : "",
+        };
+    }
+
+    function captureV1rLoginContext(card) {
+        const authpath = card.querySelector('[data-field="authpath"]');
+        const region = card.querySelector(".v1r-region");
+        return {
+            email: v1rEmailValue(card),
+            authpath: authpath ? String(authpath.value || "").trim() : "",
+            region: region ? region.value : "",
+        };
+    }
+
+    function loginContextMatches(current, stored) {
+        return Boolean(
+            stored &&
+                current.email === stored.email &&
+                current.authpath === stored.authpath &&
+                current.region === stored.region
+        );
+    }
+
+    function invalidateStaleLoginContext(card) {
+        if (
+            card._cloudLoginContext &&
+            !loginContextMatches(captureCloudLoginContext(card), card._cloudLoginContext)
+        ) {
+            clearCloudLoginUi(card);
+            setCloudPhase(card, "Action required", "error");
+            const container = card.querySelector(".cloud-messages");
+            if (container) {
+                container.innerHTML =
+                    '<div class="notice warning">Connection settings changed since starting the Tesla login. Run Start Tesla login again.</div>';
+            }
+        }
+        if (
+            card._v1rLoginContext &&
+            !loginContextMatches(captureV1rLoginContext(card), card._v1rLoginContext)
+        ) {
+            clearV1rLoginUi(card);
+            setV1rAuthStatus(
+                card,
+                "Connection settings changed since starting the Tesla login. Run Start Tesla login again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+        }
     }
 
     async function startCloudAuth(card) {
@@ -1806,6 +1882,7 @@
                     '" target="_blank" rel="noopener noreferrer">Tesla login</a>';
                 const resultBox = card.querySelector(".cloud-login-result");
                 if (resultBox) resultBox.hidden = false;
+                card._cloudLoginContext = { email, authpath, region };
                 setCloudPhase(card, "Login ready", "ok");
                 container.innerHTML = "";
             } catch (err) {
@@ -1899,12 +1976,26 @@
 
     async function completeCloudAuth(card) {
         const container = card.querySelector(".cloud-messages");
+        if (
+            card._cloudLoginContext &&
+            !loginContextMatches(
+                captureCloudLoginContext(card),
+                card._cloudLoginContext
+            )
+        ) {
+            clearCloudLoginUi(card);
+            setCloudPhase(card, "Action required", "error");
+            container.innerHTML =
+                '<div class="notice warning">Connection settings changed since starting the Tesla login. Run Start Tesla login again.</div>';
+            return;
+        }
         const callback = card.querySelector(".cloud-callback").value.trim();
         if (!callback) {
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">Paste the callback URL first.</div>';
             return;
         }
+        const cloudContext = captureCloudLoginContext(card);
         const action = beginAuthAction(card, [
             '[data-field="email"]',
             '[data-field="authpath"]',
@@ -1928,6 +2019,8 @@
                     siteid:
                         card.querySelector('[data-field="siteid"]').value.trim() ||
                         null,
+                    authpath: cloudContext.authpath,
+                    email: cloudContext.email,
                 }),
             });
             if (authActionResult(card, action) === "stale") return;
@@ -2731,6 +2824,7 @@
             link.href = result.auth_url;
             link.hidden = false;
             card.querySelector(".v1r-login-result").hidden = false;
+            card._v1rLoginContext = { email, authpath, region };
             setV1rAuthStatus(
                 card,
                 "Tesla login page ready. Open it, sign in, then paste the callback URL below.",
@@ -2748,11 +2842,28 @@
     }
 
     async function completeV1rLogin(card) {
+        if (
+            card._v1rLoginContext &&
+            !loginContextMatches(
+                captureV1rLoginContext(card),
+                card._v1rLoginContext
+            )
+        ) {
+            clearV1rLoginUi(card);
+            setV1rAuthStatus(
+                card,
+                "Connection settings changed since starting the Tesla login. Run Start Tesla login again.",
+                "warning"
+            );
+            setV1rPhase(card, "Action required", "error");
+            return;
+        }
         const callback = card.querySelector(".v1r-callback").value.trim();
         if (!callback) {
             setV1rAuthStatus(card, "Paste the Tesla callback URL first.", "error");
             return;
         }
+        const loginContext = captureV1rLoginContext(card);
         const button = card.querySelector(".v1r-complete");
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
@@ -2784,6 +2895,8 @@
                     siteid:
                         card.querySelector('[data-field="siteid"]').value.trim() ||
                         null,
+                    authpath: loginContext.authpath,
+                    email: loginContext.email,
                 }),
             });
             if (authActionResult(card, action) === "stale") return;
@@ -4357,15 +4470,17 @@
             renderGatewayDependencies();
             return;
         }
+        const contextSnapshot = JSON.stringify(buildRequest());
         try {
             const result = await api("/validate", {
                 method: "POST",
-                body: JSON.stringify(buildRequest()),
+                body: contextSnapshot,
             });
             if (
                 sequence !== state.dependencySeq ||
                 sessionSeq !== state.sessionSeq ||
-                (state.step !== 2 && state.step !== 3)
+                (state.step !== 2 && state.step !== 3) ||
+                JSON.stringify(buildRequest()) !== contextSnapshot
             ) {
                 return;
             }
@@ -4375,7 +4490,11 @@
             renderDependencies();
             renderGatewayDependencies();
         } catch {
-            if (sequence !== state.dependencySeq || sessionSeq !== state.sessionSeq) {
+            if (
+                sequence !== state.dependencySeq ||
+                sessionSeq !== state.sessionSeq ||
+                JSON.stringify(buildRequest()) !== contextSnapshot
+            ) {
                 return;
             }
             state.dependencies = [];
@@ -4605,6 +4724,7 @@
                     state.status.write_yaml_path = result.config_path;
                     state.status.config_file_revision = result.revision;
                 }
+                resetMigrationView();
             } catch (err) {
                 if (!configActionCurrent(action)) return;
                 if (
@@ -4931,6 +5051,7 @@
         const token = input.value.trim();
         if (!token) return;
         clearStatusRefresh();
+        closeActiveDialog();
         const sessionSeq = ++state.sessionSeq;
         state.statusSeq += 1;
         state.validationSeq += 1;
@@ -5003,11 +5124,7 @@
             status.className = "hint migration-status";
         } catch (err) {
             if (!configActionCurrent(action)) return;
-            box.hidden = true;
-            box.textContent = "";
-            $("activate-env").hidden = true;
-            help.hidden = true;
-            help.textContent = "";
+            resetMigrationView();
             status.textContent = err.message;
             status.className = "hint migration-status error";
         } finally {
@@ -5070,6 +5187,7 @@
                     }
                 }
                 markDirty();
+                resetMigrationView();
                 renderStatus();
                 status.textContent = result.notes.join(" ");
                 status.className =
@@ -5129,6 +5247,7 @@
                 state.status.settings_source = "none";
                 state.status.config_file_revision = null;
                 state.status.config_error = null;
+                resetMigrationView();
                 markDirty();
                 renderStatus();
                 message(
@@ -5209,7 +5328,18 @@
         try {
             const status = await api("/status");
             if (stale()) return false;
+            const hadMigrationPreview =
+                state.envRevision !== null || state.envTarget !== null;
+            const previousRevision = state.status
+                ? state.status.config_file_revision || null
+                : null;
             state.status = status;
+            if (
+                hadMigrationPreview &&
+                (status.config_file_revision || null) !== previousRevision
+            ) {
+                resetMigrationView();
+            }
             renderStatus();
             if (!state.gatewaysRendered) {
                 renderGateways();
@@ -5298,9 +5428,21 @@
             if (seq !== state.scanSeq || sessionSeq !== state.sessionSeq) {
                 return;
             }
+            if ($("scan-cidr").value.trim() !== cidr) {
+                status.className = "hint warning";
+                status.textContent =
+                    "Network scan range changed while scanning. Run Scan network again.";
+                return;
+            }
             renderScanResults(result);
         } catch (err) {
             if (seq !== state.scanSeq || sessionSeq !== state.sessionSeq) {
+                return;
+            }
+            if ($("scan-cidr").value.trim() !== cidr) {
+                status.className = "hint warning";
+                status.textContent =
+                    "Network scan range changed while scanning. Run Scan network again.";
                 return;
             }
             status.className = "hint error";

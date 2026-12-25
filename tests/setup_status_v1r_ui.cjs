@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, completeFleetSetup, completeV1rLogin, startV1rLogin, uploadV1rAuthFile, updateV1rFileSelection, updateAuthFileSelection, focusSetting, focusGateway, openMigration, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, removeAuthorizedClient, generateKey, checkAuth, copyFleetKey, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, completeCloudAuth, importCloudTokens, uploadAuthFile, validateConfig, markDirty, saveConfig, writeYamlConfig, resetSetupSession, scanNetwork, refreshDependencies, scheduleStatusRefresh, clearStatusRefresh, completeFleetSetup, completeV1rLogin, startV1rLogin, uploadV1rAuthFile, updateV1rFileSelection, updateAuthFileSelection, focusSetting, focusGateway, openMigration, deleteConfig, activateEnv, previewEnv, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -21,7 +21,11 @@ function harness(options = {}) {
     const timers = [];
     const cleared = [];
     const context = {
-        window: { matchMedia: () => ({ matches: false }), scrollTo() {} },
+        window: {
+            matchMedia: () => ({ matches: false }),
+            scrollTo() {},
+            confirm: options.confirm || (() => false),
+        },
         document: {
             addEventListener() {},
             getElementById(id) {
@@ -1719,6 +1723,7 @@ test('resetSetupSession clears migration and scan view state', () => {
             },
         },
         "scan-gateways": scanButton,
+        "save-config": { disabled: false, textContent: "Saving…" },
     };
     const { api } = harness({ elements });
     api.state.envRevision = "rev";
@@ -1743,6 +1748,8 @@ test('resetSetupSession clears migration and scan view state', () => {
     assert.equal(elements["scan-output-toggle"].attrs["aria-expanded"], "false");
     assert.equal(scanButton.disabled, false);
     assert.equal(scanButton.textContent, "Scan network");
+    assert.equal(elements["save-config"].disabled, true);
+    assert.equal(elements["save-config"].textContent, "Save configuration");
 });
 
 test('writeYamlConfig warns when the form changes during the write', async () => {
@@ -1771,6 +1778,10 @@ test('writeYamlConfig warns when the form changes during the write', async () =>
     const elements = {
         "write-yaml-config": { disabled: false, textContent: "Write to YAML" },
         "global-message": { hidden: true, textContent: "", className: "" },
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "activate-env": { hidden: false },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "" },
     };
     const { api } = harness({
         elements,
@@ -1785,6 +1796,8 @@ test('writeYamlConfig warns when the form changes during the write', async () =>
     api.state.sessionSeq = 1;
     api.state.configActionBusy = false;
     api.state.configActionSeq = 0;
+    api.state.envRevision = "rev-1";
+    api.state.envTarget = "/data/gateways.yaml";
 
     const request = api.writeYamlConfig(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1808,6 +1821,14 @@ test('writeYamlConfig warns when the form changes during the write', async () =>
     assert.equal(elements["global-message"].className, "setup-alert warning");
     assert.equal(api.state.status.config_file_revision, "rev-1");
     assert.equal(elements["write-yaml-config"].disabled, false);
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.equal(elements["env-import-status"].textContent, "");
 });
 
 test('dependency validation responses are ignored after a session change', async () => {
@@ -2482,4 +2503,645 @@ test('config action navigation guard covers dependency jumps and migration', () 
         elements["global-message"].textContent,
         /configuration action is still running/
     );
+});
+
+test('startCloudAuth stores login context and clears it when settings change', async () => {
+    const { api, fetchCalls } = harness({
+        fetchImpl: async (url) => {
+            if (url.endsWith("/auth/status")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () =>
+                        JSON.stringify({
+                            mode: "cloud",
+                            authpath: "/data",
+                            files: { auth: false, site: false, fleetapi: false },
+                            ready: false,
+                            command: "",
+                            notes: [],
+                        }),
+                };
+            }
+            if (url.endsWith("/auth/cloud/start")) {
+                return {
+                    ok: true,
+                    status: 200,
+                    text: async () =>
+                        JSON.stringify({
+                            auth_url: "https://tesla.example/login",
+                            expires_in: 600,
+                        }),
+                };
+            }
+            return { ok: true, status: 200, text: async () => "{}" };
+        },
+    });
+    const startButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-region": { value: "us" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-messages": {
+            innerHTML: "",
+            querySelectorAll() {
+                return [];
+            },
+        },
+        ".cloud-link": { innerHTML: "" },
+        ".cloud-login-result": { hidden: true },
+        ".cloud-start": startButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".cloud-start") ? [startButton] : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    await api.startCloudAuth(card);
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(card._cloudLoginContext.email, "owner@example.com");
+    assert.equal(card._cloudLoginContext.authpath, "/data");
+    assert.equal(card._cloudLoginContext.region, "us");
+    assert.match(elements[".cloud-link"].innerHTML, /Tesla login/);
+    assert.equal(elements[".cloud-login-result"].hidden, false);
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Login ready");
+
+    elements['[data-field="authpath"]'].value = "/other";
+    api.updateV1rFormChange(card);
+    assert.equal(card._cloudLoginContext, undefined);
+    assert.equal(elements[".cloud-link"].innerHTML, "");
+    assert.equal(elements[".cloud-login-result"].hidden, true);
+    assert.match(
+        elements[".cloud-messages"].innerHTML,
+        /Connection settings changed since starting/
+    );
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Action required");
+});
+
+test('completeCloudAuth rejects a login context changed since login start', async () => {
+    const { api, fetchCalls } = harness();
+    const elements = {
+        '[data-field="email"]': { value: "new@example.com" },
+        '[data-field="authpath"]': { value: "/other" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-region": { value: "us" },
+        ".cloud-link": { innerHTML: "old link" },
+        ".cloud-login-result": { hidden: false },
+        ".cloud-callback": { value: "https://x/cb?code=a&state=b" },
+        ".cloud-messages": { innerHTML: "" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        dataset: {},
+        _cloudLoginContext: {
+            email: "owner@example.com",
+            authpath: "/data",
+            region: "us",
+        },
+    };
+    api.state.token = "token";
+
+    await api.completeCloudAuth(card);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(card._cloudLoginContext, undefined);
+    assert.equal(elements[".cloud-link"].innerHTML, "");
+    assert.equal(elements[".cloud-login-result"].hidden, true);
+    assert.match(
+        elements[".cloud-messages"].innerHTML,
+        /Connection settings changed since starting/
+    );
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Action required");
+});
+
+test('completeCloudAuth sends the login context and clears it after success', async () => {
+    const { api, fetchCalls } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    saved: true,
+                    email: "owner@example.com",
+                    authpath: "/data",
+                    sites: [{ siteid: "12345", name: "Home" }],
+                    siteid: "12345",
+                    needs_site: false,
+                    notes: [],
+                }),
+        }),
+    });
+    const completeButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Complete Tesla login",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".cloud-region": { value: "us" },
+        ".cloud-link": { innerHTML: "old link" },
+        ".cloud-login-result": { hidden: false },
+        ".cloud-callback": { value: "https://x/cb?code=a&state=b" },
+        ".cloud-messages": { innerHTML: "" },
+        "[data-cloud-phase]": { className: "", textContent: "" },
+        ".cloud-complete": completeButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".cloud-complete") ? [completeButton] : [];
+        },
+        dataset: {},
+        _cloudLoginContext: {
+            email: "owner@example.com",
+            authpath: "/data",
+            region: "us",
+        },
+    };
+    api.state.token = "token";
+
+    await api.completeCloudAuth(card);
+    assert.equal(fetchCalls.length, 1);
+    const body = JSON.parse(fetchCalls[0].opts.body);
+    assert.equal(body.authpath, "/data");
+    assert.equal(body.email, "owner@example.com");
+    assert.equal(body.callback_url, "https://x/cb?code=a&state=b");
+    assert.equal(body.siteid, "12345");
+    assert.equal(card._cloudLoginContext, undefined);
+    assert.equal(elements[".cloud-callback"].value, "");
+    assert.equal(elements[".cloud-link"].innerHTML, "");
+    assert.equal(elements[".cloud-login-result"].hidden, true);
+    assert.match(elements[".cloud-messages"].innerHTML, /Tesla authentication saved/);
+    assert.equal(elements["[data-cloud-phase]"].textContent, "Signed in");
+});
+
+test('startV1rLogin stores login context and clears it when gateway email changes', async () => {
+    const { api } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    auth_url: "https://tesla.example/v1r-login",
+                    expires_in: 600,
+                }),
+        }),
+    });
+    const loginButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        ".v1r-email": { value: "" },
+        ".v1r-region": { value: "us" },
+        ".v1r-login": loginButton,
+        ".v1r-login-link": { href: "#", hidden: true },
+        ".v1r-login-result": { hidden: true },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".v1r-login") ? [loginButton] : [];
+        },
+        dataset: {},
+    };
+    api.state.token = "token";
+
+    await api.startV1rLogin(card);
+    assert.equal(card._v1rLoginContext.email, "owner@example.com");
+    assert.equal(card._v1rLoginContext.authpath, "/data");
+    assert.equal(card._v1rLoginContext.region, "us");
+    assert.equal(elements[".v1r-login-link"].hidden, false);
+
+    elements['[data-field="email"]'].value = "changed@example.com";
+    api.updateV1rFormChange(card);
+    assert.equal(card._v1rLoginContext, undefined);
+    assert.equal(elements[".v1r-login-link"].hidden, true);
+    assert.equal(elements[".v1r-login-result"].hidden, true);
+    assert.match(elements[".v1r-auth-status"].textContent, /since starting/);
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+});
+
+test('completeV1rLogin rejects a login context changed since login start', async () => {
+    const { api, fetchCalls } = harness();
+    const elements = {
+        '[data-field="authpath"]': { value: "/other" },
+        '[data-field="siteid"]': { value: "12345" },
+        '[data-field="email"]': { value: "owner@example.com" },
+        ".v1r-email": { value: "" },
+        ".v1r-region": { value: "us" },
+        ".v1r-callback": { value: "https://x/cb?code=a&state=b" },
+        ".v1r-login-result": { hidden: false },
+        ".v1r-login-link": { href: "https://old", hidden: false },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        dataset: {},
+        _v1rLoginContext: {
+            email: "owner@example.com",
+            authpath: "/data",
+            region: "us",
+        },
+    };
+    api.state.token = "token";
+
+    await api.completeV1rLogin(card);
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(card._v1rLoginContext, undefined);
+    assert.equal(elements[".v1r-login-result"].hidden, true);
+    assert.equal(elements[".v1r-login-link"].hidden, true);
+    assert.match(elements[".v1r-auth-status"].textContent, /since starting/);
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Action required");
+});
+
+test('completeV1rLogin sends the login context and clears it after success', async () => {
+    const { api, fetchCalls } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    saved: true,
+                    email: "owner@example.com",
+                    authpath: "/data",
+                    sites: [],
+                    siteid: "12345",
+                    needs_site: false,
+                    notes: ["Tesla authentication saved."],
+                }),
+        }),
+    });
+    const completeButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Complete Tesla login",
+    };
+    const elements = {
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345" },
+        '[data-field="email"]': { value: "owner@example.com" },
+        ".v1r-email": { value: "" },
+        ".v1r-region": { value: "us" },
+        ".v1r-callback": { value: "https://x/cb?code=a&state=b" },
+        ".v1r-login-result": { hidden: false },
+        ".v1r-login-link": { href: "https://old", hidden: false },
+        ".v1r-auth-status": { className: "", textContent: "" },
+        ".v1r-register-status": { className: "", textContent: "" },
+        "[data-v1r-phase]": { className: "", textContent: "" },
+        ".v1r-sites": { innerHTML: "" },
+        ".v1r-complete": completeButton,
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return selector.includes(".v1r-complete") ? [completeButton] : [];
+        },
+        dataset: {},
+        _v1rLoginContext: {
+            email: "owner@example.com",
+            authpath: "/data",
+            region: "us",
+        },
+    };
+    api.state.token = "token";
+
+    await api.completeV1rLogin(card);
+    assert.equal(fetchCalls.length, 1);
+    const body = JSON.parse(fetchCalls[0].opts.body);
+    assert.equal(body.authpath, "/data");
+    assert.equal(body.email, "owner@example.com");
+    assert.equal(body.callback_url, "https://x/cb?code=a&state=b");
+    assert.equal(card._v1rLoginContext, undefined);
+    assert.equal(elements[".v1r-callback"].value, "");
+    assert.equal(elements[".v1r-login-result"].hidden, true);
+    assert.equal(elements[".v1r-login-link"].hidden, true);
+    assert.match(elements[".v1r-auth-status"].textContent, /Tesla login saved/);
+    assert.equal(elements["[data-v1r-phase]"].textContent, "Ready to register");
+});
+
+test('scan results are discarded when the CIDR changes while scanning', async () => {
+    let resolveScan;
+    const scanButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Scan network",
+    };
+    const scanStatus = { className: "hint", textContent: "" };
+    const scanResults = { innerHTML: "" };
+    const elements = {
+        "scan-gateways": scanButton,
+        "scan-status": scanStatus,
+        "scan-results": scanResults,
+        "scan-cidr": { value: "192.168.1.0/24" },
+    };
+    const { api, fetchCalls } = harness({
+        elements,
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveScan = resolve;
+            }),
+    });
+    api.state.token = "token";
+
+    const request = api.scanNetwork();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(
+        JSON.parse(fetchCalls[0].opts.body).cidr,
+        "192.168.1.0/24"
+    );
+    elements["scan-cidr"].value = "10.0.0.0/8";
+    resolveScan({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                message: "Found 1 gateway",
+                gateways: [{ ip: "192.168.1.50" }],
+            }),
+    });
+    await request;
+    assert.equal(scanResults.innerHTML, "");
+    assert.equal(scanStatus.className, "hint warning");
+    assert.match(scanStatus.textContent, /scan range changed/);
+    assert.equal(scanButton.disabled, false);
+});
+
+function statusRenderElements(extra = {}) {
+    return Object.assign(
+        {
+            "status-card": { hidden: true, closest: () => null },
+            "status-pill": { className: "", textContent: "" },
+            "status-source": { textContent: "" },
+            "status-path": { textContent: "" },
+            "status-gateways": { textContent: "" },
+            "status-writable": { textContent: "" },
+            "status-warnings": { hidden: true, className: "", innerHTML: "" },
+            "continue-to-gateways": { disabled: false },
+            "delete-config": { hidden: false, disabled: false },
+        },
+        extra
+    );
+}
+
+test('activateEnv clears the migration preview after writing', async () => {
+    const elements = statusRenderElements({
+        "activate-env": { hidden: false },
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "" },
+        "migration-section": { hidden: false },
+        "global-message": { hidden: true, textContent: "", className: "" },
+    });
+    const { api, fetchCalls } = harness({
+        elements,
+        confirm: () => true,
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    saved: true,
+                    config_path: "/data/gateways.yaml",
+                    backup_path: null,
+                    revision: "rev-2",
+                    source: "legacy_env",
+                    requires_removal: true,
+                    notes: ["Restart the server/container to activate."],
+                }),
+        }),
+    });
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+    api.state.step = 1;
+    api.state.envRevision = "rev-1";
+    api.state.envTarget = "/data/gateways.yaml";
+    api.state.status = {
+        state: "configured",
+        config_source: "legacy_env",
+        config_path: "/data/gateways.yaml",
+        config_file_revision: "rev-1",
+        env_migration_available: true,
+        can_write: true,
+        can_write_yaml: true,
+        gateway_count: 1,
+        warnings: [],
+        settings: {},
+    };
+
+    await api.activateEnv();
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.match(elements["env-import-status"].textContent, /Restart/);
+    assert.equal(
+        elements["env-import-status"].className,
+        "hint migration-status warning"
+    );
+});
+
+test('deleteConfig clears the migration preview after deleting', async () => {
+    const elements = statusRenderElements({
+        "activate-env": { hidden: false },
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "" },
+        "migration-section": { hidden: false },
+        "global-message": { hidden: true, textContent: "", className: "" },
+    });
+    const { api, fetchCalls } = harness({
+        elements,
+        confirm: () => true,
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    deleted: true,
+                    message: "Deleted configuration file.",
+                    backup_path: "/data/gateways.yaml.bak",
+                }),
+        }),
+    });
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+    api.state.step = 1;
+    api.state.envRevision = "rev-1";
+    api.state.envTarget = "/data/gateways.yaml";
+    api.state.status = {
+        state: "configured",
+        config_source: "default_file",
+        config_path: "/data/gateways.yaml",
+        config_file_revision: "rev-1",
+        env_migration_available: true,
+        can_write: true,
+        can_write_yaml: true,
+        gateway_count: 1,
+        warnings: [],
+        settings: {},
+    };
+
+    await api.deleteConfig();
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.equal(elements["env-import-status"].textContent, "");
+    assert.match(elements["global-message"].textContent, /Deleted configuration file/);
+});
+
+test('failed migration preview clears stale preview state', async () => {
+    const elements = {
+        "activate-env": { hidden: false },
+        "env-preview": { hidden: false, textContent: "old yaml" },
+        "env-import-help": { hidden: false, textContent: "old help" },
+        "env-import-status": { textContent: "old status", className: "" },
+        "preview-env": { disabled: false },
+    };
+    const { api } = harness({
+        elements,
+        fetchImpl: async () => ({
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ detail: "preview failed" }),
+        }),
+    });
+    api.state.token = "token";
+    api.state.sessionSeq = 1;
+    api.state.envRevision = "rev-1";
+    api.state.envTarget = "/data/gateways.yaml";
+
+    await api.previewEnv();
+    assert.equal(api.state.envRevision, null);
+    assert.equal(api.state.envTarget, null);
+    assert.equal(elements["env-preview"].hidden, true);
+    assert.equal(elements["env-preview"].textContent, "");
+    assert.equal(elements["activate-env"].hidden, true);
+    assert.equal(elements["env-import-help"].hidden, true);
+    assert.equal(elements["env-import-help"].textContent, "");
+    assert.equal(elements["env-import-status"].textContent, "preview failed");
+    assert.equal(elements["env-import-status"].className, "hint migration-status error");
+    assert.equal(elements["preview-env"].disabled, false);
+});
+
+test('dependency validation results are discarded after form edits', async () => {
+    const resolvers = [];
+    const inputs = {
+        id: { value: "home" },
+        mode: { value: "tedapi" },
+        host: { value: "192.168.1.10" },
+    };
+    const fakeCard = {
+        dataset: {},
+        querySelector(selector) {
+            const match = selector.match(/^\[data-field="([^"]+)"\]$/);
+            return match ? inputs[match[1]] || null : null;
+        },
+    };
+    const { api, fetchCalls } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolvers.push(resolve);
+            }),
+        querySelectorAll: (selector) =>
+            selector === ".gateway-card" ? [fakeCard] : [],
+    });
+    api.state.token = "token";
+    api.state.status = {};
+    api.state.step = 2;
+    api.state.sessionSeq = 1;
+    api.state.dependencies = [];
+    api.state.dependencySeq = 0;
+
+    const first = api.refreshDependencies();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetchCalls.length, 1);
+    assert.equal(
+        JSON.parse(fetchCalls[0].opts.body).gateways[0].host,
+        "192.168.1.10"
+    );
+    inputs.host.value = "192.168.1.20";
+    resolvers[0]({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                dependencies: [
+                    {
+                        setting: "battery_dispatch",
+                        level: "warning",
+                        message: "Requires:",
+                        requirements: [],
+                    },
+                ],
+            }),
+    });
+    await first;
+    assert.deepEqual(api.state.dependencies, []);
+
+    const second = api.refreshDependencies();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(
+        JSON.parse(fetchCalls[1].opts.body).gateways[0].host,
+        "192.168.1.20"
+    );
+    resolvers[1]({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                dependencies: [
+                    {
+                        setting: "battery_dispatch",
+                        level: "warning",
+                        message: "Requires:",
+                        requirements: [],
+                    },
+                ],
+            }),
+    });
+    await second;
+    assert.equal(api.state.dependencies.length, 1);
 });

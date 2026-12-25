@@ -1019,7 +1019,7 @@ def _authorized_clients_lock(key: str) -> threading.Lock:
 
 def _authpath_action_key(authpath: Any) -> str:
     raw = os.path.expanduser(str(authpath))
-    return "authpath:" + os.path.normcase(os.path.abspath(raw))
+    return "authpath:" + os.path.normcase(os.path.realpath(raw))
 
 
 def _gateway_action_key(config: GatewayConfig) -> str:
@@ -1061,7 +1061,7 @@ def _authpath_action_lock(authpath: Any) -> Any:
 
 def _v1r_key_action_key(rsa_key_path: Any) -> str:
     raw = os.path.expanduser(str(rsa_key_path or "").strip())
-    return "v1r-key:" + os.path.normcase(os.path.abspath(raw))
+    return "v1r-key:" + os.path.normcase(os.path.realpath(raw))
 
 
 @contextmanager
@@ -3550,6 +3550,20 @@ def cloud_auth_complete(
         pending = _CLOUD_AUTH_STATES.pop(state, None)
     if not pending or pending["expires"] < time.monotonic():
         raise ValueError("login state expired; start the Tesla login again")
+    if request.authpath is not None and _authpath_action_key(
+        request.authpath.strip()
+    ) != _authpath_action_key(pending["authpath"]):
+        raise ValueError(
+            "Tesla login was started for a different auth path; "
+            "start the Tesla login again"
+        )
+    if request.email is not None and request.email.strip().lower() != str(
+        pending.get("email") or ""
+    ).strip().lower():
+        raise ValueError(
+            "Tesla login was started for a different Tesla account email; "
+            "start the Tesla login again"
+        )
     chosen = (request.siteid or "").strip() or None
     if chosen and not chosen.isdigit():
         raise ValueError("siteid must be numeric")

@@ -423,6 +423,54 @@ test('latest status refresh wins over an older response', async () => {
     assert.equal(f.api.state.status.config_file_revision, 'rev-new');
 });
 
+test('status refresh clears a stale migration preview when the revision changes', async () => {
+    let resolveRefresh;
+    const f = fixture({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveRefresh = resolve;
+            }),
+    });
+    addStatusElements(f);
+    Object.assign(f.elements, {
+        'env-preview': { hidden: false, textContent: 'old yaml' },
+        'activate-env': { hidden: false },
+        'env-import-help': { hidden: false, textContent: 'old help' },
+        'env-import-status': { textContent: 'old status', className: '' },
+    });
+    f.api.state.token = 'secret';
+    f.api.state.sessionSeq = 3;
+    f.api.state.status = {
+        state: 'configured',
+        config_file_revision: 'rev-1',
+    };
+    f.api.state.envRevision = 'rev-1';
+    f.api.state.envTarget = '/data/gateways.yaml';
+    f.api.state.gatewaysRendered = true;
+    f.api.state.settingsRendered = true;
+
+    const request = f.api.refreshStatus();
+    await new Promise(setImmediate);
+    resolveRefresh({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                state: 'configured',
+                config_file_revision: 'rev-2',
+            }),
+    });
+    assert.equal(await request, true);
+    assert.equal(f.api.state.envRevision, null);
+    assert.equal(f.api.state.envTarget, null);
+    assert.equal(f.elements['env-preview'].hidden, true);
+    assert.equal(f.elements['env-preview'].textContent, '');
+    assert.equal(f.elements['activate-env'].hidden, true);
+    assert.equal(f.elements['env-import-help'].hidden, true);
+    assert.equal(f.elements['env-import-help'].textContent, '');
+    assert.equal(f.elements['env-import-status'].textContent, '');
+});
+
 test('starting a new connection clears stale migration and scan views', () => {
     const f = fixture({ fetchImpl: () => new Promise(() => {}) });
     f.elements['env-preview'] = { hidden: false, textContent: 'old yaml' };

@@ -71,10 +71,20 @@ def test_site_id_fields_are_numeric_and_trimmed():
     )
     assert (
         SetupCloudAuthCompleteRequest(
-            callback_url="https://x/?code=a&state=b", siteid="123"
+            callback_url="https://x/?code=a&state=b",
+            siteid="123",
+            authpath="/auth",
+            email="owner@example.com",
         ).siteid
         == "123"
     )
+    complete = SetupCloudAuthCompleteRequest(
+        callback_url="https://x/?code=a&state=b",
+        authpath="/auth",
+        email="owner@example.com",
+    )
+    assert complete.authpath == "/auth"
+    assert complete.email == "owner@example.com"
 
     for model, kwargs in (
         (SetupV1rRegisterRequest, {"siteid": "not-a-site"}),

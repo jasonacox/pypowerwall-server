@@ -811,6 +811,28 @@ def test_v1r_action_lock_orders_stripes_not_logical_keys(tmp_path, monkeypatch):
     ]
 
 
+def test_action_lock_keys_resolve_symlinks(tmp_path, monkeypatch):
+    real_dir = tmp_path / "real-auth"
+    alias_dir = tmp_path / "alias-auth"
+    real_key = tmp_path / "real.pem"
+    alias_key = tmp_path / "alias.pem"
+    mapping = {
+        str(alias_dir): str(real_dir),
+        str(alias_key): str(real_key),
+    }
+    monkeypatch.setattr(
+        setup_core.os.path,
+        "realpath",
+        lambda value: mapping.get(str(value), str(value)),
+    )
+    assert setup_core._authpath_action_key(alias_dir) == setup_core._authpath_action_key(
+        real_dir
+    )
+    assert setup_core._v1r_key_action_key(alias_key) == setup_core._v1r_key_action_key(
+        real_key
+    )
+
+
 def test_v1r_status_auto_falls_back_when_owner_reports_no_state(
     v1r_env, monkeypatch
 ):
@@ -858,6 +880,48 @@ def test_v1r_status_auto_without_auth_files_uses_owner_error(v1r_env):
         )
 
 
+def test_cloud_complete_rejects_mismatched_login_context(v1r_env, monkeypatch):
+    def seed(state):
+        setup_core._CLOUD_AUTH_STATES[state] = {
+            "verifier": "v",
+            "email": "owner@example.com",
+            "authpath": str(v1r_env),
+            "region": "us",
+            "expires": time.monotonic() + 600,
+        }
+
+    from pypowerwall import tesla_auth
+
+    def fail_exchange(*args, **kwargs):
+        raise AssertionError("exchange must not run for a mismatched login context")
+
+    monkeypatch.setattr(tesla_auth, "_exchange_code", fail_exchange)
+    other_auth = v1r_env.parent / "other-auth"
+    other_auth.mkdir()
+
+    seed("wrong-path")
+    with pytest.raises(ValueError, match="different auth path"):
+        setup_core.cloud_auth_complete(
+            SetupCloudAuthCompleteRequest(
+                callback_url="https://x/access?code=abc&state=wrong-path",
+                authpath=str(other_auth),
+                email="owner@example.com",
+            )
+        )
+    assert "wrong-path" not in setup_core._CLOUD_AUTH_STATES
+
+    seed("wrong-email")
+    with pytest.raises(ValueError, match="different Tesla account email"):
+        setup_core.cloud_auth_complete(
+            SetupCloudAuthCompleteRequest(
+                callback_url="https://x/access?code=abc&state=wrong-email",
+                authpath=str(v1r_env),
+                email="other@example.com",
+            )
+        )
+    assert "wrong-email" not in setup_core._CLOUD_AUTH_STATES
+
+
 def test_cloud_complete_uses_explicit_valid_site(v1r_env, monkeypatch):
     setup_core._CLOUD_AUTH_STATES["state"] = {
         "verifier": "v",
@@ -884,6 +948,8 @@ def test_cloud_complete_uses_explicit_valid_site(v1r_env, monkeypatch):
         SetupCloudAuthCompleteRequest(
             callback_url="https://x/access?code=abc&state=state",
             siteid="456",
+            authpath=str(v1r_env),
+            email="owner@example.com",
         )
     )
     assert result.siteid == "456"

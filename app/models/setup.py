@@ -440,6 +440,8 @@ class SetupCloudAuthStartResult(BaseModel):
 class SetupCloudAuthCompleteRequest(BaseModel):
     callback_url: str
     siteid: Optional[str] = None
+    authpath: Optional[str] = None
+    email: Optional[str] = None
 
     @field_validator("siteid")
     @classmethod
