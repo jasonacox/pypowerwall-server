@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo, available_timezones
@@ -1053,6 +1054,37 @@ def _gateway_action_lock(config: GatewayConfig) -> Any:
 
 def _authpath_action_lock(authpath: Any) -> Any:
     return _action_lock_for_key(_authpath_action_key(authpath))
+
+
+def _v1r_key_action_key(rsa_key_path: Any) -> str:
+    raw = os.path.expanduser(str(rsa_key_path or "").strip())
+    return "v1r-key:" + os.path.normcase(os.path.abspath(raw))
+
+
+@contextmanager
+def _v1r_action_lock(root: Path, rsa_key_path: Optional[str] = None) -> Any:
+    """Serialize v1r actions by auth path and effective key path."""
+    configured = (rsa_key_path or "").strip()
+    if not configured:
+        with _authpath_action_lock(root):
+            yield
+        return
+    auth_key = _authpath_action_key(root)
+    key_key = _v1r_key_action_key(configured)
+    keys = sorted({auth_key, key_key})
+    locks = [
+        _authpath_action_lock(root)
+        if key == auth_key
+        else _action_lock_for_key(key)
+        for key in keys
+    ]
+    for lock in locks:
+        lock.acquire()
+    try:
+        yield
+    finally:
+        for lock in reversed(locks):
+            lock.release()
 
 
 def _prune_authorized_clients_cache_locked(
@@ -2890,7 +2922,7 @@ def v1r_key(
 ) -> Dict[str, Any]:
     """Generate or inspect the canonical or configured v1r key."""
     root = _v1r_path(authpath)
-    with _authpath_action_lock(root):
+    with _v1r_action_lock(root, rsa_key_path):
         return _v1r_key_locked(root, rsa_key_path)
 
 
@@ -3198,9 +3230,9 @@ def _v1r_rejected(exc: Exception) -> bool:
 
 
 def v1r_register(request: SetupV1rRegisterRequest) -> SetupV1rResult:
-    """Register the canonical v1r public key using Owner or FleetAPI."""
+    """Register the configured or canonical v1r public key using Owner or FleetAPI."""
     root = _v1r_path(request.authpath)
-    with _authpath_action_lock(root):
+    with _v1r_action_lock(root, request.rsa_key_path):
         return _v1r_register_locked(request, root)
 
 
@@ -3325,7 +3357,7 @@ def _v1r_register_locked(
 
 
 def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
-    """Check the gateway's verification state for the canonical v1r key.
+    """Check the gateway's verification state for the configured or canonical key.
 
     This endpoint is read-only: it uses the existing key and token without
     generating keys, refreshing tokens, or writing auth files.
@@ -3334,7 +3366,7 @@ def v1r_registration_status(request: SetupV1rStatusRequest) -> SetupV1rResult:
     if not siteid.isdigit():
         raise ValueError("a numeric Tesla siteid is required")
     root = _v1r_path(request.authpath, create=False)
-    with _authpath_action_lock(root):
+    with _v1r_action_lock(root, request.rsa_key_path):
         return _v1r_registration_status_locked(request, root, siteid)
 
 

@@ -654,6 +654,56 @@ def test_v1r_key_explicit_path_write_error_is_reported(v1r_env, tmp_path, monkey
         setup_core.v1r_key(str(v1r_env), str(key_path))
 
 
+def test_explicit_v1r_key_path_is_serialized_across_authpaths(
+    v1r_env, tmp_path, monkeypatch
+):
+    auth2 = tmp_path / "auth2"
+    auth2.mkdir()
+    key_path = tmp_path / "shared-keys" / "custom.pem"
+    guard = threading.Lock()
+    state = {"active": 0, "max_active": 0}
+
+    def slow_generate(private_key_path, public_key_path):
+        with guard:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        time.sleep(0.05)
+        try:
+            return b"public-der"
+        finally:
+            with guard:
+                state["active"] -= 1
+
+    monkeypatch.setattr(setup_core, "_v1r_generate_key_file", slow_generate)
+    results = []
+    errors = []
+    gate = threading.Barrier(2)
+
+    def run(authpath):
+        try:
+            gate.wait()
+            results.append(setup_core.v1r_key(str(authpath), str(key_path)))
+        except Exception as exc:  # pragma: no cover - failure diagnostics
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=(v1r_env,)),
+        threading.Thread(target=run, args=(auth2,)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert len(results) == 2
+    assert state["max_active"] == 1
+    assert all(
+        result["fingerprint"] == hashlib.sha256(b"public-der").hexdigest()
+        for result in results
+    )
+
+
 def test_v1r_status_auto_uses_fleetapi_when_only_fleet_config_exists(
     v1r_env, monkeypatch
 ):

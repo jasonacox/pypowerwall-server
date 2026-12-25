@@ -549,7 +549,7 @@ def test_setup_save_and_env_activation_ignore_click_event_arguments():
     # A direct addEventListener(..., saveConfig) passes a MouseEvent as the
     # replaceMalformed flag, which made every normal save a 422 request and
     # skipped the environment-migration confirmation.
-    assert js.count("replaceMalformed = replaceMalformed === true;") == 2
+    assert js.count("replaceMalformed = replaceMalformed === true;") == 3
     assert '$("save-config").addEventListener("click", () => saveConfig());' in js
     assert '$("activate-env").addEventListener("click", () => activateEnv());' in js
     assert 'addEventListener("click", saveConfig)' not in js

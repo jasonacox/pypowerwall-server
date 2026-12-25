@@ -202,9 +202,9 @@ for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r', 'hybrid_tedapi']) {
 
 const authControlVisibility = {
     local: { cloud: false, check: false },
-    basic_lan: { cloud: true, check: true },
-    tedapi: { cloud: true, check: true },
-    tedapi_v1r: { cloud: true, check: true },
+    basic_lan: { cloud: false, check: false },
+    tedapi: { cloud: false, check: false },
+    tedapi_v1r: { cloud: false, check: false },
     hybrid_tedapi: { cloud: true, check: true },
     cloud: { cloud: true, check: true },
     hybrid: { cloud: true, check: true },
@@ -221,9 +221,16 @@ for (const [mode, expected] of Object.entries(authControlVisibility)) {
     });
 }
 
+const hybridCredentialField = {
+    basic_lan: 'password',
+    tedapi: 'gw_pwd',
+    tedapi_v1r: 'rsa_key_path',
+};
+
 for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
     test(`${mode} hides cloud controls when email and auth path are empty`, () => {
         const { card, fields, elements } = makeCard(mode);
+        fields[hybridCredentialField[mode]].value = 'local-credential';
         fields.email.value = '';
         fields.authpath.value = '';
         updateModeFields(card);
@@ -276,6 +283,8 @@ for (const [mode, visible] of Object.entries(tedapiDiagnosticsVisibility)) {
 for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
     test(`${mode} toggles cloud login and help with cloud fields`, () => {
         const { card, fields, elements } = makeCard(mode);
+        const credential = hybridCredentialField[mode];
+        fields[credential].value = 'local-credential';
         fields.email.value = '';
         fields.authpath.value = '';
         updateModeFields(card);
@@ -293,6 +302,16 @@ for (const mode of ['basic_lan', 'tedapi', 'tedapi_v1r']) {
             elements['[data-mode-help]'].textContent,
             /Email and auth path are set/
         );
+
+        fields[credential].value = '';
+        updateV1rFormChange(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, true);
+        assert.equal(elements['.check-auth'].hidden, true);
+        assert.equal(elements['[data-mode-help]'].hidden, true);
+
+        fields[credential].value = 'local-credential';
+        updateV1rFormChange(card);
+        assert.equal(elements['[data-cloud-auth]'].hidden, false);
 
         fields.authpath.value = '';
         updateV1rFormChange(card);

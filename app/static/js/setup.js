@@ -32,6 +32,9 @@
         envTarget: null,
         statusRefreshTimer: null,
         sessionSeq: 0,
+        validationSeq: 0,
+        configActionBusy: false,
+        configActionSeq: 0,
     };
 
     function motionBehavior() {
@@ -64,6 +67,7 @@
     }
 
     function markDirty() {
+        state.validationSeq += 1;
         state.validated = false;
         const saveButton = $("save-config");
         if (saveButton) saveButton.disabled = true;
@@ -109,6 +113,9 @@
 
     function resetSetupSession() {
         state.sessionSeq += 1;
+        state.validationSeq += 1;
+        state.configActionBusy = false;
+        state.configActionSeq += 1;
         clearStatusRefresh();
         if (state.dependencyTimer && typeof window.clearTimeout === "function") {
             window.clearTimeout(state.dependencyTimer);
@@ -164,11 +171,46 @@
         if (readonlyPanel) readonlyPanel.hidden = true;
         const readonlyActions = $("config-readonly-actions");
         if (readonlyActions) readonlyActions.hidden = true;
+        const writeButton = $("write-yaml-config");
+        if (writeButton) {
+            writeButton.disabled = false;
+            writeButton.textContent = "Write to YAML";
+        }
+        const validateButton = $("validate-config");
+        if (validateButton) validateButton.disabled = false;
+        const previewButton = $("preview-env");
+        if (previewButton) previewButton.disabled = false;
+        const deleteButton = $("delete-config");
+        if (deleteButton) deleteButton.disabled = false;
         if ($("setup-intro")) {
             setStep(1);
         } else {
             renderReadOnlyWarning();
         }
+    }
+
+    function beginConfigAction() {
+        if (state.configActionBusy) return null;
+        state.configActionSeq += 1;
+        state.configActionBusy = true;
+        return { id: state.configActionSeq, sessionSeq: state.sessionSeq };
+    }
+
+    function configActionCurrent(action) {
+        return Boolean(
+            action &&
+                state.configActionBusy &&
+                action.id === state.configActionSeq &&
+                action.sessionSeq === state.sessionSeq
+        );
+    }
+
+    function endConfigAction(action) {
+        if (action && action.id === state.configActionSeq) {
+            state.configActionBusy = false;
+            return true;
+        }
+        return false;
     }
 
     function rememberSavedGatewayIds(gateways) {
@@ -1419,26 +1461,45 @@
         button.hidden = !(v1rModes.includes(mode) && hasKey) || needsSite;
     }
 
+    function updateV1rMethodContext(card) {
+        const modeInput = card.querySelector('[data-field="mode"]');
+        const authpathInput = card.querySelector('[data-field="authpath"]');
+        const context =
+            (modeInput ? modeInput.value : "") +
+            "|" +
+            (authpathInput ? authpathInput.value.trim() : "");
+        if (
+            card._v1rMethodContext !== undefined &&
+            card._v1rMethodContext !== context &&
+            card.dataset
+        ) {
+            delete card.dataset.v1rMethod;
+        }
+        card._v1rMethodContext = context;
+    }
+
     function updateV1rFormChange(card) {
         const siteInput = card.querySelector('[data-field="siteid"]');
         if (siteInput && siteInput.value.trim() && card.dataset) {
             delete card.dataset.v1rNeedsSite;
         }
+        updateV1rMethodContext(card);
         updateEffectiveModeNote(card);
         updateV1rCheckVisibility(card);
         const cloudFlags = updateCloudAuthVisibility(card);
         updateCloudHybridHelp(card, cloudFlags);
     }
 
-    function hasCloudHybridFields(card) {
-        const email = card.querySelector('[data-field="email"]');
-        const authpath = card.querySelector('[data-field="authpath"]');
-        return Boolean(
-            email &&
-                email.value.trim() &&
-                authpath &&
-                authpath.value.trim()
-        );
+    function hasCloudHybridFields(card, mode) {
+        const field = (name) => {
+            const input = card.querySelector('[data-field="' + name + '"]');
+            return input ? input.value.trim() : "";
+        };
+        if (!field("email") || !field("authpath")) return false;
+        if (mode === "tedapi") return Boolean(field("gw_pwd"));
+        if (mode === "tedapi_v1r") return Boolean(field("rsa_key_path"));
+        if (mode === "basic_lan") return Boolean(field("password"));
+        return false;
     }
 
     function updateCloudAuthVisibility(card) {
@@ -1448,7 +1509,7 @@
         const localCloudModes = ["tedapi", "tedapi_v1r", "basic_lan"];
         const authModes = ["cloud", "fleetapi", "hybrid", "hybrid_tedapi", "hybrid_fleetapi"];
         const effectiveCloud =
-            localCloudModes.includes(mode) && hasCloudHybridFields(card);
+            localCloudModes.includes(mode) && hasCloudHybridFields(card, mode);
         const showCloud = cloudControlModes.includes(mode) || effectiveCloud;
         const cloudAuth = card.querySelector("[data-cloud-auth]");
         if (cloudAuth) cloudAuth.hidden = !showCloud;
@@ -1503,6 +1564,11 @@
 
     function updateModeFields(card) {
         const mode = card.querySelector('[data-field="mode"]').value;
+        if (card._lastMode && card._lastMode !== mode) {
+            card._authActionSeq = (card._authActionSeq || 0) + 1;
+        }
+        card._lastMode = mode;
+        updateV1rMethodContext(card);
         const description = card.querySelector("[data-mode-description]");
         if (description) {
             description.textContent = MODE_DESCRIPTIONS[mode] || "";
@@ -1624,43 +1690,53 @@
             container.innerHTML = '<div class="notice error">Tesla account email and auth path are required.</div>';
             return;
         }
+        const action = beginAuthAction(card);
         try {
-            const existing = await api("/auth/status", {
-                method: "POST",
-                body: JSON.stringify({ mode: "cloud", authpath: authpath || null }),
-            });
-            if (existing.files && existing.files.auth) {
-                const overwrite = await confirmAction(
-                    "Overwrite existing Cloud auth?",
-                    "A Cloud auth file already exists in the selected auth path. Starting a new Tesla login replaces it.",
-                    { mode: "caution", okLabel: "Overwrite" }
-                );
-                if (!overwrite) {
-                    setCloudPhase(card, "Existing auth kept", "warning");
-                    container.innerHTML = '<div class="notice warning">Existing auth kept. Use "Use existing Cloud auth" to select its site.</div>';
-                    return;
+            try {
+                const existing = await api("/auth/status", {
+                    method: "POST",
+                    body: JSON.stringify({ mode: "cloud", authpath: authpath || null }),
+                });
+                if (!isAuthActionCurrent(card, action)) return;
+                if (existing.files && existing.files.auth) {
+                    const overwrite = await confirmAction(
+                        "Overwrite existing Cloud auth?",
+                        "A Cloud auth file already exists in the selected auth path. Starting a new Tesla login replaces it.",
+                        { mode: "caution", okLabel: "Overwrite" }
+                    );
+                    if (!isAuthActionCurrent(card, action)) return;
+                    if (!overwrite) {
+                        setCloudPhase(card, "Existing auth kept", "warning");
+                        container.innerHTML = '<div class="notice warning">Existing auth kept. Use "Use existing Cloud auth" to select its site.</div>';
+                        return;
+                    }
                 }
+            } catch {
+                if (!isAuthActionCurrent(card, action)) return;
+                // The start endpoint still performs its own auth-file handling.
             }
-        } catch {
-            // The start endpoint still performs its own auth-file handling.
-        }
-        container.innerHTML = '<div class="notice">Building the Tesla login URL…</div>';
-        try {
-            const result = await api("/auth/cloud/start", {
-                method: "POST",
-                body: JSON.stringify({ email: email, authpath: authpath, region: region }),
-            });
-            card.querySelector(".cloud-link").innerHTML =
-                'Open this link, sign in, then copy the resulting callback URL:<br><a href="' +
-                escapeHtml(result.auth_url) +
-                '" target="_blank" rel="noopener noreferrer">Tesla login</a>';
-            const resultBox = card.querySelector(".cloud-login-result");
-            if (resultBox) resultBox.hidden = false;
-            setCloudPhase(card, "Login ready", "ok");
-            container.innerHTML = "";
-        } catch (err) {
-            setCloudPhase(card, "Action required", "error");
-            container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+            container.innerHTML = '<div class="notice">Building the Tesla login URL…</div>';
+            try {
+                const result = await api("/auth/cloud/start", {
+                    method: "POST",
+                    body: JSON.stringify({ email: email, authpath: authpath, region: region }),
+                });
+                if (!isAuthActionCurrent(card, action)) return;
+                card.querySelector(".cloud-link").innerHTML =
+                    'Open this link, sign in, then copy the resulting callback URL:<br><a href="' +
+                    escapeHtml(result.auth_url) +
+                    '" target="_blank" rel="noopener noreferrer">Tesla login</a>';
+                const resultBox = card.querySelector(".cloud-login-result");
+                if (resultBox) resultBox.hidden = false;
+                setCloudPhase(card, "Login ready", "ok");
+                container.innerHTML = "";
+            } catch (err) {
+                if (!isAuthActionCurrent(card, action)) return;
+                setCloudPhase(card, "Action required", "error");
+                container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+            }
+        } finally {
+            endAuthAction(card, action);
         }
     }
 
@@ -1673,6 +1749,7 @@
             container.innerHTML = '<div class="notice error">Auth path is required.</div>';
             return;
         }
+        const action = beginAuthAction(card);
         container.innerHTML = '<div class="notice">Checking the existing Tesla auth file…</div>';
         try {
             const result = await api("/auth/cloud/use", {
@@ -1680,6 +1757,7 @@
                 method: "POST",
                 body: JSON.stringify({ email: email || null, authpath: authpath }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             let changed = false;
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
                 changed = true;
@@ -1719,8 +1797,11 @@
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            endAuthAction(card, action);
         }
     }
 
@@ -1732,6 +1813,7 @@
             container.innerHTML = '<div class="notice error">Paste the callback URL first.</div>';
             return;
         }
+        const action = beginAuthAction(card);
         container.innerHTML = '<div class="notice">Exchanging the Tesla authorization code…</div>';
         try {
             const result = await api("/auth/cloud/complete", {
@@ -1744,6 +1826,7 @@
                         null,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             card.querySelector(".cloud-callback").value = "";
             let changed = false;
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
@@ -1783,13 +1866,17 @@
                 button.addEventListener("click", () => selectCloudSite(card, button.dataset.siteid));
             });
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            endAuthAction(card, action);
         }
     }
 
     async function selectCloudSite(card, siteid) {
         const container = card.querySelector(".cloud-messages");
+        const action = beginAuthAction(card);
         try {
             await api("/auth/cloud/site", {
      timeoutMs: OAUTH_REQUEST_TIMEOUT_MS,
@@ -1800,12 +1887,16 @@
                     siteid: siteid,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             if (syncSiteIdFields(siteid, card)) markDirty();
             setCloudPhase(card, "Site selected", "ok");
             container.innerHTML = '<div class="notice success">Site ' + escapeHtml(siteid) + " selected.</div>";
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setCloudPhase(card, "Action required", "error");
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
+        } finally {
+            endAuthAction(card, action);
         }
     }
 
@@ -1832,6 +1923,7 @@
     async function generateFleetKey(card) {
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const button = card.querySelector(".fleet-key");
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Generating…");
         setFleetAuthStatus(card, "Generating the FleetAPI EC key pair…", "");
         try {
@@ -1840,6 +1932,7 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             const box = card.querySelector(".fleet-key-result");
             box.hidden = false;
             card.querySelector("[data-fleet-public-key]").textContent = result.public_key_pem;
@@ -1852,10 +1945,12 @@
             );
             setFleetPhase(card, "Key ready", result.created ? "ok" : "warning");
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setFleetAuthStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -1896,6 +1991,7 @@
             return;
         }
         const button = card.querySelector(".fleet-start");
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Verifying…");
         setFleetAuthStatus(card, "Verifying the public key and registering the partner account…", "");
         setFleetPhase(card, "Partner setup", "");
@@ -1912,6 +2008,7 @@
                     region: region,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             const link = card.querySelector(".fleet-login-link");
             link.href = result.auth_url;
             link.hidden = false;
@@ -1923,10 +2020,12 @@
             );
             setFleetPhase(card, "Tesla sign-in", "warning");
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setFleetAuthStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -1938,6 +2037,7 @@
         }
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
         const button = card.querySelector(".fleet-complete");
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Completing…");
         setFleetCompleteStatus(card, "Exchanging the FleetAPI authorization code…", "");
         try {
@@ -1949,6 +2049,7 @@
                     callback_url: callback,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             card.querySelector(".fleet-callback").value = "";
             clearFleetLoginUi(card);
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
@@ -1959,10 +2060,12 @@
             setFleetStatus(card, result.message, result.needs_site ? "warning" : "success");
             setFleetPhase(card, result.needs_site ? "Select site" : "Ready", result.needs_site ? "warning" : "ok");
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setFleetCompleteStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -1984,6 +2087,7 @@
 
     async function selectFleetSite(card, siteid, sites) {
         const authpath = card.querySelector('[data-field="authpath"]').value.trim();
+        const action = beginAuthAction(card);
         setFleetStatus(card, "Saving the FleetAPI site selection…", "");
         try {
             const result = await api("/fleetapi/site", {
@@ -1991,13 +2095,17 @@
                 method: "POST",
                 body: JSON.stringify({ authpath: authpath || null, siteid: siteid }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             if (syncSiteIdFields(siteid, card)) markDirty();
             renderFleetSites(card, sites);
             setFleetStatus(card, result.message, "success");
             setFleetPhase(card, "Site selected", "ok");
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setFleetStatus(card, err.message, "error");
             setFleetPhase(card, "Action required", "error");
+        } finally {
+            endAuthAction(card, action);
         }
     }
 
@@ -2061,6 +2169,62 @@
         });
     }
 
+    const AUTH_ACTION_SELECTOR = [
+        ".cloud-start",
+        ".cloud-use-existing",
+        ".cloud-complete",
+        ".cloud-auth-upload",
+        ".cloud-token-import",
+        ".select-site",
+        ".fleet-key",
+        ".fleet-start",
+        ".fleet-complete",
+        ".fleet-auth-upload",
+        ".fleet-sites button",
+        ".v1r-login",
+        ".v1r-complete",
+        ".v1r-auth-upload",
+        ".v1r-register",
+        ".v1r-register-fleet",
+        ".v1r-check",
+        ".v1r-sites button",
+    ].join(", ");
+
+    function setAuthActionBusy(card, busy) {
+        card.querySelectorAll(AUTH_ACTION_SELECTOR).forEach((button) => {
+            if (busy) {
+                if (!button.disabled) button.dataset.authBusyWasEnabled = "true";
+                button.disabled = true;
+            } else if (button.dataset.authBusyWasEnabled === "true") {
+                delete button.dataset.authBusyWasEnabled;
+                button.disabled = false;
+            }
+        });
+    }
+
+    function beginAuthAction(card) {
+        const seq = (card._authActionSeq = (card._authActionSeq || 0) + 1);
+        card._authActionBusySeq = seq;
+        setAuthActionBusy(card, true);
+        return { seq, sessionSeq: state.sessionSeq };
+    }
+
+    function isAuthActionCurrent(card, action) {
+        return Boolean(
+            action &&
+                action.sessionSeq === state.sessionSeq &&
+                card._authActionSeq === action.seq &&
+                document.body.contains(card)
+        );
+    }
+
+    function endAuthAction(card, action) {
+        if (action && card._authActionBusySeq === action.seq) {
+            setAuthActionBusy(card, false);
+            delete card._authActionBusySeq;
+        }
+    }
+
     function selectV1rSiteId(siteid, card) {
         if (syncSiteIdFields(siteid, card || null)) markDirty();
     }
@@ -2107,6 +2271,12 @@
                 changed = true;
             }
             if (result.siteid && syncSiteIdFields(result.siteid, card)) {
+                changed = true;
+            }
+            if (
+                result.email &&
+                syncV1rEmail(card, result.email, { gatewayIfEmpty: true })
+            ) {
                 changed = true;
             }
             if (changed) markDirty();
@@ -2189,11 +2359,15 @@
             return;
         }
         const button = card.querySelector(".v1r-auth-upload");
+        clearV1rPolling(card);
+        clearV1rCheckPolling(card);
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Uploading…");
         setV1rAuthStatus(card, "Reading and saving the Tesla login…", "");
         try {
             const authpath = card.querySelector('[data-field="authpath"]').value.trim();
             const content = await file.text();
+            if (!isAuthActionCurrent(card, action)) return;
             const result = await api("/v1r/auth-file", {
                 method: "POST",
                 body: JSON.stringify({
@@ -2201,6 +2375,7 @@
                     content: content,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             fileInput.value = "";
             updateV1rFileSelection(card);
             clearV1rLoginUi(card);
@@ -2211,10 +2386,12 @@
             setV1rRegisterStatus(card, "Tesla login is ready. Register the v1r key.", "success");
             setV1rPhase(card, "Ready to register", "ok");
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -2229,6 +2406,9 @@
             return;
         }
         const button = card.querySelector(".v1r-login");
+        clearV1rPolling(card);
+        clearV1rCheckPolling(card);
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Starting…");
         setV1rAuthStatus(card, "Building the Tesla login URL…", "");
         setV1rPhase(card, "Tesla sign-in", "");
@@ -2241,6 +2421,7 @@
                     region: region,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             const link = card.querySelector(".v1r-login-link");
             link.href = result.auth_url;
             link.hidden = false;
@@ -2251,10 +2432,12 @@
                 "warning"
             );
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -2265,6 +2448,9 @@
             return;
         }
         const button = card.querySelector(".v1r-complete");
+        clearV1rPolling(card);
+        clearV1rCheckPolling(card);
+        const action = beginAuthAction(card);
         setV1rButtonBusy(button, true, "Completing…");
         setV1rAuthStatus(card, "Exchanging the Tesla authorization code…", "");
         try {
@@ -2278,6 +2464,7 @@
                         null,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
             card.querySelector(".v1r-callback").value = "";
             clearV1rLoginUi(card);
             let changed = false;
@@ -2302,10 +2489,12 @@
                 setV1rPhase(card, "Ready to register", "ok");
             }
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
             setV1rAuthStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
         } finally {
             setV1rButtonBusy(button, false);
+            endAuthAction(card, action);
         }
     }
 
@@ -2317,16 +2506,13 @@
         const rsaKeyPath = keyInput ? keyInput.value.trim() : "";
         const fleet = method === "fleetapi";
         const button = card.querySelector(fleet ? ".v1r-register-fleet" : ".v1r-register");
-        const ownerButton = card.querySelector(".v1r-register");
-        const fleetButton = card.querySelector(".v1r-register-fleet");
+        const previousMethod = card.dataset ? card.dataset.v1rMethod : undefined;
         clearV1rPolling(card);
         clearV1rCheckPolling(card);
         setV1rButtonBusy(card.querySelector(".v1r-check"), false);
-        card.dataset.v1rMethod = method;
+        const action = beginAuthAction(card);
         card.querySelector(".v1r-proof").hidden = true;
         card.querySelector(".v1r-check").hidden = true;
-        if (ownerButton) ownerButton.disabled = true;
-        if (fleetButton) fleetButton.disabled = true;
         setV1rButtonBusy(button, true, "Registering…");
         setV1rRegisterStatus(card, fleet ? "Registering the v1r key with FleetAPI…" : "Registering the v1r key…", "");
         setV1rPhase(card, "Registering", "");
@@ -2342,16 +2528,25 @@
                     rsa_key_path: rsaKeyPath || null,
                 }),
             });
+            if (!isAuthActionCurrent(card, action)) return;
+            if (card.dataset) card.dataset.v1rMethod = method;
             applyV1rResult(card, result);
             if (result.pending) startV1rPolling(card);
         } catch (err) {
+            if (!isAuthActionCurrent(card, action)) return;
+            if (card.dataset) {
+                if (previousMethod) {
+                    card.dataset.v1rMethod = previousMethod;
+                } else {
+                    delete card.dataset.v1rMethod;
+                }
+            }
             setV1rRegisterStatus(card, err.message, "error");
             setV1rPhase(card, "Action required", "error");
             updateV1rCheckVisibility(card);
         } finally {
             setV1rButtonBusy(button, false);
-            if (ownerButton) ownerButton.disabled = false;
-            if (fleetButton) fleetButton.disabled = false;
+            endAuthAction(card, action);
         }
     }
 
@@ -2501,11 +2696,15 @@
     async function checkAuth(card) {
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".check-auth");
+        const sessionSeq = state.sessionSeq;
+        const gatewayMode = card.querySelector('[data-field="mode"]').value;
+        const authpathAtStart = card
+            .querySelector('[data-field="authpath"]')
+            .value.trim();
         container.innerHTML = '<div class="notice">Checking auth files…</div>';
         setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Checking…");
         try {
-            const gatewayMode = card.querySelector('[data-field="mode"]').value;
             const authMode =
                 gatewayMode === "fleetapi" || gatewayMode === "hybrid_fleetapi"
                     ? "fleetapi"
@@ -2514,9 +2713,22 @@
                 method: "POST",
                 body: JSON.stringify({
                     mode: authMode,
-                    authpath: card.querySelector('[data-field="authpath"]').value.trim() || null,
+                    authpath: authpathAtStart || null,
                 }),
             });
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (
+                card.querySelector('[data-field="mode"]').value !== gatewayMode ||
+                card
+                    .querySelector('[data-field="authpath"]')
+                    .value.trim() !== authpathAtStart
+            ) {
+                container.innerHTML =
+                    '<div class="notice warning">Connection settings changed while checking auth files. Run Check auth files again.</div>';
+                return;
+            }
             const files = Object.keys(result.files || {})
                 .map((key) => key + ": " + (result.files[key] ? "present" : "missing"))
                 .join("<br>");
@@ -2535,6 +2747,19 @@
                 nextStep +
                 "</div>";
         } catch (err) {
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (
+                card.querySelector('[data-field="mode"]').value !== gatewayMode ||
+                card
+                    .querySelector('[data-field="authpath"]')
+                    .value.trim() !== authpathAtStart
+            ) {
+                container.innerHTML =
+                    '<div class="notice warning">Connection settings changed while checking auth files. Run Check auth files again.</div>';
+                return;
+            }
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
             setV1rButtonBusy(button, false);
@@ -2688,24 +2913,47 @@
         }
     }
 
+    function gatewayFormSnapshot(card) {
+        const payload = collectGateway(card);
+        const siteField = card.querySelector('[data-field="siteid"]');
+        const siteid = siteField ? siteField.value.trim() : "";
+        if (siteid) payload.siteid = siteid;
+        return JSON.stringify(payload);
+    }
+
     async function testGateway(card) {
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".test-gateway");
+        const sessionSeq = state.sessionSeq;
+        let snapshot = "";
         container.innerHTML = '<div class="notice">Testing…</div>';
         setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Testing…");
         try {
-            const payload = collectGateway(card);
-            const siteField = card.querySelector('[data-field="siteid"]');
-            const siteid = siteField ? siteField.value.trim() : "";
-            if (siteid) payload.siteid = siteid;
+            snapshot = gatewayFormSnapshot(card);
             const result = await api("/test-connection", {
      timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
-                body: JSON.stringify(payload),
+                body: snapshot,
             });
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (gatewayFormSnapshot(card) !== snapshot) {
+                container.innerHTML =
+                    '<div class="notice warning">Gateway settings changed while testing. Run Test connection again.</div>';
+                return;
+            }
             renderDiagnostics(container, result);
         } catch (err) {
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (gatewayFormSnapshot(card) !== snapshot) {
+                container.innerHTML =
+                    '<div class="notice warning">Gateway settings changed while testing. Run Test connection again.</div>';
+                return;
+            }
             container.innerHTML = '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
             setV1rButtonBusy(button, false);
@@ -2788,6 +3036,8 @@
     async function readNetworkStatus(card) {
         const container = card.querySelector(".connection-diagnostics");
         const button = card.querySelector(".network-status");
+        const sessionSeq = state.sessionSeq;
+        const snapshot = gatewayFormSnapshot(card);
         container.innerHTML = '<div class="notice">Reading gateway network status…</div>';
         setGatewayActionBusy(card, true);
         setV1rButtonBusy(button, true, "Reading…");
@@ -2795,10 +3045,26 @@
             const result = await api("/network-status", {
      timeoutMs: NETWORK_REQUEST_TIMEOUT_MS,
                 method: "POST",
-                body: JSON.stringify(collectGateway(card)),
+                body: snapshot,
             });
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (gatewayFormSnapshot(card) !== snapshot) {
+                container.innerHTML =
+                    '<div class="notice warning">Gateway settings changed while reading network status. Run Network status again.</div>';
+                return;
+            }
             renderNetworkStatus(container, result);
         } catch (err) {
+            if (sessionSeq !== state.sessionSeq || !document.body.contains(card)) {
+                return;
+            }
+            if (gatewayFormSnapshot(card) !== snapshot) {
+                container.innerHTML =
+                    '<div class="notice warning">Gateway settings changed while reading network status. Run Network status again.</div>';
+                return;
+            }
             container.innerHTML =
                 '<div class="notice error">' + escapeHtml(err.message) + "</div>";
         } finally {
@@ -3753,65 +4019,83 @@
     }
 
     async function writeYamlConfig(replaceMalformed = false) {
+        replaceMalformed = replaceMalformed === true;
         if (!state.status || !state.status.can_write_yaml) return;
-        if (!replaceMalformed) {
-            const dialog = writeYamlDialog("form values");
-            const confirmed = await confirmAction(dialog.title, dialog.body, {
-                mode: "caution",
-                okLabel: "Write to YAML",
-            });
-            if (!confirmed) return;
-        }
+        const action = beginConfigAction();
+        if (!action) return;
         const button = $("write-yaml-config");
-        if (button) {
-            button.disabled = true;
-            button.textContent = "Writing…";
-        }
         try {
-            const result = await api("/write-yaml", {
-                method: "POST",
-                body: JSON.stringify(
-                    Object.assign({}, buildRequest(), {
-                        replace_malformed: replaceMalformed === true,
-                    })
-                ),
-            });
-            message(
-                "Configuration written to " +
-                    result.config_path +
-                    ". Remove gateway/settings environment variables and restart " +
-                    "to activate the file." +
-                    (result.backup_path
-                        ? " Backup: " + result.backup_path
-                        : ""),
-                "success"
-            );
-            if (state.status) {
-                state.status.write_yaml_path = result.config_path;
-                state.status.config_file_revision = result.revision;
+            if (!replaceMalformed) {
+                const dialog = writeYamlDialog("form values");
+                const confirmed = await confirmAction(dialog.title, dialog.body, {
+                    mode: "caution",
+                    okLabel: "Write to YAML",
+                });
+                if (!confirmed || !configActionCurrent(action)) return;
             }
-        } catch (err) {
-            if (
-                !replaceMalformed &&
-                /existing configuration cannot be merged/i.test(err.message)
-            ) {
-                const confirmed = await confirmAction(
-                    "Replace unreadable configuration?",
-                    "The existing YAML file could not be parsed. Writing will replace it and keep a backup. Continue?",
-                    { mode: "caution", okLabel: "Replace and write" }
-                );
-                if (confirmed) return writeYamlConfig(true);
-            }
-            message(err.message, "error");
-        } finally {
             if (button) {
-                button.disabled = false;
-                button.textContent = "Write to YAML";
+                button.disabled = true;
+                button.textContent = "Writing…";
             }
+            try {
+                const result = await api("/write-yaml", {
+                    method: "POST",
+                    body: JSON.stringify(
+                        Object.assign({}, buildRequest(), {
+                            replace_malformed: replaceMalformed,
+                        })
+                    ),
+                });
+                if (!configActionCurrent(action)) return;
+                message(
+                    "Configuration written to " +
+                        result.config_path +
+                        ". Remove gateway/settings environment variables and restart " +
+                        "to activate the file." +
+                        (result.backup_path
+                            ? " Backup: " + result.backup_path
+                            : ""),
+                    "success"
+                );
+                if (state.status) {
+                    state.status.write_yaml_path = result.config_path;
+                    state.status.config_file_revision = result.revision;
+                }
+            } catch (err) {
+                if (!configActionCurrent(action)) return;
+                if (
+                    !replaceMalformed &&
+                    /existing configuration cannot be merged/i.test(err.message)
+                ) {
+                    const confirmed = await confirmAction(
+                        "Replace unreadable configuration?",
+                        "The existing YAML file could not be parsed. Writing will replace it and keep a backup. Continue?",
+                        { mode: "caution", okLabel: "Replace and write" }
+                    );
+                    if (!configActionCurrent(action)) return;
+                    if (confirmed) {
+                        if (button) {
+                            button.disabled = false;
+                            button.textContent = "Write to YAML";
+                        }
+                        endConfigAction(action);
+                        return await writeYamlConfig(true);
+                    }
+                }
+                message(err.message, "error");
+            } finally {
+                if (button && configActionCurrent(action)) {
+                    button.disabled = false;
+                    button.textContent = "Write to YAML";
+                }
+            }
+        } finally {
+            endConfigAction(action);
         }
     }
 
     function renderReview() {
+        state.validationSeq += 1;
         const request = buildRequest();
         $("review-json").textContent = JSON.stringify(maskedRequest(request), null, 2);
         const summary = $("validation-summary");
@@ -3860,7 +4144,12 @@
     }
 
     async function validateConfig() {
+        const action = beginConfigAction();
+        if (!action) return;
+        const validationSeq = ++state.validationSeq;
         const summary = $("validation-summary");
+        const validateButton = $("validate-config");
+        if (validateButton) validateButton.disabled = true;
         summary.className = "notice";
         summary.textContent = "Validating…";
         try {
@@ -3868,6 +4157,12 @@
                 method: "POST",
                 body: JSON.stringify(buildRequest()),
             });
+            if (
+                !configActionCurrent(action) ||
+                validationSeq !== state.validationSeq
+            ) {
+                return;
+            }
             if (result.valid) {
                 const canWrite = Boolean(state.status && state.status.can_write);
                 summary.className = canWrite ? "notice success" : "notice warning";
@@ -3895,6 +4190,12 @@
                 summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
             }
         } catch (err) {
+            if (
+                !configActionCurrent(action) ||
+                validationSeq !== state.validationSeq
+            ) {
+                return;
+            }
             summary.className = "notice error";
             summary.replaceChildren();
             String(err.message || "")
@@ -3909,6 +4210,10 @@
             $("save-config").disabled = true;
             state.validated = false;
             summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
+        } finally {
+            if (endConfigAction(action) && validateButton) {
+                validateButton.disabled = false;
+            }
         }
     }
 
@@ -3916,146 +4221,162 @@
         // The click listener passes its event object; only an explicit
         // boolean true may enable replacing a malformed configuration.
         replaceMalformed = replaceMalformed === true;
-        if (!state.validated) return;
-        if (state.status && state.status.restart_required && !replaceMalformed) {
-            const overwrite = await confirmAction(
-                "Overwrite changed configuration?",
-                "The configuration file changed since the server started. Overwrite it with this form?",
-                { mode: "caution", okLabel: "Overwrite" }
-            );
-            if (!overwrite) return;
-        }
-        let replace = replaceMalformed;
-        if (state.status && state.status.config_error && !replace) {
-            const confirmed = await confirmAction(
-                "Replace unreadable configuration?",
-                "The existing configuration file could not be parsed. Saving will replace it and write a backup. Continue?",
-                { mode: "caution", okLabel: "Replace and save" }
-            );
-            if (!confirmed) return;
-            replace = true;
-        }
-        const resultBox = $("save-result");
-        const saveButton = $("save-config");
-        saveButton.disabled = true;
-        saveButton.textContent = "Saving…";
-        resultBox.className = "notice";
-        resultBox.textContent = "Saving…";
-        const savedFormSnapshot = formSnapshot();
-        state.saved = false;
-        state.savedSnapshot = null;
+        if (!state.validated || state.configActionBusy) return;
+        const action = beginConfigAction();
+        if (!action) return;
+        const validateButton = $("validate-config");
+        if (validateButton) validateButton.disabled = true;
         try {
-            const payload = buildRequest();
-            const result = await api("/configure", {
-                method: "POST",
-                body: JSON.stringify(
-                    Object.assign({}, payload, { replace_malformed: replace })
-                ),
-            });
-            const saved = result.saved === true;
-            const changedDuringSave = formSnapshot() !== savedFormSnapshot;
-            const warnings = (result.warnings || []).join(" ");
+            if (state.status && state.status.restart_required && !replaceMalformed) {
+                const overwrite = await confirmAction(
+                    "Overwrite changed configuration?",
+                    "The configuration file changed since the server started. Overwrite it with this form?",
+                    { mode: "caution", okLabel: "Overwrite" }
+                );
+                if (!overwrite || !configActionCurrent(action)) return;
+            }
+            let replace = replaceMalformed;
+            if (state.status && state.status.config_error && !replace) {
+                const confirmed = await confirmAction(
+                    "Replace unreadable configuration?",
+                    "The existing configuration file could not be parsed. Saving will replace it and write a backup. Continue?",
+                    { mode: "caution", okLabel: "Replace and save" }
+                );
+                if (!confirmed || !configActionCurrent(action)) return;
+                replace = true;
+            }
+            const resultBox = $("save-result");
+            const saveButton = $("save-config");
+            saveButton.disabled = true;
+            saveButton.textContent = "Saving…";
+            resultBox.className = "notice";
+            resultBox.textContent = "Saving…";
+            const savedFormSnapshot = formSnapshot();
             state.saved = false;
             state.savedSnapshot = null;
-            if (!saved) {
+            try {
+                const payload = buildRequest();
+                const result = await api("/configure", {
+                    method: "POST",
+                    body: JSON.stringify(
+                        Object.assign({}, payload, { replace_malformed: replace })
+                    ),
+                });
+                if (!configActionCurrent(action)) return;
+                const saved = result.saved === true;
+                const changedDuringSave = formSnapshot() !== savedFormSnapshot;
+                const warnings = (result.warnings || []).join(" ");
+                state.saved = false;
+                state.savedSnapshot = null;
+                if (!saved) {
+                    const summary = $("validation-summary");
+                    summary.className = "notice error";
+                    summary.textContent =
+                        "The configuration was not saved." +
+                        (warnings ? " " + warnings : "");
+                    saveButton.disabled = false;
+                    saveButton.textContent = "Save configuration";
+                    $("save-status").textContent = "Not saved";
+                    $("save-status").className = "status-pill";
+                    summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
+                    return;
+                }
+                if (state.status) {
+                    const source =
+                        state.status.config_source === "pw_config"
+                            ? "pw_config"
+                            : "default_file";
+                    state.status.config_path = result.config_path;
+                    state.status.config_file_revision = result.revision;
+                    state.status.restart_required = true;
+                    state.status.state = "restart_required";
+                    state.status.config_source = source;
+                    state.status.settings_source = source;
+                    state.status.config_writable = true;
+                    state.status.can_write = true;
+                    state.status.config_error = null;
+                    state.status.config_partial = false;
+                    state.status.env_migration_available = false;
+                    state.status.gateway_count = payload.gateways.length;
+                    state.status.settings_keys = Array.from(
+                        new Set([
+                            ...(state.status.settings_keys || []),
+                            ...Object.keys(payload.options || {}),
+                        ])
+                    ).sort();
+                    const settings = Object.assign({}, state.status.settings);
+                    Object.keys(payload.options || {}).forEach((key) => {
+                        const value = payload.options[key];
+                        settings[key] =
+                            ["control_secret", "mqtt_password"].includes(key) && value
+                                ? "***"
+                                : value;
+                    });
+                    state.status.settings = settings;
+                }
+                renderStatus();
+                if (changedDuringSave) {
+                    rememberSavedGatewayIds(payload.gateways);
+                    state.validated = false;
+                    saveButton.disabled = true;
+                    saveButton.textContent = "Save configuration";
+                    const summary = $("validation-summary");
+                    summary.className = "notice warning";
+                    summary.textContent =
+                        "Configuration saved, but the form changed during the save. " +
+                        "Validate and save again.";
+                    $("save-status").textContent = "Not saved";
+                    $("save-status").className = "status-pill";
+                    summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
+                    resultBox.className = "notice warning";
+                    resultBox.textContent = summary.textContent;
+                    return;
+                }
+                markSavedValues(payload.gateways);
+                state.saved = true;
+                state.savedSnapshot = savedFormSnapshot;
+                $("save-status").textContent = "Saved";
+                $("save-status").className = "status-pill ok";
+                resultBox.className = warnings ? "notice warning" : "notice success";
+                resultBox.textContent =
+                    "Configuration saved to " +
+                    result.config_path +
+                    (result.backup_path ? " (backup: " + result.backup_path + ")" : "") +
+                    "." +
+                    (warnings ? " " + warnings : "");
+                saveButton.textContent = "Save configuration";
+                setStep(5);
+            } catch (err) {
+                if (!configActionCurrent(action)) return;
+                if (!replace && /existing configuration cannot be merged/i.test(err.message)) {
+                    const confirmed = await confirmAction(
+                        "Replace unreadable configuration?",
+                        "The existing configuration file could not be parsed after it changed on disk. Saving will replace it and write a backup. Continue?",
+                        { mode: "caution", okLabel: "Replace and save" }
+                    );
+                    if (!configActionCurrent(action)) return;
+                    if (confirmed) {
+                        saveButton.disabled = false;
+                        saveButton.textContent = "Save configuration";
+                        if (endConfigAction(action) && validateButton) {
+                            validateButton.disabled = false;
+                        }
+                        return await saveConfig(true);
+                    }
+                }
                 const summary = $("validation-summary");
                 summary.className = "notice error";
-                summary.textContent =
-                    "The configuration was not saved." +
-                    (warnings ? " " + warnings : "");
+                summary.textContent = err.message;
                 saveButton.disabled = false;
                 saveButton.textContent = "Save configuration";
                 $("save-status").textContent = "Not saved";
                 $("save-status").className = "status-pill";
                 summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
-                return;
             }
-            if (state.status) {
-                const source =
-                    state.status.config_source === "pw_config"
-                        ? "pw_config"
-                        : "default_file";
-                state.status.config_path = result.config_path;
-                state.status.config_file_revision = result.revision;
-                state.status.restart_required = true;
-                state.status.state = "restart_required";
-                state.status.config_source = source;
-                state.status.settings_source = source;
-                state.status.config_writable = true;
-                state.status.can_write = true;
-                state.status.config_error = null;
-                state.status.config_partial = false;
-                state.status.env_migration_available = false;
-                state.status.gateway_count = payload.gateways.length;
-                state.status.settings_keys = Array.from(
-                    new Set([
-                        ...(state.status.settings_keys || []),
-                        ...Object.keys(payload.options || {}),
-                    ])
-                ).sort();
-                const settings = Object.assign({}, state.status.settings);
-                Object.keys(payload.options || {}).forEach((key) => {
-                    const value = payload.options[key];
-                    settings[key] =
-                        ["control_secret", "mqtt_password"].includes(key) && value
-                            ? "***"
-                            : value;
-                });
-                state.status.settings = settings;
+        } finally {
+            if (endConfigAction(action) && validateButton) {
+                validateButton.disabled = false;
             }
-            renderStatus();
-            if (changedDuringSave) {
-                rememberSavedGatewayIds(payload.gateways);
-                state.validated = false;
-                saveButton.disabled = true;
-                saveButton.textContent = "Save configuration";
-                const summary = $("validation-summary");
-                summary.className = "notice warning";
-                summary.textContent =
-                    "Configuration saved, but the form changed during the save. " +
-                    "Validate and save again.";
-                $("save-status").textContent = "Not saved";
-                $("save-status").className = "status-pill";
-                summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
-                resultBox.className = "notice warning";
-                resultBox.textContent = summary.textContent;
-                return;
-            }
-            markSavedValues(payload.gateways);
-            state.saved = true;
-            state.savedSnapshot = savedFormSnapshot;
-            $("save-status").textContent = "Saved";
-            $("save-status").className = "status-pill ok";
-            resultBox.className = warnings ? "notice warning" : "notice success";
-            resultBox.textContent =
-                "Configuration saved to " +
-                result.config_path +
-                (result.backup_path ? " (backup: " + result.backup_path + ")" : "") +
-                "." +
-                (warnings ? " " + warnings : "");
-            saveButton.textContent = "Save configuration";
-            setStep(5);
-        } catch (err) {
-            if (!replace && /existing configuration cannot be merged/i.test(err.message)) {
-                const confirmed = await confirmAction(
-                    "Replace unreadable configuration?",
-                    "The existing configuration file could not be parsed after it changed on disk. Saving will replace it and write a backup. Continue?",
-                    { mode: "caution", okLabel: "Replace and save" }
-                );
-                if (confirmed) {
-                    saveButton.disabled = false;
-                    saveButton.textContent = "Save configuration";
-                    return saveConfig(true);
-                }
-            }
-            const summary = $("validation-summary");
-            summary.className = "notice error";
-            summary.textContent = err.message;
-            saveButton.disabled = false;
-            saveButton.textContent = "Save configuration";
-            $("save-status").textContent = "Not saved";
-            $("save-status").className = "status-pill";
-            summary.scrollIntoView({ block: "center", behavior: motionBehavior() });
         }
     }
 
@@ -4094,11 +4415,16 @@
     }
 
     async function previewEnv() {
+        const action = beginConfigAction();
+        if (!action) return;
         const box = $("env-preview");
         const status = $("env-import-status");
         const help = $("env-import-help");
+        const button = $("preview-env");
+        if (button) button.disabled = true;
         try {
             const result = await api("/import-env");
+            if (!configActionCurrent(action)) return;
             state.envRevision = result.revision || null;
             state.envTarget = result.target_path || null;
             box.hidden = false;
@@ -4118,6 +4444,7 @@
             status.textContent = "";
             status.className = "hint migration-status";
         } catch (err) {
+            if (!configActionCurrent(action)) return;
             box.hidden = true;
             box.textContent = "";
             $("activate-env").hidden = true;
@@ -4125,6 +4452,9 @@
             help.textContent = "";
             status.textContent = err.message;
             status.className = "hint migration-status error";
+        } finally {
+            if (button && configActionCurrent(action)) button.disabled = false;
+            endConfigAction(action);
         }
     }
 
@@ -4135,104 +4465,128 @@
         const status = $("env-import-status");
         const help = $("env-import-help");
         if (!state.envTarget) return;
-        if (!replaceMalformed) {
-            const dialog = writeYamlDialog("environment configuration");
-            const confirmed = await confirmAction(dialog.title, dialog.body, {
-                mode: "caution",
-                okLabel: "Write to YAML",
-            });
-            if (!confirmed) {
-                status.textContent = "Migration cancelled.";
-                status.className = "hint migration-status";
-                return;
-            }
-        }
-        status.textContent = "Writing configuration…";
-        status.className = "hint migration-status";
+        const action = beginConfigAction();
+        if (!action) return;
         try {
-            const result = await api("/import-env", {
-                method: "POST",
-                body: JSON.stringify({
-                    expected_revision: state.envRevision || null,
-                    replace_malformed: replaceMalformed,
-                }),
-            });
-            $("activate-env").hidden = true;
-            help.hidden = true;
-            help.textContent = "";
-            if (state.status) {
-                const wasUnconfigured = state.status.config_source === "none";
-                state.status.config_path = result.config_path;
-                state.status.config_file_revision = result.revision;
-                state.status.restart_required = true;
-                state.status.state = "restart_required";
-                state.status.config_error = null;
-                state.status.config_partial = false;
-                if (wasUnconfigured) {
-                    state.status.config_source = "default_file";
-                    state.status.settings_source = "default_file";
-                    state.status.config_writable = true;
-                    state.status.can_write = true;
-                    state.status.env_migration_available = false;
+            if (!replaceMalformed) {
+                const dialog = writeYamlDialog("environment configuration");
+                const confirmed = await confirmAction(dialog.title, dialog.body, {
+                    mode: "caution",
+                    okLabel: "Write to YAML",
+                });
+                if (!configActionCurrent(action)) return;
+                if (!confirmed) {
+                    status.textContent = "Migration cancelled.";
+                    status.className = "hint migration-status";
+                    return;
                 }
             }
-            markDirty();
-            renderStatus();
-            status.textContent = result.notes.join(" ");
-            status.className =
-                "hint migration-status " +
-                (result.requires_removal ? "warning" : "success");
-        } catch (err) {
-            if (
-                !replaceMalformed &&
-                /existing configuration cannot be merged/i.test(err.message)
-            ) {
-                const confirmed = await confirmAction(
-                    "Replace unreadable configuration?",
-                    "The existing configuration file could not be parsed after it changed on disk. Writing the migration will replace it and keep a backup. Continue?",
-                    { mode: "caution", okLabel: "Replace and write" }
-                );
-                if (confirmed) {
-                    return activateEnv(true);
+            status.textContent = "Writing configuration…";
+            status.className = "hint migration-status";
+            try {
+                const result = await api("/import-env", {
+                    method: "POST",
+                    body: JSON.stringify({
+                        expected_revision: state.envRevision || null,
+                        replace_malformed: replaceMalformed,
+                    }),
+                });
+                if (!configActionCurrent(action)) return;
+                $("activate-env").hidden = true;
+                help.hidden = true;
+                help.textContent = "";
+                if (state.status) {
+                    const wasUnconfigured = state.status.config_source === "none";
+                    state.status.config_path = result.config_path;
+                    state.status.config_file_revision = result.revision;
+                    state.status.restart_required = true;
+                    state.status.state = "restart_required";
+                    state.status.config_error = null;
+                    state.status.config_partial = false;
+                    if (wasUnconfigured) {
+                        state.status.config_source = "default_file";
+                        state.status.settings_source = "default_file";
+                        state.status.config_writable = true;
+                        state.status.can_write = true;
+                        state.status.env_migration_available = false;
+                    }
                 }
+                markDirty();
+                renderStatus();
+                status.textContent = result.notes.join(" ");
+                status.className =
+                    "hint migration-status " +
+                    (result.requires_removal ? "warning" : "success");
+            } catch (err) {
+                if (!configActionCurrent(action)) return;
+                if (
+                    !replaceMalformed &&
+                    /existing configuration cannot be merged/i.test(err.message)
+                ) {
+                    const confirmed = await confirmAction(
+                        "Replace unreadable configuration?",
+                        "The existing configuration file could not be parsed after it changed on disk. Writing the migration will replace it and keep a backup. Continue?",
+                        { mode: "caution", okLabel: "Replace and write" }
+                    );
+                    if (!configActionCurrent(action)) return;
+                    if (confirmed) {
+                        endConfigAction(action);
+                        return await activateEnv(true);
+                    }
+                }
+                status.textContent = err.message;
+                status.className = "hint migration-status error";
             }
-            status.textContent = err.message;
-            status.className = "hint migration-status error";
+        } finally {
+            endConfigAction(action);
         }
     }
 
     async function deleteConfig() {
         if (!state.status || !state.status.config_path) return;
+        const action = beginConfigAction();
+        if (!action) return;
         const target = state.status.config_path;
-        const confirmed = await confirmAction(
-            "Delete configuration file?",
-            `Delete ${target}? A backup will be written to ${target}.bak. ` +
-                "Restart the server/container afterward.",
-            { mode: "danger", okLabel: "Delete" }
-        );
-        if (!confirmed) return;
+        const deleteButton = $("delete-config");
+        if (deleteButton) deleteButton.disabled = true;
         try {
-            const result = await api("/delete-config", {
-                method: "POST",
-                body: JSON.stringify({
-                    expected_revision: state.status.config_file_revision || null,
-                }),
-            });
-            state.status.restart_required = true;
-            state.status.state = "restart_required";
-            state.status.config_source = "none";
-            state.status.settings_source = "none";
-            state.status.config_file_revision = null;
-            state.status.config_error = null;
-            markDirty();
-            renderStatus();
-            message(
-                result.message +
-                    (result.backup_path ? " Backup: " + result.backup_path : ""),
-                "success"
+            const confirmed = await confirmAction(
+                "Delete configuration file?",
+                `Delete ${target}? A backup will be written to ${target}.bak. ` +
+                    "Restart the server/container afterward.",
+                { mode: "danger", okLabel: "Delete" }
             );
-        } catch (err) {
-            message(err.message, "error");
+            if (!confirmed || !configActionCurrent(action)) return;
+            try {
+                const result = await api("/delete-config", {
+                    method: "POST",
+                    body: JSON.stringify({
+                        expected_revision: state.status.config_file_revision || null,
+                    }),
+                });
+                if (!configActionCurrent(action)) return;
+                state.status.restart_required = true;
+                state.status.state = "restart_required";
+                state.status.config_source = "none";
+                state.status.settings_source = "none";
+                state.status.config_file_revision = null;
+                state.status.config_error = null;
+                markDirty();
+                renderStatus();
+                message(
+                    result.message +
+                        (result.backup_path ? " Backup: " + result.backup_path : ""),
+                    "success"
+                );
+            } catch (err) {
+                if (!configActionCurrent(action)) return;
+                message(err.message, "error");
+            }
+        } finally {
+            if (deleteButton && configActionCurrent(action)) {
+                deleteButton.disabled = false;
+            }
+            endConfigAction(action);
         }
     }
 

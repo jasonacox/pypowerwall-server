@@ -12,7 +12,7 @@ const setupSource = fs.readFileSync(
 
 const exposed = setupSource.replace(
     /\}\)\(\);\s*$/,
-    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, generateKey, checkAuth, setGatewayActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
+    'globalThis.__PWSetupTest = { setCloudPhase, setFleetAuthStatus, setFleetCompleteStatus, setFleetStatus, setFleetPhase, setV1rStatus, setV1rAuthStatus, setV1rRegisterStatus, setV1rPhase, applyV1rResult, updateV1rCheckVisibility, updateV1rFormChange, v1rEmailValue, v1rMethodForCard, v1rStatusRequest, registerV1rKey, startV1rPolling, pollV1rVerification, checkV1rKey, clearCloudLoginUi, clearFleetLoginUi, clearV1rLoginUi, resetAuthorizedClients, refreshAuthorizedClients, generateKey, checkAuth, setGatewayActionBusy, setAuthActionBusy, syncGatewayEmail, syncV1rEmail, syncSiteIdFields, updateCloudAuthVisibility, useCloudAuth, startCloudAuth, validateConfig, markDirty, saveConfig, resetSetupSession, scheduleStatusRefresh, clearStatusRefresh, state };\n})();\n'
 );
 assert.notEqual(exposed, setupSource, 'test hook inserted into setup.js');
 
@@ -24,12 +24,34 @@ function harness(options = {}) {
         window: { matchMedia: () => ({ matches: false }), scrollTo() {} },
         document: {
             addEventListener() {},
-            getElementById() { return null; },
-            querySelector() { return null; },
+            getElementById(id) {
+                return options.elements && options.elements[id]
+                    ? options.elements[id]
+                    : null;
+            },
+            querySelector(selector) {
+                return options.querySelector
+                    ? options.querySelector(selector)
+                    : null;
+            },
             querySelectorAll(selector) {
                 return options.querySelectorAll
                     ? options.querySelectorAll(selector)
                     : [];
+            },
+            createElement() {
+                return {
+                    className: "",
+                    textContent: "",
+                    children: [],
+                    appendChild(child) {
+                        this.children.push(child);
+                    },
+                    replaceChildren() {
+                        this.children = [];
+                    },
+                    scrollIntoView() {},
+                };
             },
             body: { contains() { return true; } },
         },
@@ -143,7 +165,18 @@ function pollingCard(overrides = {}) {
     };
     const card = {
         querySelector(selector) { return elements[selector] || null; },
-        querySelectorAll() { return []; },
+        querySelectorAll(selector) {
+            return Object.entries(elements)
+                .filter(
+                    ([key, value]) =>
+                        key.startsWith(".") &&
+                        value &&
+                        typeof value === "object" &&
+                        "disabled" in value &&
+                        selector.includes(key)
+                )
+                .map(([, value]) => value);
+        },
         dataset: { v1rMethod: 'fleetapi' },
     };
     elements['[data-field="siteid"]'].closest = () => card;
@@ -918,4 +951,255 @@ test('authorized-client refresh ignores responses after a mode reset', async () 
     );
     assert.equal(refreshButton.disabled, false);
     assert.equal(detailsToggle.disabled, false);
+});
+
+test('cloud auth actions are mutually busy and ignore stale responses after reset', async () => {
+    let resolveUse;
+    const newSite = { value: "" };
+    const { api, fetchCalls } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveUse = resolve;
+            }),
+        querySelectorAll: (selector) =>
+            selector.includes("siteid") ? [newSite] : [],
+    });
+    const cloudStart = {
+        disabled: false,
+        dataset: {},
+        textContent: "Start Tesla login",
+    };
+    const cloudUse = {
+        disabled: false,
+        dataset: {},
+        textContent: "Use existing Cloud auth",
+    };
+    const elements = {
+        '[data-field="email"]': { value: "owner@example.com" },
+        '[data-field="authpath"]': { value: "/data" },
+        '[data-field="siteid"]': { value: "12345", dataset: { field: "siteid" } },
+        ".cloud-messages": {
+            innerHTML: "",
+            querySelectorAll() {
+                return [];
+            },
+        },
+        ".cloud-start": cloudStart,
+        ".cloud-use-existing": cloudUse,
+        ".cloud-auth-upload": {
+            disabled: false,
+            dataset: {},
+            textContent: "Import Cloud auth file",
+        },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll(selector) {
+            return Object.entries(elements)
+                .filter(
+                    ([key, value]) =>
+                        key.startsWith(".") &&
+                        value &&
+                        typeof value === "object" &&
+                        "disabled" in value &&
+                        selector.includes(key)
+                )
+                .map(([, value]) => value);
+        },
+        dataset: {},
+    };
+    elements['[data-field="siteid"]'].closest = () => card;
+    api.state.token = "token";
+
+    const request = api.useCloudAuth(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(cloudUse.disabled, true);
+    assert.equal(cloudStart.disabled, true);
+    assert.equal(elements[".cloud-auth-upload"].disabled, true);
+
+    api.resetSetupSession();
+    resolveUse({
+        ok: true,
+        status: 200,
+        text: async () =>
+            JSON.stringify({
+                saved: true,
+                email: "owner@example.com",
+                authpath: "/data",
+                sites: [{ siteid: "99999", name: "Other" }],
+                siteid: "99999",
+                needs_site: false,
+                notes: ["Existing Cloud auth loaded."],
+            }),
+    });
+    await request;
+    assert.equal(newSite.value, "");
+    assert.equal(cloudUse.disabled, false);
+    assert.equal(cloudStart.disabled, false);
+    assert.match(
+        elements[".cloud-messages"].innerHTML,
+        /Checking the existing Tesla auth file/
+    );
+    assert.equal(fetchCalls.length, 1);
+});
+
+test('registration fills an empty gateway email and reports dirty correctly', async () => {
+    const { api } = harness({
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            text: async () =>
+                JSON.stringify({
+                    state: 3,
+                    state_name: "VERIFIED",
+                    verified: true,
+                    pending: false,
+                    timed_out: false,
+                    removed: false,
+                    needs_site: false,
+                    email: "owner@example.com",
+                    siteid: "12345",
+                    fingerprint: "abc",
+                    private_key_path: "/data/tedapi_rsa_private.pem",
+                    sites: [],
+                    message: "Key is VERIFIED and ready for use.",
+                }),
+        }),
+    });
+    const { card, elements } = pollingCard({ gatewayEmail: "" });
+    card.dataset = {};
+    api.state.saved = true;
+    api.state.savedSnapshot = "saved-snapshot";
+    api.state.validated = true;
+
+    await api.registerV1rKey(card, "owner");
+
+    assert.equal(elements['[data-field="email"]'].value, "owner@example.com");
+    assert.equal(elements[".v1r-email"].value, "owner@example.com");
+    assert.equal(card.dataset.v1rMethod, "owner");
+    assert.equal(api.state.saved, false);
+    assert.equal(api.state.savedSnapshot, null);
+    assert.equal(api.state.validated, false);
+});
+
+test('failed registration restores the previous method and context changes clear it', async () => {
+    const { api } = harness({
+        fetchImpl: async () => ({
+            ok: false,
+            status: 500,
+            text: async () =>
+                JSON.stringify({ detail: "Simulated registration failure" }),
+        }),
+    });
+    const { card, elements } = pollingCard();
+    card.dataset = { v1rMethod: "owner" };
+    await api.registerV1rKey(card, "fleetapi");
+    assert.equal(card.dataset.v1rMethod, "owner");
+    assert.equal(
+        elements[".v1r-register-status"].textContent,
+        "Simulated registration failure"
+    );
+
+    api.updateV1rFormChange(card);
+    elements['[data-field="authpath"]'].value = "/other";
+    api.updateV1rFormChange(card);
+    assert.equal(card.dataset.v1rMethod, undefined);
+});
+
+test('checkAuth discards results when connection settings change', async () => {
+    let resolveResponse;
+    const { api } = harness({
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveResponse = resolve;
+            }),
+    });
+    const testButton = { disabled: false, dataset: {} };
+    const checkButton = {
+        disabled: false,
+        dataset: {},
+        textContent: "Check auth files",
+    };
+    const elements = {
+        ".connection-diagnostics": { innerHTML: "" },
+        ".check-auth": checkButton,
+        '[data-field="mode"]': { value: "hybrid" },
+        '[data-field="authpath"]': { value: "/data" },
+    };
+    const card = {
+        querySelector(selector) {
+            return elements[selector] || null;
+        },
+        querySelectorAll() {
+            return [testButton, checkButton];
+        },
+        dataset: {},
+    };
+
+    const request = api.checkAuth(card);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    elements['[data-field="mode"]'].value = "fleetapi";
+    resolveResponse({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ready: true, files: { auth: true } }),
+    });
+    await request;
+    assert.match(
+        elements[".connection-diagnostics"].innerHTML,
+        /Connection settings changed/
+    );
+    assert.doesNotMatch(
+        elements[".connection-diagnostics"].innerHTML,
+        /All required auth files/
+    );
+    assert.equal(checkButton.disabled, false);
+});
+
+test('validation is serialized and ignores stale results after edits', async () => {
+    let resolveValidate;
+    const elements = {
+        "validation-summary": {
+            className: "",
+            textContent: "",
+            replaceChildren() {},
+            appendChild() {},
+            scrollIntoView() {},
+        },
+        "validate-config": { disabled: false },
+        "save-config": { disabled: true },
+    };
+    const { api, fetchCalls } = harness({
+        elements,
+        fetchImpl: () =>
+            new Promise((resolve) => {
+                resolveValidate = resolve;
+            }),
+    });
+    api.state.status = { can_write: true };
+    api.state.sessionSeq = 4;
+
+    const first = api.validateConfig();
+    assert.equal(elements["validate-config"].disabled, true);
+    const second = api.validateConfig();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(fetchCalls.length, 1);
+
+    api.state.validated = true;
+    await api.saveConfig();
+    assert.equal(fetchCalls.length, 1);
+
+    api.markDirty();
+    assert.equal(api.state.validated, false);
+    resolveValidate({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ valid: true, warnings: [] }),
+    });
+    await Promise.all([first, second]);
+    assert.equal(api.state.validated, false);
+    assert.equal(elements["save-config"].disabled, true);
+    assert.equal(elements["validate-config"].disabled, false);
 });
