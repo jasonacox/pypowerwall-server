@@ -412,7 +412,9 @@ class TimeSeriesStore:
         # A write or query found the file damaged: the next write moves it aside
         self._damaged = False
         self._recovery_off = False  # it could not be moved; don't try again
-        self._file_id: Optional[Tuple[int, int]] = None  # the file we opened
+        # Identity of the database file we opened, and of its -wal and -shm
+        self._file_id: Optional[Tuple[int, int]] = None
+        self._side_ids: Dict[str, Tuple[int, int]] = {}
         # In-memory cache of the last integrated sample per gateway:
         # {gateway_id: {"ts": float, "values": {category: watts}}}
         self._state: Dict[str, Dict[str, Any]] = {}
@@ -730,6 +732,8 @@ class TimeSeriesStore:
             conn.commit()
             # "found" first: the file may have been replaced while opening it
             self._file_id = found or self._file_on_disk()
+            sides = {s: self._file_on_disk(s) for s in ("-wal", "-shm")}
+            self._side_ids = {s: i for s, i in sides.items() if i is not None}
             self._conn = conn
             logger.debug("TimeSeriesStore opened %s (%s mode)", self._db_path, mode)
         return self._conn
@@ -899,28 +903,54 @@ class TimeSeriesStore:
                 return
             if self._file_on_disk() == self._file_id:
                 return
-            self._close_for_reopen()
+            with self._one_process_at_a_time():
+                self._close_for_reopen()
             logger.warning(
                 "History database %s was replaced or removed; reopening it",
                 os.path.basename(self._db_path),
             )
 
-    def _file_on_disk(self) -> Optional[Tuple[int, int]]:
+    def _file_on_disk(self, suffix: str = "") -> Optional[Tuple[int, int]]:
         """Identity of the file at the database path, None when there is none."""
         try:
-            info = os.stat(self._db_path)
+            info = os.stat(self._db_path + suffix)
         except OSError:
             return None
         return info.st_dev, info.st_ino
 
     def _close_for_reopen(self) -> None:
-        """Close both connections and forget cached rows. Caller holds both locks."""
+        """Close both connections and forget cached rows.
+
+        Caller holds both locks and the directory lock.
+        """
+        replaced = self._file_on_disk() != self._file_id
         for conn in (self._read_conn, self._conn):
             if conn is not None:
+                try:
+                    if replaced and conn is self._conn:
+                        # Finish the old file, wherever it is now
+                        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.Error as e:
+                    logger.debug("TimeSeriesStore checkpoint failed: %s", e)
                 try:
                     conn.close()
                 except sqlite3.Error as e:
                     logger.debug("TimeSeriesStore close failed: %s", e)
+        if replaced:
+            # SQLite would apply the old file's log to the one that replaced
+            # it. Another server may already have started new ones: keep those.
+            for suffix, identity in self._side_ids.items():
+                if self._file_on_disk(suffix) == identity:
+                    try:
+                        os.remove(self._db_path + suffix)
+                    except OSError as e:
+                        logger.warning(
+                            "Old history log %s%s could not be removed: %s",
+                            os.path.basename(self._db_path),
+                            suffix,
+                            e,
+                        )
+        self._side_ids = {}
         self._read_conn = self._conn = None
         self._state.clear()
         self._signal_last.clear()

@@ -212,6 +212,36 @@ async def test_replaced_file_is_followed(tmp_path, change):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("servers", [1, 2])
+async def test_restoring_only_the_database_file(tmp_path, servers):
+    """The old file's -wal and -shm must not be applied to the restored one."""
+    path = tmp_path / "ts.db"
+    backup = tmp_path / "backup.db"
+    await _healthy_file(backup, 300, start=-5000)
+    stores = [TimeSeriesStore(str(path)) for _ in range(servers)]
+    try:
+        await _record(stores[0], 400)
+        stores[0]._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        for n, store in enumerate(stores):
+            await _record(store, 3, start=1000 + 10 * n)  # only in the log
+        os.replace(path, tmp_path / "old.db")
+        os.replace(backup, path)
+        for n, store in enumerate(stores):
+            await store.maintenance()
+            await _record(store, 2, start=2000 + 10 * n)
+        assert await _samples(stores[0]) == 300 + 2 * servers
+    finally:
+        for store in stores:
+            await store.stop()
+    for name, rows in (("ts.db", 300 + 2 * servers), ("old.db", 400 + 3 * servers)):
+        conn = sqlite3.connect(tmp_path / name)
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert conn.execute("SELECT COUNT(*) FROM samples").fetchone()[0] == rows
+        conn.close()
+    assert _kept(tmp_path) == []
+
+
+@pytest.mark.asyncio
 async def test_unchanged_file_is_not_reopened(tmp_path):
     store = TimeSeriesStore(str(tmp_path / "ts.db"))
     try:
