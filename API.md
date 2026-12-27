@@ -278,7 +278,7 @@ Durations accept a number of seconds or a suffix: `90s`, `30m`, `48h`, `7d`,
 | `PW_TIMESERIES_DAILY_RETENTION` | `0` | Retention of daily kWh totals and daily temperature/fan rollups. `0` = unlimited. |
 | `PW_TIMESERIES_SIGNAL_RETENTION` | `30d` | Raw Powerwall temperature/fan sample retention. `0` = unlimited; `-1` stops recording them. |
 | `PW_TIMESERIES_SIGNAL_INTERVAL` | `60s` | Seconds between temperature/fan samples per gateway; values below `30s` are raised to `30s`. |
-| `PW_TIMESERIES_PATH` | `/data/timeseries.db` if `/data` exists, else `data/timeseries.db` | SQLite database path. |
+| `PW_TIMESERIES_PATH` | `/data/timeseries.db` if `/data` exists, else `data/timeseries.db` | SQLite database path. A damaged file (e.g. after a power cut) is renamed to `<name>.damaged-<date>` next to it, never deleted, and history starts again in a new file. With three such copies already there, it logs an error and stops recording instead. |
 
 ### Logging
 

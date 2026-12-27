@@ -152,6 +152,10 @@ MAINTENANCE_INTERVAL = 60.0
 # Minimum seconds between repeated write-failure warnings.
 _FAILURE_WARN_INTERVAL = 300.0
 
+# Damaged database files kept before giving up, so a failing disk can't fill
+# up with copies.
+_MAX_DAMAGED_FILES = 3
+
 # Bound accepted recording work when storage is stalled. At normal polling
 # this buffers several minutes without letting a blocked disk grow memory
 # indefinitely. Maintenance and read-only queries do not consume these slots.
@@ -309,6 +313,17 @@ def _midnights_between(t0: float, t1: float, zone: ZoneInfo) -> List[float]:
     return out
 
 
+def _is_damage(exc: BaseException) -> bool:
+    """True when SQLite says the file itself is damaged (not full, locked...)."""
+    code = getattr(exc, "sqlite_errorcode", None)  # Python 3.11+
+    if code is not None:
+        return code & 0xFF in (11, 26)  # SQLITE_CORRUPT, SQLITE_NOTADB
+    text = str(exc)
+    return isinstance(exc, sqlite3.DatabaseError) and (
+        "malformed" in text or "not a database" in text
+    )
+
+
 class TimeSeriesStore:
     """Thread-safe SQLite time-series store for daily energy statistics."""
 
@@ -389,6 +404,9 @@ class TimeSeriesStore:
         # per _FAILURE_WARN_INTERVAL so a full disk is visible without spam.
         self._write_failures = 0
         self._last_failure_warn = 0.0
+        # A write or query found the file damaged: the next write moves it aside
+        self._damaged = False
+        self._recovery_off = False  # it could not be moved; don't try again
         # In-memory cache of the last integrated sample per gateway:
         # {gateway_id: {"ts": float, "values": {category: watts}}}
         self._state: Dict[str, Dict[str, Any]] = {}
@@ -557,6 +575,7 @@ class TimeSeriesStore:
             except sqlite3.Error as e:
                 if conn is not None:
                     conn.close()
+                self._note_damage(e)
                 logger.warning(
                     "TimeSeriesStore read-only open failed (%s); history "
                     "queries fall back to the writer lane",
@@ -585,13 +604,31 @@ class TimeSeriesStore:
             yield unavailable
             return
         if not self._read_unavailable:
-            with self._read_lock:
+            with self._read_lock, self._watch_for_damage():
                 conn = self._ensure_read_conn()
                 if conn is not None:
                     yield lambda: conn
                     return
-        with self._lock:
-            yield self._ensure_conn
+
+        def writer_conn() -> sqlite3.Connection:
+            with self._watch_for_damage():  # callers may handle the error
+                return self._ensure_conn()
+
+        with self._lock, self._watch_for_damage():
+            yield writer_conn
+
+    @contextmanager
+    def _watch_for_damage(self) -> Iterator[None]:
+        """Note a damaged file when a query fails, so the next write replaces it."""
+        try:
+            yield
+        except sqlite3.Error as e:
+            self._note_damage(e)
+            raise
+
+    def _note_damage(self, exc: BaseException) -> None:
+        if _is_damage(exc):
+            self._damaged = True
 
     def _ensure_conn(self) -> sqlite3.Connection:
         """Open (lazily) and return the SQLite connection. Caller holds the lock.
@@ -767,6 +804,79 @@ class TimeSeriesStore:
             "power",
         )
 
+    def _set_aside_if_damaged(self) -> None:
+        """Move a damaged database aside, so history starts again.
+
+        Runs on the writer thread before a write, without its lock: both
+        connections must be closed first, and the lock order is read lane,
+        then writer. The file is renamed, never deleted, and only after
+        SQLite confirms the damage.
+        """
+        if not self._damaged:
+            return
+        with self._read_lock, self._lock:
+            self._damaged = False
+            if self._stopping or self._closed or self._recovery_off:
+                return
+            for conn in (self._read_conn, self._conn):
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except sqlite3.Error as e:
+                        logger.debug("TimeSeriesStore close failed: %s", e)
+            self._read_conn = self._conn = None
+            self._state.clear()
+            self._signal_last.clear()
+            self._series_ids.clear()
+            if self._file_is_sound():
+                return  # a passing read error: the next write reopens it
+            path = Path(self._db_path)
+            kept = f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S-%f}"
+            try:
+                copies = [
+                    p
+                    for p in path.parent.glob(f"{path.name}.damaged-*")
+                    if not p.name.endswith(("-wal", "-shm"))
+                ]
+                if len(copies) >= _MAX_DAMAGED_FILES:
+                    raise OSError(
+                        f"{len(copies)} damaged copies already kept; check the disk"
+                    )
+                # Database last: a crash in between must not leave its old
+                # write-ahead log next to a new database
+                for suffix in ("-wal", "-shm", ""):
+                    source = Path(f"{path}{suffix}")
+                    if source.exists():
+                        source.rename(path.with_name(kept + suffix))
+            except OSError as e:
+                self._recovery_off = True
+                logger.error(
+                    "History database %s is damaged and could not be moved "
+                    "aside, so history is not recorded: %s",
+                    path.name,
+                    e,
+                )
+                return
+            self._read_unavailable = False
+            logger.error(
+                "History database was damaged: kept it as %s and started a new "
+                "one. Earlier history is not shown.",
+                kept,
+            )
+
+    def _file_is_sound(self) -> bool:
+        """Full SQLite check on a fresh connection. Caller holds the locks."""
+        conn = None
+        try:
+            # Short wait: recording and queries are held up meanwhile
+            conn = sqlite3.connect(self._db_path, timeout=2.0)
+            return conn.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok"
+        except sqlite3.Error as e:
+            return not _is_damage(e)
+        finally:
+            if conn is not None:
+                conn.close()
+
     def _record_sample_sync(
         self,
         gateway_id: str,
@@ -775,6 +885,7 @@ class TimeSeriesStore:
         soe: Optional[float],
         timezone: Optional[str],
     ) -> Optional[Dict[str, Any]]:
+        self._set_aside_if_damaged()
         with self._lock:
             try:
                 conn = self._ensure_conn()
@@ -881,6 +992,7 @@ class TimeSeriesStore:
     def _note_write_failure(self, exc: Exception) -> None:
         """Count a failed write; warn at most once per interval."""
         self._write_failures += 1
+        self._note_damage(exc)
         now = time.time()
         if now - self._last_failure_warn >= _FAILURE_WARN_INTERVAL:
             self._last_failure_warn = now
@@ -1095,6 +1207,7 @@ class TimeSeriesStore:
         Returns:
             True when the snapshot was stored.
         """
+        self._set_aside_if_damaged()
         with self._lock:
             try:
                 conn = self._ensure_conn()
@@ -1209,6 +1322,7 @@ class TimeSeriesStore:
                     params,
                 ).fetchall()
             except sqlite3.Error as e:
+                self._note_damage(e)
                 logger.debug("TimeSeriesStore device series query failed: %s", e)
                 return {**base, "series": []}
         series = [
@@ -1427,6 +1541,7 @@ class TimeSeriesStore:
                         )
                     result["bucket_seconds"] = 86400.0
             except sqlite3.Error as e:
+                self._note_damage(e)
                 logger.debug("TimeSeriesStore device trend query failed: %s", e)
                 return result
         result["resolution"] = resolution
@@ -1857,6 +1972,7 @@ class TimeSeriesStore:
                         ).fetchall()
                     ]
                 except sqlite3.Error as e:
+                    self._note_damage(e)
                     logger.debug("TimeSeriesStore status query failed: %s", e)
         return {
             "enabled": True,
@@ -1917,6 +2033,7 @@ class TimeSeriesStore:
         await loop.run_in_executor(self._ensure_executor(), self._maintenance_sync)
 
     def _maintenance_sync(self) -> None:
+        self._set_aside_if_damaged()
         with self._lock:
             try:
                 conn = self._ensure_conn()
@@ -1963,6 +2080,7 @@ class TimeSeriesStore:
                 conn.commit()
                 conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
             except sqlite3.Error as e:
+                self._note_damage(e)
                 logger.debug("TimeSeriesStore maintenance failed: %s", e)
 
     # ------------------------------------------------------------------

@@ -15,6 +15,10 @@
   startup log.
 
 **Fixed:**
+- **History recovers from a damaged database** - when a power cut or failing disk
+  damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
+  even after a restart. The server now keeps the damaged file as
+  `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over.
 - **One unresponsive gateway no longer affects the others** - all gateways shared
   10 threads, and a gateway that stopped answering could hold them for up to 90
   seconds per read, taking healthy gateways offline too. Each gateway now has its
