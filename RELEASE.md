@@ -29,6 +29,10 @@ page for reading the server log in the browser.
   damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
   even after a restart. The server now keeps the damaged file as
   `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over. (#241)
+- **History follows a replaced database file** - after `timeseries.db` was deleted, moved
+  or restored from a backup while the server ran, or replaced by another server process
+  using the same file, new samples went into the old file until a restart. The server now
+  notices within a minute, also when only the `.db` file is replaced. (#244)
 - **One unresponsive gateway no longer affects the others** - all gateways shared
   10 threads, and a gateway that stopped answering could hold them for up to 90
   seconds per read, taking healthy gateways offline too. Each gateway now has its
