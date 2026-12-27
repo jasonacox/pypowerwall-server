@@ -1,5 +1,6 @@
 """Pytest configuration and fixtures."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
@@ -43,7 +44,7 @@ def _reset_singleton_state():
     gateway_manager._hybrid_held.clear()
     gateway_manager._hybrid_held_until = 0.0
     gateway_manager._hybrid_settle_until = 0.0
-    gateway_manager._executor = None
+    gateway_manager._executor = ThreadPoolExecutor(max_workers=10)
     gateway_manager._gateway_executors.clear()
     gateway_manager._write_lock = asyncio.Lock()
     gateway_manager._islanding_futures.clear()

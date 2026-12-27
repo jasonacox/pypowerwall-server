@@ -3164,8 +3164,9 @@ class GatewayManager:
         (two writes to the same site would race). ``timeout`` covers waiting
         for the lock, for a free worker and for the call: a write whose time
         runs out before its worker starts it raises asyncio.TimeoutError and
-        never reaches the site after its caller gave up. ``on_dispatch`` sees
-        the future right after submission (islanding's cooldown bookkeeping).
+        never reaches the site after its caller gave up, and releases the lock
+        right away. ``on_dispatch`` sees the future right after submission
+        (islanding's cooldown bookkeeping).
         ``executor`` is the gateway's pool; the default is the shared one.
         """
         deadline = time.monotonic() + timeout
@@ -3179,18 +3180,23 @@ class GatewayManager:
 
         await asyncio.wait_for(self._write_lock.acquire(), timeout=timeout)
         try:
-            future = asyncio.get_running_loop().run_in_executor(
-                executor or self._executor, run_if_in_time
-            )
+            call = (executor or self._executor).submit(run_if_in_time)
+            future = asyncio.wrap_future(call)
         except BaseException:
             self._write_lock.release()
             raise
         future.add_done_callback(lambda _done: self._write_lock.release())
         if on_dispatch is not None:
             on_dispatch(future)
-        return await asyncio.wait_for(
-            asyncio.shield(future), timeout=deadline - time.monotonic()
-        )
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(future), timeout=deadline - time.monotonic()
+            )
+        finally:
+            # Frees the lock at once if we gave up before a worker started the
+            # call (a hung gateway can keep its workers busy for 90 seconds).
+            # A call that has started can't be cancelled and keeps the lock.
+            call.cancel()
 
     async def call_api(
         self,

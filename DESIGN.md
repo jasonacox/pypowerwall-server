@@ -358,16 +358,20 @@ pypowerwall uses blocking I/O, but FastAPI is async. The executor bridges this:
 
 ```python
 result = await asyncio.wait_for(
-    loop.run_in_executor(self._executor, lambda: pw.poll(path)),
+    loop.run_in_executor(self._executor_for(gateway_id), lambda: pw.poll(path)),
     timeout=5.0
 )
 ```
 
-Control writes go through `_locked_call`: one gateway write lock, released when
-the library call finishes (a timed-out call keeps running in its worker thread,
+Each gateway has its own executor, so one that stops answering can't use up the
+threads the others need. Calls on the shared Tesla cloud connection use
+`self._executor`.
+
+Control writes go through `_locked_call`: one write lock for all gateways, released
+when the library call finishes (a timed-out call keeps running in its worker thread,
 and the next write must not overlap it). The caller's timeout also covers waiting
-for the lock and for a free worker (reads share the executor); a write whose time
-runs out before a worker starts it is never sent.
+for the lock and for a free worker (reads use the same executor); a write whose time
+runs out before a worker starts it is never sent, and releases the lock at once.
 
 ### 5. Pydantic Settings
 
