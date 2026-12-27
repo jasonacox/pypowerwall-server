@@ -162,6 +162,68 @@ async def test_damage_while_running_with_a_reader_open(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(timeseries.fcntl is None, reason="no file locks on Windows")
+async def test_two_servers_recover_the_same_file_once(tmp_path):
+    """Both find the damage at the same moment; only one may move the file."""
+    for attempt in range(20):
+        folder = tmp_path / str(attempt)
+        folder.mkdir()
+        path = folder / "ts.db"
+        _garbage(path)
+        stores = [TimeSeriesStore(str(path)) for _ in range(2)]
+        try:
+            await asyncio.gather(*(_record(s, 2) for s in stores))
+            await asyncio.gather(*(_record(s, 2, start=10) for s in stores))
+            assert len(_kept(folder)) == 1
+            assert not any(s._recovery_off for s in stores)
+            for store in stores:
+                assert (await store.get_samples(gateway="g"))["samples"]
+        finally:
+            for store in stores:
+                await store.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["moved", "deleted", "restored"])
+async def test_replaced_file_is_followed(tmp_path, change):
+    """SQLite keeps writing to a file that was renamed or deleted."""
+    path = tmp_path / "ts.db"
+    backup = tmp_path / "backup.db"
+    await _healthy_file(backup, 5, start=-100)
+    store = TimeSeriesStore(str(path))
+    try:
+        await _record(store, 3)
+        assert await _samples(store) == 3  # opens the read connection
+        for suffix in ("", "-wal", "-shm"):
+            if change == "deleted":
+                os.remove(f"{path}{suffix}")
+            else:
+                os.rename(f"{path}{suffix}", tmp_path / f"old.db{suffix}")
+        if change == "restored":
+            os.rename(backup, path)
+        await store.maintenance()
+        await _record(store, 2, start=10)
+        assert await _samples(store) == (7 if change == "restored" else 2)
+        conn = sqlite3.connect(path)
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        conn.close()
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_file_is_not_reopened(tmp_path):
+    store = TimeSeriesStore(str(tmp_path / "ts.db"))
+    try:
+        await _record(store, 2)
+        conn = store._conn
+        await store.maintenance()
+        assert store._conn is conn
+    finally:
+        await store.stop()
+
+
+@pytest.mark.asyncio
 async def test_sound_file_is_never_moved(tmp_path):
     """A passing read error reported as damage keeps the history."""
     store = TimeSeriesStore(str(tmp_path / "ts.db"))

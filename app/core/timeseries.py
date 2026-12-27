@@ -116,6 +116,11 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+
 from app.core.signals import (
     SIGNAL_GROUPS,
     SIGNAL_METRICS,
@@ -407,6 +412,7 @@ class TimeSeriesStore:
         # A write or query found the file damaged: the next write moves it aside
         self._damaged = False
         self._recovery_off = False  # it could not be moved; don't try again
+        self._file_id: Optional[Tuple[int, int]] = None  # the file we opened
         # In-memory cache of the last integrated sample per gateway:
         # {gateway_id: {"ts": float, "values": {category: watts}}}
         self._state: Dict[str, Dict[str, Any]] = {}
@@ -642,6 +648,7 @@ class TimeSeriesStore:
             directory = os.path.dirname(self._db_path)
             if directory:
                 os.makedirs(directory, exist_ok=True)
+            found = self._file_on_disk()
             conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=10.0)
             conn.row_factory = sqlite3.Row
             mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -721,6 +728,8 @@ class TimeSeriesStore:
                 );
                 """)
             conn.commit()
+            # "found" first: the file may have been replaced while opening it
+            self._file_id = found or self._file_on_disk()
             self._conn = conn
             logger.debug("TimeSeriesStore opened %s (%s mode)", self._db_path, mode)
         return self._conn
@@ -814,22 +823,15 @@ class TimeSeriesStore:
         """
         if not self._damaged:
             return
-        with self._read_lock, self._lock:
+        with self._read_lock, self._lock, self._one_process_at_a_time():
             self._damaged = False
             if self._stopping or self._closed or self._recovery_off:
                 return
-            for conn in (self._read_conn, self._conn):
-                if conn is not None:
-                    try:
-                        conn.close()
-                    except sqlite3.Error as e:
-                        logger.debug("TimeSeriesStore close failed: %s", e)
-            self._read_conn = self._conn = None
-            self._state.clear()
-            self._signal_last.clear()
-            self._series_ids.clear()
+            self._close_for_reopen()
             if self._file_is_sound():
-                return  # a passing read error: the next write reopens it
+                # A passing read error, or another server process has already
+                # replaced the file: the next write reopens it
+                return
             path = Path(self._db_path)
             kept = f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S-%f}"
             try:
@@ -863,6 +865,66 @@ class TimeSeriesStore:
                 "one. Earlier history is not shown.",
                 kept,
             )
+
+    @contextmanager
+    def _one_process_at_a_time(self) -> Iterator[None]:
+        """Lock the database's directory against other servers sharing the file.
+
+        The system releases it if this process dies, and nothing is left on
+        disk. Without locking support (Windows, some network disks) it does
+        nothing, which only matters when several servers share one file.
+        """
+        folder = None
+        try:
+            if fcntl is not None:
+                folder = os.open(os.path.dirname(self._db_path) or ".", os.O_RDONLY)
+                fcntl.flock(folder, fcntl.LOCK_EX)
+        except OSError as e:
+            logger.debug("TimeSeriesStore directory lock failed: %s", e)
+        try:
+            yield
+        finally:
+            if folder is not None:
+                os.close(folder)  # releases the lock
+
+    def _reopen_if_replaced(self) -> None:
+        """Follow the path when the file we have open is no longer there.
+
+        Another server process may have moved a damaged file aside, or someone
+        deleted or restored it. SQLite would keep writing to the old file.
+        Runs on the writer thread without its lock.
+        """
+        with self._read_lock, self._lock:
+            if self._conn is None or self._stopping or self._closed:
+                return
+            if self._file_on_disk() == self._file_id:
+                return
+            self._close_for_reopen()
+            logger.warning(
+                "History database %s was replaced or removed; reopening it",
+                os.path.basename(self._db_path),
+            )
+
+    def _file_on_disk(self) -> Optional[Tuple[int, int]]:
+        """Identity of the file at the database path, None when there is none."""
+        try:
+            info = os.stat(self._db_path)
+        except OSError:
+            return None
+        return info.st_dev, info.st_ino
+
+    def _close_for_reopen(self) -> None:
+        """Close both connections and forget cached rows. Caller holds both locks."""
+        for conn in (self._read_conn, self._conn):
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error as e:
+                    logger.debug("TimeSeriesStore close failed: %s", e)
+        self._read_conn = self._conn = None
+        self._state.clear()
+        self._signal_last.clear()
+        self._series_ids.clear()
 
     def _file_is_sound(self) -> bool:
         """Full SQLite check on a fresh connection. Caller holds the locks."""
@@ -2034,6 +2096,7 @@ class TimeSeriesStore:
 
     def _maintenance_sync(self) -> None:
         self._set_aside_if_damaged()
+        self._reopen_if_replaced()
         with self._lock:
             try:
                 conn = self._ensure_conn()
