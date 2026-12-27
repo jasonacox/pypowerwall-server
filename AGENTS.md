@@ -125,13 +125,15 @@ from app.config import settings  # At module level in gateway_manager.py
 
 ### 4. ThreadPoolExecutor Bridge
 
-pypowerwall is synchronous. Use the executor to avoid blocking the async event loop:
+pypowerwall is synchronous. Use the gateway's own executor to avoid blocking the async
+event loop. Never put gateway calls on a shared one, or a gateway that stops answering
+takes the others offline; `self._executor` is only for the Tesla cloud connection:
 
 ```python
 # ✅ Correct
 loop = asyncio.get_running_loop()
 result = await asyncio.wait_for(
-    loop.run_in_executor(self._executor, pw.poll, "/api/meters/aggregates"),
+    loop.run_in_executor(self._executor_for(gateway_id), pw.poll, "/api/meters/aggregates"),
     timeout=10.0
 )
 
@@ -374,18 +376,18 @@ aggregates = deepcopy(status.data.aggregates)
 result = pw.poll("/api/meters/aggregates")
 
 # ✅ Use executor
-result = await loop.run_in_executor(self._executor, pw.poll, path)
+result = await loop.run_in_executor(self._executor_for(gateway_id), pw.poll, path)
 ```
 
 ### 4. Missing Timeout Protection
 
 ```python
 # ❌ Can hang forever
-result = await loop.run_in_executor(self._executor, pw.poll, path)
+result = await loop.run_in_executor(self._executor_for(gateway_id), pw.poll, path)
 
 # ✅ Always use timeout
 result = await asyncio.wait_for(
-    loop.run_in_executor(self._executor, pw.poll, path),
+    loop.run_in_executor(self._executor_for(gateway_id), pw.poll, path),
     timeout=10.0
 )
 ```

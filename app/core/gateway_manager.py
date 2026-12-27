@@ -87,14 +87,14 @@ from app.utils.control import is_v1r_gateway
 
 logger = logging.getLogger(__name__)
 
+# Threads per pool: one per gateway, plus the shared one for Tesla cloud calls
+_POOL_WORKERS = 10
+
 # Methods that write gateway state and must not run concurrently.
 # set_operation() always writes backup_reserve_percent + real_mode together,
 # reading the field it wasn't given from the 5-second poll cache. Two
 # concurrent writes both see the same stale cache value and the last one to
 # land on the gateway clobbers whichever field it didn't own.
-# Threads per pool: one per gateway, plus the shared one for Tesla cloud calls
-_POOL_WORKERS = 10
-
 _WRITE_METHODS = frozenset(
     {
         "set_reserve",

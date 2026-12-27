@@ -1146,7 +1146,7 @@ The server is designed for efficiency with background polling and caching:
 
 - **Cached Responses** - API endpoints return instantly from cache (no pypowerwall blocking)
 - **Background Polling** - Default 5-second interval (configurable via PW_CACHE_EXPIRE)
-- **Thread Pool** - Sized dynamically: max(10, num_gateways * 3) workers
+- **Thread Pools** - Each gateway has its own (up to 10 threads), so one that stops answering doesn't slow the others
 - **WebSocket Updates** - Push data every 1 second to connected clients
 - **Graceful Degradation** - Serves last known good data when gateways are offline
 - **Concurrent Gateway Polling** - All gateways polled in parallel using asyncio
