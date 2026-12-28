@@ -62,6 +62,19 @@ gateways:
     gw_pwd: your_gateway_password
     timezone: America/Los_Angeles
 
+  # Example 7: Solar-only inverter on the wired LAN (TEDAPI bearer)
+  # Not for a Powerwall 2 or 3: use rsa_key_path there.
+  # If a Powerwall gateway already measures this inverter's solar, the
+  # all-gateway totals count it twice.
+  - id: east-inverter
+    name: East Array Inverter (wired LAN)
+    host: 192.168.1.60
+    gw_pwd: your_gateway_password
+    tedapi_auth_mode: bearer
+    tedapi_api_version: V2026_06
+    type: inverter
+    timezone: America/Los_Angeles
+
 # Configuration Notes:
 #
 # Authentication Modes:
@@ -81,6 +94,8 @@ gateways:
 #   gw_pwd: Gateway WiFi password
 #   email: Tesla account email
 #   authpath: Directory with auth files
+#   tedapi_auth_mode: basic (default) or bearer (solar-only gateways)
+#   tedapi_api_version: V2024_06 (default) or V2026_06 (use with bearer)
 #   timezone: Local timezone (e.g., America/Los_Angeles)
 #   cloud_mode: true for cloud-only access
 #   fleetapi: true for FleetAPI access

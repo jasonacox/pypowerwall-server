@@ -83,6 +83,8 @@ file:
 | `password` | str | none | Customer password for Basic LAN or PW2 local mode. Falls back to `PW_PASSWORD`. |
 | `rsa_key_path` | str | none | RSA-4096 private key PEM for TEDAPI v1r. |
 | `wifi_host` | str | none | Gateway WiFi address for v1r follower Powerwalls and LAN fallback. |
+| `tedapi_auth_mode` | str | `PW_TEDAPI_AUTH_MODE` | `basic` or `bearer` (solar-only gateways). |
+| `tedapi_api_version` | str | `PW_TEDAPI_API_VERSION` | `V2024_06` or `V2026_06`. |
 | `email` | str | none | Tesla account email (Cloud, FleetAPI, Hybrid). |
 | `authpath` | str | none | Directory holding the `.pypowerwall.auth` and `.pypowerwall.site` files. |
 | `timezone` | str | `America/Los_Angeles` | Gateway time zone; daily energy totals reset at its midnight. |
@@ -127,6 +129,8 @@ PW_GATEWAYS='[
 | `PW_PASSWORD` | none | Basic LAN | ✓ | Customer password for the local API (Powerwall 3 Basic LAN or PW2 local mode), usually the last 5 characters of the gateway password. Also the default `password` for every gateway. |
 | `PW_RSA_KEY_PATH` | none | v1r | ✓ | RSA-4096 private key PEM; selects TEDAPI v1r (single-gateway form). |
 | `PW_WIFI_HOST` | none | v1r | ✓ | Gateway WiFi address used for follower Powerwalls and as the fallback when the wired LAN fails (single-gateway form). |
+| `PW_TEDAPI_AUTH_MODE` | `basic` | TEDAPI | ✓ | `basic` works at the gateway's WiFi address. `bearer` also works at the wired LAN address, but only on solar-only gateways, **not** a Powerwall 2 or 3 (use v1r there). Use it with `PW_TEDAPI_API_VERSION=V2026_06`. Ignored with a warning for gateways that use a customer password, an RSA key or the cloud. |
+| `PW_TEDAPI_API_VERSION` | `V2024_06` | TEDAPI, v1r | ✓ | TEDAPI query set: `V2024_06` or `V2026_06`. Keep the default unless you use `bearer`: Powerwall 3 temperatures, fans and battery health, and the gateway uptime in `/api/status`, need `V2024_06`. `V2026_06` needs protobuf 6.33.6 or newer (included in the Docker image). |
 | `PW_EMAIL` | none | Cloud, Hybrid | ✓ | Tesla account email (single-gateway form). |
 | `PW_AUTH_PATH` | none | Cloud, Hybrid | ✓ | Directory with the Tesla auth files (single-gateway form). Also the default auth directory for the hybrid cloud connection. |
 | `PW_SITEID` | none | Cloud, FleetAPI, Hybrid, Local | ✓ | Tesla energy site id on accounts with several sites; picks the site for Cloud and FleetAPI gateways and the site the hybrid cloud connection controls. |
@@ -335,8 +339,8 @@ proxy environment starts cleanly, but they change nothing in the server:
 `PW_SUPPRESS_NETWORK_ERRORS` (`no`), `PW_NETWORK_ERROR_RATE_LIMIT` (`5`),
 `PW_FAIL_FAST` (`no`) and `PW_HEALTH_CHECK` (`yes`).
 
-The server does not read the proxy's `PW_FIRMWARE_CHECK_INTERVAL`,
-`PW_SITE_ZERO_THRESHOLD`, `PW_TEDAPI_API_VERSION` or `PW_TEDAPI_AUTH_MODE`.
+The server does not read the proxy's `PW_FIRMWARE_CHECK_INTERVAL` or
+`PW_SITE_ZERO_THRESHOLD`.
 
 ---
 
