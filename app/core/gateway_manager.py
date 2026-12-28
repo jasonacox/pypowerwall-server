@@ -2430,6 +2430,8 @@ class GatewayManager:
                         mode_label = "TEDAPI v1r + WiFi"
                     elif config.rsa_key_path:
                         mode_label = "TEDAPI v1r"
+                    elif gateway.tedapi_auth_mode == AuthMode.BEARER:
+                        mode_label = "TEDAPI (bearer)"
                     elif config.gw_pwd:
                         mode_label = "TEDAPI WiFi"
                     elif gateway.basic_lan:

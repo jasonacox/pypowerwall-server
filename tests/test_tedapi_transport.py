@@ -202,6 +202,21 @@ async def test_failed_bearer_connection_says_what_it_needs(monkeypatch, mock_pyp
     assert "solar-only" in error and "RSA key" in error
 
 
+@pytest.mark.asyncio
+async def test_connected_log_names_bearer(monkeypatch, mock_pypowerwall, caplog):
+    mock_pypowerwall.mode, mock_pypowerwall.tedapi_mode = "local", "full"
+    mock_pypowerwall.tedapi.auth_mode = "bearer"
+    monkeypatch.setattr(pypowerwall, "Powerwall", lambda **kwargs: mock_pypowerwall)
+    await gateway_manager.initialize([_config(**BEARER)], poll_interval=5)
+    try:
+        with caplog.at_level(logging.INFO):
+            await gateway_manager._poll_gateway("gw")
+    finally:
+        await gateway_manager.shutdown()
+    connected = [m for m in caplog.messages if m.startswith("Connected to gateway gw")]
+    assert connected and "TEDAPI (bearer) mode" in connected[0], connected
+
+
 @pytest.mark.parametrize(
     "tedapi_mode,auth_mode,expected",
     [
