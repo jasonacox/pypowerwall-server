@@ -110,6 +110,7 @@ class TestSharedChartCode:
         assert [t for _, t in console_items] == [
             "Console",
             "History",
+            "Setup",
             "Logs",
             "API Docs",
             "Gateways API",
@@ -122,6 +123,13 @@ class TestSharedChartCode:
         assert history_current == ["History"]
         badge = '<span id="version-badge" class="version-badge">v'
         assert badge in console and badge in history
+
+    def test_console_footer_has_no_setup_link(self, client):
+        html = client.get("/console").text
+        footer = html[html.index("<footer>") : html.index("</footer>")]
+        assert ">Setup</a>" not in footer
+        assert ">API Documentation</a>" in footer
+        assert ">GitHub</a>" in footer
 
     def test_cards_menu_and_kiosk_markup_match(self, client):
         # The Cards menu and the floating kiosk buttons are the same block

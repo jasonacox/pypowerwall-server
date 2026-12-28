@@ -45,7 +45,7 @@ Documentation = "https://github.com/jasonacox/pypowerwall-server#readme"
 "Bug Tracker" = "https://github.com/jasonacox/pypowerwall-server/issues"
 
 [project.scripts]
-pypowerwall-server = "app.main:cli"
+pypowerwall-server = "app.cli:cli"
 
 [tool.setuptools.packages.find]
 where = ["."]

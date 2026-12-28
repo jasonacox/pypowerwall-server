@@ -232,6 +232,13 @@ class TestLogBuffer:
         )
         handler.emit(
             make_record(
+                "app.core.setup",
+                logging.WARNING,
+                "Setup wizard access token: secret-setup-token",
+            )
+        )
+        handler.emit(
+            make_record(
                 "uvicorn.access",
                 logging.INFO,
                 '%s - "%s %s HTTP/%s" %d',
@@ -491,6 +498,7 @@ class TestLogsPage:
         logs_js = client.get("/static/js/logs.js").text
         for rule in (
             "footer {",
+            "footer p {",
             ".confirm-dialog {",
             ".control-btn {",
             ".container {",
@@ -518,8 +526,8 @@ class TestLogsPage:
             assert not re.search(rule, logs_css, re.M), rule
         assert "syncScrollbarGutter" not in logs_js
 
-    def test_console_and_history_link_logs(self, client: TestClient) -> None:
-        for page in ("/console", "/history"):
+    def test_console_history_and_setup_link_logs(self, client: TestClient) -> None:
+        for page in ("/console", "/history", "/setup"):
             html = client.get(page).text
             assert '<a href="/logs">Logs</a>' in html
 
@@ -529,6 +537,7 @@ class TestLogsPage:
         expected = [
             "Console",
             "History",
+            "Setup",
             "Logs",
             "API Docs",
             "Gateways API",
@@ -539,6 +548,7 @@ class TestLogsPage:
         for path, current in (
             ("/console", "Console"),
             ("/history", "History"),
+            ("/setup", "Setup"),
             ("/logs", "Logs"),
         ):
             html = client.get(path).text
@@ -563,7 +573,7 @@ class TestLogsPage:
         assert '<a href="/pws/logs" aria-current="page">Logs</a>' in html
         assert 'var _BASE = "/pws";' in html
         assert "{PROXY_BASE" not in html
-        for page in ("/console", "/history"):
+        for page in ("/console", "/history", "/setup"):
             assert '<a href="/pws/logs">Logs</a>' in client.get(page).text
 
     def test_ui_pages_read_html_as_utf8(
@@ -581,10 +591,16 @@ class TestLogsPage:
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", read_text)
-        for page in ("/console", "/history", "/logs", "/example"):
+        for page in ("/console", "/history", "/setup", "/logs", "/example"):
             assert client.get(page).status_code == 200
         names = {name for name, _ in read_calls}
-        assert {"index.html", "history.html", "logs.html", "example.html"} <= names
+        assert {
+            "index.html",
+            "history.html",
+            "setup.html",
+            "logs.html",
+            "example.html",
+        } <= names
         assert all(encoding == "utf-8" for _, encoding in read_calls)
 
     def test_log_renderer_never_uses_inner_html(self, client: TestClient) -> None:

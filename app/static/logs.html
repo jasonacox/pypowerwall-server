@@ -18,12 +18,13 @@
                 <h1>PyPowerwall Server</h1>
                 <span id="version-badge" class="version-badge">v{SERVER_VERSION}</span>
             </div>
-            <!-- The header links are the same on the Console and History pages;
-                 keep them in sync. On this page Cards/Kiosk link back to the
-                 Console because the Logs page has no cards or kiosk mode. -->
+            <!-- The header links are the same on the Console, History and Setup
+                 pages; keep them in sync. On this page Cards/Kiosk link back to
+                 the Console because the Logs page has no cards or kiosk mode. -->
             <nav class="header-links" aria-label="Pages">
                 <a href="{PROXY_BASE}/console">Console</a>
                 <a href="{PROXY_BASE}/history">History</a>
+                <a href="{PROXY_BASE}/setup">Setup</a>
                 <a href="{PROXY_BASE}/logs" aria-current="page">Logs</a>
                 <a href="{PROXY_BASE}/docs">API Docs</a>
                 <a href="{PROXY_BASE}/api/gateways">Gateways API</a>
