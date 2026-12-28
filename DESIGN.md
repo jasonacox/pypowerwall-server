@@ -102,6 +102,7 @@ classDiagram
         -connections: Dict~str, Powerwall~
         -cache: Dict~str, GatewayStatus~
         -_executor: ThreadPoolExecutor
+        -_gateway_executors: Dict~str, ThreadPoolExecutor~
         -_consecutive_failures: Dict~str, int~
         -_next_poll_time: Dict~str, float~
         -_last_successful_data: Dict~str, PowerwallData~
@@ -432,10 +433,10 @@ graph LR
         BG[Background Polling Task]
     end
     
-    subgraph "ThreadPoolExecutor"
-        T1[Worker Thread 1]
-        T2[Worker Thread 2]
-        TN[Worker Thread N]
+    subgraph "One ThreadPoolExecutor per gateway"
+        T1[Gateway 1 threads]
+        T2[Gateway 2 threads]
+        TN[Gateway N threads]
     end
     
     EVL --> FW
@@ -449,10 +450,8 @@ graph LR
     TN -->|pypowerwall.poll| PWN[Gateway N]
 ```
 
-**Thread Pool Sizing**:
-```python
-max_workers = max(4, len(self._pending_configs) * 2)
-```
+**Thread Pool Sizing**: up to 10 threads per gateway, plus 10 for the shared Tesla cloud
+connection (`_POOL_WORKERS`). Threads start only when needed.
 
 **Why This Model**:
 - pypowerwall is synchronous (uses `requests` library)
@@ -538,7 +537,7 @@ stateDiagram-v2
   at the gateway, and the fresh connection reuses that token from the shared
   auth cache file.
 - All pypowerwall calls (constructor, `version()`) go
-  through the shared `ThreadPoolExecutor` with `asyncio.wait_for` timeouts,
+  through the gateway's own `ThreadPoolExecutor` with `asyncio.wait_for` timeouts,
   so the probe never blocks the event loop.
 - State is exposed via `get_fallback_state(id)` / `get_all_fallback_states()`
   (snapshot copies, never live references) and surfaced in `/health` and
