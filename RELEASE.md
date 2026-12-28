@@ -14,7 +14,11 @@
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
 
-### [0.19.0] - Upcoming
+### [0.19.0] - 2026-12-27
+
+A reliability release: a gateway that stops answering no longer affects the others, and
+history starts recording again by itself after its file is damaged. There is also a new
+page for reading the server log in the browser.
 
 **Added:**
 - **Server log viewer** - an admin-token-protected `/logs` page linked from the
@@ -24,42 +28,40 @@
   incremental refresh. Logs still go to the normal container output; the
   viewer resets on restart and each worker has its own buffer. Requires
   `PW_CONTROL_SECRET` or the per-process bootstrap token printed in the
-  startup log.
+  startup log. Thanks @erikgieseler! (#229)
+
+**Changed:**
+- **Cloud energy refresh log includes all lifetime counters** - the periodic
+  `Cloud energy refreshed` INFO line now reports lifetime solar generation,
+  battery charge/discharge and home usage in addition to grid import/export;
+  missing counters are shown as `n/a`. Thanks @erikgieseler! (#231)
 
 **Fixed:**
 - **History recovers from a damaged database** - when a power cut or failing disk
   damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
   even after a restart. The server now keeps the damaged file as
-  `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over.
+  `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over. (#241)
 - **History follows a replaced database file** - after `timeseries.db` was deleted, moved
   or restored from a backup while the server ran, or replaced by another server process
   using the same file, new samples went into the old file until a restart. The server now
-  notices within a minute, also when only the `.db` file is replaced.
+  notices within a minute, also when only the `.db` file is replaced. (#244)
 - **One unresponsive gateway no longer affects the others** - all gateways shared
   10 threads, and a gateway that stopped answering could hold them for up to 90
   seconds per read, taking healthy gateways offline too. Each gateway now has its
-  own threads.
+  own threads. (#240)
 - **A settings change waiting on a hung gateway no longer delays the others** - it
-  held up changes to every gateway even after it timed out. It is now dropped at once.
+  held up changes to every gateway even after it timed out. It is now dropped at once. (#242)
 - **A clock correction no longer delays reconnecting** - when the system clock was set
-  back while a gateway was offline, the server waited that much longer to retry it.
+  back while a gateway was offline, the server waited that much longer to retry it. (#240)
 - **`/stats` lists at most 1000 paths** - requests for made-up paths under
-  `/api/gateways/{id}/api/` could grow the list, and memory use, without limit.
+  `/api/gateways/{id}/api/` could grow the list, and memory use, without limit. (#240)
 - **Fewer FleetAPI requests in hybrid mode** - with local monitoring and a
   FleetAPI connection for control, every poll asked Tesla for the mode, reserve
   or grid settings that the local connection can't provide: about 8,600 requests
   a day at `PW_CACHE_EXPIRE=10`. Polls now read them at most every 30 seconds.
   Local data keeps its normal pace, and changes made through the server still
   show on the next polls. A change made in the Tesla app can take up to 30
-  seconds plus one poll to show. Thanks @need-tech-support for the report! (#207)
-
-### [0.18.3] - Upcoming
-
-**Changed:**
-- **Cloud energy refresh log includes all lifetime counters** - the periodic
-  `Cloud energy refreshed` INFO line now reports lifetime solar generation,
-  battery charge/discharge and home usage in addition to grid import/export;
-  missing counters are shown as `n/a`. (#231)
+  seconds plus one poll to show. Thanks @need-tech-support for the report! (#207, #239)
 
 ### [0.18.2] - 2026-12-18
 
