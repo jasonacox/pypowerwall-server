@@ -265,7 +265,9 @@ def _tedapi_transport(
     falls back with a warning from pypowerwall's coerce(); pypowerwall.Powerwall()
     would raise on every connection attempt instead. pypowerwall takes the login
     only in full TEDAPI mode, and the query set there and in v1r mode, so a
-    setting that has no effect is reported here and replaced by the default."""
+    setting that has no effect is reported here and replaced by the default. A
+    cloud gateway is told only about its own settings: the PW_TEDAPI_* defaults
+    are meant for the local ones."""
     auth_mode = AuthMode.coerce(
         (config.tedapi_auth_mode or settings.tedapi_auth_mode or "basic").strip(),
         default=AuthMode.BASIC,
@@ -278,21 +280,26 @@ def _tedapi_transport(
     tedapi = _expects_tedapi(config, settings.pw_password)
     v1r = tedapi and bool(config.rsa_key_path)
     full = tedapi and not v1r and not (config.password or settings.pw_password)
+    local = bool(config.host) and not (config.cloud_mode or config.fleetapi)
 
     if auth_mode == AuthMode.BEARER and not full:
-        logger.warning(
-            "Gateway %s: TEDAPI auth mode 'bearer' is ignored. It needs host and "
-            "gw_pwd, without a customer password or RSA key.",
-            config.id,
-        )
+        if local or config.tedapi_auth_mode:
+            logger.warning(
+                "Gateway %s: TEDAPI auth mode 'bearer' is ignored. It needs host "
+                "and gw_pwd, without an RSA key or a customer password (its own "
+                "or PW_PASSWORD).",
+                config.id,
+            )
         auth_mode = AuthMode.BASIC
     if api_version != TEDAPIApiVersion.V2024_06 and not (full or v1r):
-        logger.warning(
-            "Gateway %s: TEDAPI API version %s is ignored. It needs host and "
-            "gw_pwd, without a customer password unless an RSA key is set.",
-            config.id,
-            api_version,
-        )
+        if local or config.tedapi_api_version:
+            logger.warning(
+                "Gateway %s: TEDAPI API version %s is ignored. It needs host and "
+                "gw_pwd, and either an RSA key or no customer password (its own "
+                "or PW_PASSWORD).",
+                config.id,
+                api_version,
+            )
         api_version = TEDAPIApiVersion.V2024_06
     if not tedapi:
         return None, None

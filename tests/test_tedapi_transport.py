@@ -130,6 +130,30 @@ def test_ignored_settings_are_reported(config, settings, expected, ignored, capl
         assert "Gateway gw" in message and value in message and "ignored" in message
 
 
+@pytest.mark.parametrize(
+    "cloud",
+    [
+        {"host": None, "gw_pwd": None, "email": "e", "cloud_mode": True},
+        {"cloud_mode": True},
+        {"fleetapi": True},
+    ],
+)
+def test_defaults_are_not_reported_for_a_cloud_gateway(cloud, caplog):
+    """PW_TEDAPI_* set for an inverter shouldn't warn about the cloud gateway."""
+    with caplog.at_level(logging.WARNING):
+        assert _tedapi_transport(_config(**cloud), _settings(**BEARER)) == (None, None)
+    assert not caplog.records
+
+
+def test_password_default_is_named_as_the_cause(caplog):
+    """PW_PASSWORD set for a Powerwall also turns bearer off for an inverter."""
+    with caplog.at_level(logging.WARNING):
+        result = _tedapi_transport(_config(), _settings(pw_password="p", **BEARER))
+    assert result == (None, None)
+    assert len(caplog.records) == 2
+    assert all("PW_PASSWORD" in m for m in caplog.messages)
+
+
 def test_typo_falls_back_with_a_warning(caplog):
     config = _config(tedapi_auth_mode="bearr", tedapi_api_version="V2030_01")
     with caplog.at_level(logging.WARNING):

@@ -129,7 +129,7 @@ PW_GATEWAYS='[
 | `PW_PASSWORD` | none | Basic LAN | ✓ | Customer password for the local API (Powerwall 3 Basic LAN or PW2 local mode), usually the last 5 characters of the gateway password. Also the default `password` for every gateway. |
 | `PW_RSA_KEY_PATH` | none | v1r | ✓ | RSA-4096 private key PEM; selects TEDAPI v1r (single-gateway form). |
 | `PW_WIFI_HOST` | none | v1r | ✓ | Gateway WiFi address used for follower Powerwalls and as the fallback when the wired LAN fails (single-gateway form). |
-| `PW_TEDAPI_AUTH_MODE` | `basic` | TEDAPI | ✓ | `basic` works at the gateway's WiFi address. `bearer` also works at the wired LAN address, but only on solar-only gateways, **not** a Powerwall 2 or 3 (use v1r there). Use it with `PW_TEDAPI_API_VERSION=V2026_06`. Ignored with a warning for gateways that use a customer password, an RSA key or the cloud. |
+| `PW_TEDAPI_AUTH_MODE` | `basic` | TEDAPI | ✓ | `basic` works at the gateway's WiFi address. `bearer` also works at the wired LAN address, but only on solar-only gateways, **not** a Powerwall 2 or 3 (use v1r there). Use it with `PW_TEDAPI_API_VERSION=V2026_06`. Ignored for gateways that use a customer password, an RSA key or the cloud. `PW_PASSWORD` counts as a customer password for every local gateway, so with a mixed setup, set `password` on the gateway that needs it instead. |
 | `PW_TEDAPI_API_VERSION` | `V2024_06` | TEDAPI, v1r | ✓ | TEDAPI query set: `V2024_06` or `V2026_06`. Keep the default unless you use `bearer`: Powerwall 3 temperatures, fans and battery health, and the gateway uptime in `/api/status`, need `V2024_06`. `V2026_06` needs protobuf 6.33.6 or newer (included in the Docker image). |
 | `PW_EMAIL` | none | Cloud, Hybrid | ✓ | Tesla account email (single-gateway form). |
 | `PW_AUTH_PATH` | none | Cloud, Hybrid | ✓ | Directory with the Tesla auth files (single-gateway form). Also the default auth directory for the hybrid cloud connection. |
@@ -557,7 +557,7 @@ Each pushes one JSON message per second.
 |--------|------|------|----------|
 | GET | `/health` | | `status` (`healthy`, `degraded`, `unhealthy` or `no_gateways`), server version, online/offline counts, per-gateway errors, `data_source`/`local_online`, SolarOnly/cloud-read fallback state and per-gateway `cloud_energy` overlay state (`enabled`, `active`, age, last error). Also `HEAD`. |
 | POST | `/health/reset` | token | Clears the SolarOnly fallback state for all gateways. |
-| GET | `/stats` | | Proxy-style server stats: versions, mode (the live connection once polled), request counters, uptime, memory, connection flags, masked `config`, connection health, hybrid cloud link, cloud-read fallback state, per-gateway `cloud_energy` overlay state including totals, per-gateway status including `data_source`/`local_online`. |
+| GET | `/stats` | | Proxy-style server stats: versions, mode (the live connection once polled), request counters, uptime, memory, connection flags, masked `config`, connection health, hybrid cloud link, cloud-read fallback state, per-gateway `cloud_energy` overlay state including totals, per-gateway status including `data_source`/`local_online`. The top-level `tedapi_auth_mode` and `tedapi_api_version` are those of the first TEDAPI gateway, or the defaults without one, as in the proxy; the per-gateway values are `null` when a gateway doesn't use TEDAPI. |
 | GET | `/api/mqtt/status` | | MQTT enabled/connected state and broker settings (no credentials). |
 
 ### UI pages and static files
