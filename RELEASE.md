@@ -31,6 +31,24 @@
   startup log.
 
 **Fixed:**
+- **History recovers from a damaged database** - when a power cut or failing disk
+  damaged `timeseries.db`, nothing was recorded until the file was removed by hand,
+  even after a restart. The server now keeps the damaged file as
+  `timeseries.db.damaged-<date>` and starts a new one. Earlier history isn't copied over.
+- **History follows a replaced database file** - after `timeseries.db` was deleted, moved
+  or restored from a backup while the server ran, or replaced by another server process
+  using the same file, new samples went into the old file until a restart. The server now
+  notices within a minute, also when only the `.db` file is replaced.
+- **One unresponsive gateway no longer affects the others** - all gateways shared
+  10 threads, and a gateway that stopped answering could hold them for up to 90
+  seconds per read, taking healthy gateways offline too. Each gateway now has its
+  own threads.
+- **A settings change waiting on a hung gateway no longer delays the others** - it
+  held up changes to every gateway even after it timed out. It is now dropped at once.
+- **A clock correction no longer delays reconnecting** - when the system clock was set
+  back while a gateway was offline, the server waited that much longer to retry it.
+- **`/stats` lists at most 1000 paths** - requests for made-up paths under
+  `/api/gateways/{id}/api/` could grow the list, and memory use, without limit.
 - **Fewer FleetAPI requests in hybrid mode** - with local monitoring and a
   FleetAPI connection for control, every poll asked Tesla for the mode, reserve
   or grid settings that the local connection can't provide: about 8,600 requests

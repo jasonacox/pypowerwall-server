@@ -92,7 +92,7 @@ async def test_cloud_fallback_triggers_on_third_local_failure(monkeypatch):
     assert status.data is not None
     assert gm._cloud_read_state["v1r"]["active"] is True
     # Third local failure uses the 30 s backoff; cloud fallback must preserve it.
-    assert gm._next_poll_time["v1r"] >= time.time() + 29
+    assert gm._next_poll_time["v1r"] >= time.monotonic() + 29
     gm._schedule_mqtt_publish.assert_called_with("v1r")
 
 
@@ -628,7 +628,7 @@ async def test_failed_local_retry_keeps_cloud_cache_until_next_cloud_read(monkey
     assert gm.cache["v1r"].data_source == "cloud"
 
     gm._next_poll_time["v1r"] = 0
-    gm._next_cloud_read_time["v1r"] = time.time() + 100
+    gm._next_cloud_read_time["v1r"] = time.monotonic() + 100
     await gm._poll_gateway("v1r")
 
     assert gm.cache["v1r"].online is True
@@ -644,7 +644,7 @@ async def test_cloud_failure_marks_cloud_cache_offline(monkeypatch):
     assert gm.cache["v1r"].data_source == "cloud"
 
     _install_fetch(gm, cloud_data=None, calls=calls)
-    gm._next_poll_time["v1r"] = time.time() + 100   # local retry in backoff
+    gm._next_poll_time["v1r"] = time.monotonic() + 100   # local retry in backoff
     gm._next_cloud_read_time["v1r"] = 0
     assert await gm._maybe_cloud_read("v1r") is False   # what _cloud_read_loop runs
 
@@ -840,7 +840,7 @@ async def test_cloud_read_deadline_starts_before_fetch(monkeypatch):
         return _data()
 
     gm._fetch_cloud_read = slow_fetch
-    started = time.time()
+    started = time.monotonic()
     assert await gm._maybe_cloud_read("v1r") is True
     # Old code reset this after completion (started + 0.2 + 1).
     assert gm._next_cloud_read_time["v1r"] <= started + 1.15

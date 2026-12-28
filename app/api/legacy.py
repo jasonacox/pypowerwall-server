@@ -2902,8 +2902,7 @@ async def get_stats():
         # Get backoff info from gateway_manager
         failures = gateway_manager._consecutive_failures.get(gateway_id, 0)
         next_poll = gateway_manager._next_poll_time.get(gateway_id, 0)
-        now = datetime.now().timestamp()
-        backoff_remaining = max(0, int(next_poll - now))
+        backoff_remaining = max(0, int(next_poll - time.monotonic()))
 
         gateway_statuses.append(
             {

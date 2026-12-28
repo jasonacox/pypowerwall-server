@@ -10,6 +10,9 @@ from threading import Lock
 from typing import Dict
 
 
+_MAX_URIS = 1000  # distinct paths counted; later new ones are not listed
+
+
 class StatsTracker:
     """Thread-safe request statistics tracker."""
 
@@ -51,7 +54,9 @@ class StatsTracker:
                 base_path = path.split("?")[0]
                 if base_path != "/" and base_path.endswith("/"):
                     base_path = base_path.rstrip("/")
-                self._uri_counts[base_path] += 1
+                # Pass-through routes accept any path, so cap the distinct ones
+                if base_path in self._uri_counts or len(self._uri_counts) < _MAX_URIS:
+                    self._uri_counts[base_path] += 1
 
     def record_error(self):
         """Record an error."""
