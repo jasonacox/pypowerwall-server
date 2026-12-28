@@ -12,7 +12,7 @@
   `bearer` from your settings if you moved a Powerwall 2 or 3 over from the proxy with
   it. `/stats` shows what each gateway uses, and the defaults are unchanged. Thanks
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
-  server! (#109)
+  server! (#109, #248)
 
 ### [0.19.0] - Upcoming
 
