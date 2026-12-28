@@ -810,6 +810,19 @@ The server keeps the opt-in Cloud energy baseline in `cloud_energy.json` (and th
 PW_CONTROL_SECRET=your-secure-random-token
 ```
 
+The secret is a password you make up. Create one with `openssl rand -hex 32` and set
+it where the server gets its other settings:
+
+- **Powerwall-Dashboard:** add the line to `pypowerwall.env`, then run
+  `./compose-dash.sh up -d`.
+- **Docker:** add `-e PW_CONTROL_SECRET=<your secret>` to your `docker run` command,
+  then remove the container and run it again.
+- **pip:** run `export PW_CONTROL_SECRET=<your secret>`, then start
+  `pypowerwall-server`.
+
+`docker restart` isn't enough, because the container keeps its old settings. To check,
+open `http://localhost:8675/control/status`: it should show `"enabled":true`.
+
 When control is enabled:
 - All control operations require authentication via token
 - Send the token in the `Authorization` header (plain or `Bearer <token>`), or,
