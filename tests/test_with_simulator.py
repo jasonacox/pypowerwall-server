@@ -11,6 +11,8 @@ It will:
 2. Start the server in the background
 3. Test key endpoints
 4. Clean up
+
+It does so in TEDAPI mode and in local mode.
 """
 
 import os
@@ -68,18 +70,41 @@ def check(passed, message):
         raise AssertionError(message)
 
 
+# Credentials per connection mode
+MODES = {
+    "TEDAPI": {"PW_GW_PWD": "ABCDEFGHIJ"},
+    "local": {"PW_EMAIL": "me@example.com", "PW_PASSWORD": "password"},
+}
+
+
+def check_local():
+    """Each of the two Powerwall 2s gets its own pod and inverter values."""
+    pod = get_json("/pod")
+    freq = get_json("/freq")
+    check(pod.get("PW1_name") != pod.get("PW2_name"), "/pod: two different pods")
+    for pw in ("PW1", "PW2"):
+        power = pod.get(f"{pw}_POD_available_charge_power")
+        check(power is not None, f"/pod {pw} available charge power: {power} W")
+        volts = freq.get(f"{pw}_PINV_VSplit1")
+        check(volts is not None, f"/freq {pw} split voltage: {volts} V")
+
+
 def main():
     # Step 1: Wait for simulator to be healthy
     simulator = os.getenv("SIMULATOR_HOST", "localhost")
     print(f"Waiting for pwsimulator at https://{simulator}/test...")
     wait_for_url(f"https://{simulator}/test", verify=False)
-    
-    # Step 2: Configure environment for pypowerwall-server in TEDAPI mode
-    # Simulator now properly supports TEDAPI protobuf endpoints
+    return max([run(simulator, mode) for mode in MODES])
+
+
+def run(simulator, mode):
+    """Test the server in one connection mode. Returns 0 when all checks pass."""
+    # Step 2: Configure environment for pypowerwall-server
+    print(f"\n######## {mode} mode")
     env = os.environ.copy()
     env.update({
         "PW_HOST": simulator,
-        "PW_GW_PWD": "ABCDEFGHIJ",  # Simulator gateway password
+        **MODES[mode],
         "PW_HTTPS": "yes",
         "PW_BIND_ADDRESS": "127.0.0.1",
         "PW_PORT": "8675",
@@ -130,7 +155,10 @@ def main():
         check(len(gateways) == 1, f"/api/gateways: {len(gateways)} gateway")
         check(all(g["online"] for g in gateways.values()), "gateway is online")
 
-        print("\n✅ All tests completed successfully!")
+        if mode == "local":
+            check_local()
+
+        print(f"\n✅ All {mode} tests completed successfully!")
         return 0
         
     except Exception as e:

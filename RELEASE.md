@@ -14,6 +14,17 @@
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
 
+**Fixed:**
+- **Powerwall 2 pod and inverter values in local mode** - `/pod` left the pod status
+  flags, available charge and discharge power and energy to be charged empty, and
+  `/freq` the split voltages. The gateway lists the Powerwall's serial number, but the
+  pod and the inverter inside have their own, so the server never matched them. It now
+  matches them through the Powerwall they belong to. This affects gateways whose
+  firmware still has the local vitals API; TEDAPI mode was not affected.
+- **`/pod` without a battery list** - when the gateway doesn't send one, `/pod` now
+  returns the values that vitals have, as the proxy does, instead of none. Each
+  Powerwall keeps the number it had in the last list.
+
 ### [0.19.0] - 2026-12-27
 
 A reliability release: a gateway that stops answering no longer affects the others, and

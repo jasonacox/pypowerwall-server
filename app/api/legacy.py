@@ -96,6 +96,28 @@ def _device_serial(value: object) -> Optional[str]:
     return value.rsplit("--", 1)[-1]
 
 
+def _vitals_by_serial(vitals: Optional[dict], prefix: str) -> dict:
+    """Map battery serial numbers to their (device key, data) vitals block.
+
+    A block is found by its own serial: the serialNumber field, else the end of
+    the key (TEDAPI vitals may have no such field). On a Powerwall 2 read through
+    the local API, the pod and the inverter have serials of their own, and
+    ``battery_blocks`` lists the Powerwall they sit in. So a block is also found
+    by the serial of its TETHC parent, unless another block has that serial.
+    """
+    own: dict = {}
+    by_parent: dict = {}
+    for device, data in (vitals or {}).items():
+        if not device.startswith(prefix) or not isinstance(data, dict):
+            continue
+        serial = data.get("serialNumber") or _device_serial(device)
+        own.setdefault(serial, (device, data))
+        parent = data.get("componentParentDin")
+        if isinstance(parent, str) and parent.startswith("TETHC--"):
+            by_parent.setdefault(_device_serial(parent), (device, data))
+    return {**by_parent, **own}
+
+
 def _expansion_parent_indexes(
     system_status: Optional[dict], tedapi_config: Optional[dict]
 ) -> dict[int, int]:
@@ -1172,14 +1194,7 @@ async def get_freq():
             ss_block_map[serial] = block
 
     # Map PackageSerialNumber → (TEPINV device key, TEPINV vitals data)
-    # Key format: TEPINV--{partno}--{serial}  (TEDAPI / PW3)
-    #         or: TEPINV--{serial}              (local API / older PW)
-    # rsplit on "--" with maxsplit=1 extracts the serial from both formats.
-    tepinv_map: dict = {}
-    for device, d in vitals.items():
-        if device.startswith("TEPINV--"):
-            serial = device.rsplit("--", 1)[1]
-            tepinv_map[serial] = (device, d)
+    tepinv_map = _vitals_by_serial(vitals, "TEPINV--")
 
     # --- Determine authoritative ordering of Powerwalls ---
     # Use tedapi_config (fetched from gateway config.json) as the authoritative source.
@@ -1210,9 +1225,11 @@ async def get_freq():
             if serial and serial not in pw_serials:
                 pw_serials.append(serial)
 
-    # Last resort: derive from vitals TEPINV ordering (tepinv_map already keyed by serial)
+    # Last resort: derive from vitals TEPINV ordering
     if not pw_serials:
-        pw_serials = list(tepinv_map.keys())
+        pw_serials = [
+            device.rsplit("--", 1)[1] for device in vitals if device.startswith("TEPINV--")
+        ]
 
     # --- Populate per-Powerwall fields ---
     for idx, serial in enumerate(pw_serials, 1):
@@ -1678,53 +1695,48 @@ async def get_pod():
             pod[f"PW{idx}_OpSeqState"] = block.get("OpSeqState")
             pod[f"PW{idx}_version"] = block.get("version")
 
-    # Augment with Vitals Data if available - match POD data to battery blocks by serial number
-    if status.data.vitals:
-        vitals = status.data.vitals
-        
-        # Build a map of serial numbers to vitals data.
-        # Prefer the serialNumber field; fall back to the serial embedded in the
-        # device key (TEPOD--{partno}--{serial}) — live PW3 TEDAPI vitals have
-        # no serialNumber field, only the key carries the serial.
-        tepod_map = {}
-        for device in vitals:
-            if device.startswith("TEPOD"):
-                v = vitals[device]
-                serial = v.get("serialNumber")
-                if not serial and "--" in device:
-                    serial = device.rsplit("--", 1)[1]
-                if serial:
-                    tepod_map[serial] = (device, v)
-        
-        # Match TEPOD vitals to battery blocks by serial number
-        if battery_blocks:
-            for idx, block in enumerate(battery_blocks, 1):
-                if not isinstance(block, dict):
-                    continue
-                serial = block.get("PackageSerialNumber")
-                if serial and serial in tepod_map:
-                    device_name, v = tepod_map[serial]
-                    # Populate POD vitals fields from TEPOD entry
-                    pod[f"PW{idx}_name"] = device_name
-                    # Status flags stay null when the gateway gives no value
-                    # (TEDAPI vitals have no source for them), not a fake 0.
-                    for flag in _POD_STATUS_FLAGS:
-                        value = v.get(flag)
-                        pod[f"PW{idx}_{flag}"] = None if value is None else int(value or 0)
-                    pod[f"PW{idx}_POD_available_charge_power"] = v.get("POD_available_charge_power")
-                    pod[f"PW{idx}_POD_available_dischg_power"] = v.get("POD_available_dischg_power")
-                    # Energy values from vitals overwrite system_status values
-                    # per old proxy behavior — but a null vitals value (firmware
-                    # 27.2.0 TEPOD blocks report null POD_nom_*) must not wipe
-                    # the good system_status.battery_blocks values (#226).
-                    for key in (
-                        "POD_nom_energy_remaining",
-                        "POD_nom_energy_to_be_charged",
-                        "POD_nom_full_pack_energy",
-                    ):
-                        value = v.get(key)
-                        if value is not None:
-                            pod[f"PW{idx}_{key}"] = value
+    # Augment with vitals: match each TEPOD to its battery block by serial number
+    tepods = _vitals_by_serial(status.data.vitals, "TEPOD")
+    if battery_blocks:
+        serials = [
+            block.get("PackageSerialNumber") if isinstance(block, dict) else None
+            for block in battery_blocks
+        ]
+    else:
+        # No battery list in this poll: keep the numbers of the last one
+        serials = gateway_manager.get_battery_serials(gateway_id)
+    pods = {
+        idx: tepods[serial]
+        for idx, serial in enumerate(serials, 1)
+        if serial and serial in tepods
+    }
+    if not serials:
+        # Never had a battery list: number them in vitals order, as the proxy does
+        pods = dict(enumerate(
+            ((device, v) for device, v in (status.data.vitals or {}).items()
+             if device.startswith("TEPOD") and isinstance(v, dict)), 1))
+
+    for idx, (device, v) in pods.items():
+        pod[f"PW{idx}_name"] = device
+        # Status flags stay null when the gateway gives no value
+        # (TEDAPI vitals have no source for them), not a fake 0.
+        for flag in _POD_STATUS_FLAGS:
+            value = v.get(flag)
+            pod[f"PW{idx}_{flag}"] = None if value is None else int(value or 0)
+        pod[f"PW{idx}_POD_available_charge_power"] = v.get("POD_available_charge_power")
+        pod[f"PW{idx}_POD_available_dischg_power"] = v.get("POD_available_dischg_power")
+        # Energy values from vitals overwrite system_status values
+        # per old proxy behavior — but a null vitals value (firmware
+        # 27.2.0 TEPOD blocks report null POD_nom_*) must not wipe
+        # the good system_status.battery_blocks values (#226).
+        for key in (
+            "POD_nom_energy_remaining",
+            "POD_nom_energy_to_be_charged",
+            "POD_nom_full_pack_energy",
+        ):
+            value = v.get(key)
+            if value is not None:
+                pod[f"PW{idx}_{key}"] = value
 
     # Aggregate data from cached system_status
     if system_status:
