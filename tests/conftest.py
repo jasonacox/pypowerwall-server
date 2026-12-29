@@ -68,6 +68,7 @@ def _reset_singleton_state():
     gateway_manager._last_successful_data.clear()
     gateway_manager._last_cloud_data.clear()
     gateway_manager._preserve_stale_count.clear()
+    gateway_manager._battery_serials.clear()
     gateway_manager._hw_pw3.clear()
     gateway_manager._site_info.clear()
     gateway_manager._site_info_attempt.clear()
@@ -232,6 +233,7 @@ def mock_gateway_manager(monkeypatch, mock_pypowerwall):
     gateway_manager.cache.clear()
     gateway_manager._last_successful_data.clear()
     gateway_manager._preserve_stale_count.clear()
+    gateway_manager._battery_serials.clear()
     gateway_manager._fallback_state.clear()
     gateway_manager._tedapi_probe_failures.clear()
     
