@@ -359,6 +359,9 @@ class GatewayManager:
         # replacement connection must be built exactly like startup builds
         # the first one. (Lives on after _pending_configs is drained.)
         self._gateway_configs: Dict[str, GatewayConfig] = {}
+        # Package serials from the last battery_blocks list per gateway, so that
+        # /pod keeps the PW numbers when a poll has no list.
+        self._battery_serials: Dict[str, List[Optional[str]]] = {}
         self._preserve_stale_count: Dict[str, int] = {}  # Multi-PW snapshot preservation staleness tracker
         # Gateways whose current vitals were copied from the previous poll by
         # the multi-PW guard: not fresh readings, so not recorded as history.
@@ -2481,6 +2484,11 @@ class GatewayManager:
 
             # Store successful data for graceful degradation
             self._last_successful_data[gateway_id] = data
+            if self._count_system_status_blocks(data.system_status):
+                self._battery_serials[gateway_id] = [
+                    block.get("PackageSerialNumber") if isinstance(block, dict) else None
+                    for block in data.system_status["battery_blocks"]
+                ]
 
             if was_offline:
                 # Sanitize site_name (external input) — strip CR/LF and other
@@ -3050,6 +3058,14 @@ class GatewayManager:
             The last successful PowerwallData, or None before the first one.
         """
         return self._last_successful_data.get(gateway_id)
+
+    def get_battery_serials(self, gateway_id: str) -> List[Optional[str]]:
+        """Package serials of the last battery_blocks list, in PW number order.
+
+        Empty when the gateway has never sent one. An entry without a serial is
+        None, so that the others keep their position.
+        """
+        return self._battery_serials.get(gateway_id, [])
 
     def get_gateway(self, gateway_id: str) -> Optional[GatewayStatus]:
         """Get status for a specific gateway with graceful degradation support.

@@ -274,7 +274,9 @@ def test_pod_tolerates_null_battery_blocks(
         pw = f"PW{leader}"
         assert data[f"{pw}_PackageSerialNumber"] == "LEADER"
     else:
-        assert not any(key.startswith("PW") for key in data)
+        # No battery list: the values that vitals have, and only those
+        assert data["PW1_name"].startswith("TEPOD--")
+        assert "PW1_PackageSerialNumber" not in data
 
 
 @pytest.mark.parametrize("endpoint", ["/pod", "/freq", "/pw/battery_blocks"])
@@ -1346,3 +1348,94 @@ def test_pod_keeps_system_status_energy_when_vitals_null(client, connected_gatew
     assert data["PW2_POD_nom_energy_remaining"] == 7155
     assert data["PW2_POD_nom_energy_to_be_charged"] == 100
     assert data["PW2_POD_nom_full_pack_energy"] == 13694
+
+
+# A Powerwall 2 pair as the local API reports it: battery_blocks lists the
+# Powerwall serials, and the pod and inverter inside have serials of their own.
+# The vitals list them in the other order.
+_PW2_BLOCKS = [
+    {"PackagePartNumber": "3012170-05-B", "PackageSerialNumber": "TG-ONE",
+     "nominal_full_pack_energy": 13000, "nominal_energy_remaining": 5000},
+    {"PackagePartNumber": "2012170-25-E", "PackageSerialNumber": "TG-TWO",
+     "nominal_full_pack_energy": 12000, "nominal_energy_remaining": 4000},
+]
+
+
+def _pw2_vitals():
+    vitals = {}
+    for package, pod, volts in (("2012170-25-E--TG-TWO", "T-2", 122.0),
+                                ("3012170-05-B--TG-ONE", "T-1", 121.0)):
+        parent = f"TETHC--{package}"
+        serial = package.rsplit("--", 1)[1]
+        vitals[parent] = {"serialNumber": serial, "componentParentDin": "STSTSM--X--GW"}
+        vitals[f"TEPOD--1081100-13-V--{pod}"] = {
+            "serialNumber": pod, "componentParentDin": parent,
+            "POD_enable_line": True, "POD_available_charge_power": volts * 10,
+            "POD_nom_full_pack_energy": 13148.0,
+        }
+        vitals[f"TEPINV--1081100-13-V--{pod}"] = {
+            "serialNumber": pod, "componentParentDin": parent,
+            "PINV_Fout": 60.0, "PINV_VSplit1": volts,
+        }
+    return vitals
+
+
+def _assert_pw2_numbers(data):
+    assert data["PW1_name"] == "TEPOD--1081100-13-V--T-1"
+    assert data["PW2_name"] == "TEPOD--1081100-13-V--T-2"
+    assert data["PW1_POD_available_charge_power"] == 1210.0
+    assert data["PW2_POD_available_charge_power"] == 1220.0
+    assert data["PW1_POD_enable_line"] == 1
+    assert "PW3_name" not in data
+
+
+def test_local_powerwall2_vitals_match_their_powerwall(client, connected_gateway):
+    """/pod and /freq find the pod and inverter through their TETHC parent."""
+    connected_gateway.data.system_status = {"battery_blocks": _PW2_BLOCKS}
+    connected_gateway.data.tedapi_config = None
+    connected_gateway.data.vitals = _pw2_vitals()
+
+    _assert_pw2_numbers(client.get("/pod").json())
+    freq = client.get("/freq").json()
+    assert freq["PW1_name"] == "TEPINV--1081100-13-V--T-1"
+    assert freq["PW1_PINV_VSplit1"] == 121.0
+    assert freq["PW2_PINV_VSplit1"] == 122.0
+
+
+def test_vitals_own_serial_wins_over_parent(client, connected_gateway):
+    """An expansion under its leader's TETHC must not take the leader's place."""
+    connected_gateway.data.system_status = {
+        "battery_blocks": [{"PackageSerialNumber": "LEADER"}, {"PackageSerialNumber": "EXP"}]
+    }
+    connected_gateway.data.vitals = {
+        f"TEPOD--P--{serial}": {"componentParentDin": "TETHC--P--LEADER",
+                                "POD_nom_full_pack_energy": energy}
+        for serial, energy in (("EXP", 2.0), ("LEADER", 1.0))
+    }
+
+    data = client.get("/pod").json()
+
+    assert data["PW1_POD_nom_full_pack_energy"] == 1.0
+    assert data["PW2_POD_nom_full_pack_energy"] == 2.0
+
+
+@pytest.mark.parametrize("system_status", [None, {}, {"battery_blocks": None}])
+def test_pod_without_battery_list(
+    client, connected_gateway, mock_gateway_manager, system_status
+):
+    """Without a list, /pod uses vitals: in the last known order, else their own."""
+    connected_gateway.data.system_status = system_status
+    connected_gateway.data.vitals = _pw2_vitals()
+
+    data = client.get("/pod").json()
+    assert data["PW1_name"] == "TEPOD--1081100-13-V--T-2"  # vitals order
+    assert data["PW2_name"] == "TEPOD--1081100-13-V--T-1"
+
+    mock_gateway_manager._battery_serials[connected_gateway.gateway.id] = ["TG-ONE", "TG-TWO"]
+    _assert_pw2_numbers(client.get("/pod").json())
+
+    # A battery without vitals keeps its number
+    del connected_gateway.data.vitals["TEPOD--1081100-13-V--T-1"]
+    data = client.get("/pod").json()
+    assert "PW1_name" not in data
+    assert data["PW2_name"] == "TEPOD--1081100-13-V--T-2"

@@ -187,6 +187,29 @@ async def test_polling_with_missing_optional_data(mock_gateway_manager, mock_pyp
 
 
 @pytest.mark.asyncio
+async def test_poll_remembers_battery_order(mock_gateway_manager, mock_pypowerwall):
+    """A poll without a battery list keeps the last order; a new list replaces it."""
+    from app.models.gateway import Gateway, GatewayStatus
+
+    gateway = Gateway(id="gw", name="GW", host="192.168.1.100", gw_pwd="password123")
+    mock_gateway_manager.gateways["gw"] = gateway
+    mock_gateway_manager.connections["gw"] = mock_pypowerwall
+    mock_gateway_manager.cache["gw"] = GatewayStatus(gateway=gateway, online=False)
+    assert mock_gateway_manager.get_battery_serials("gw") == []
+
+    blocks = [{"PackageSerialNumber": "B"}, None, {"PackageSerialNumber": "A"}]
+    for system_status, expected in (
+        ({"battery_blocks": blocks}, ["B", None, "A"]),
+        (None, ["B", None, "A"]),
+        ({"battery_blocks": None}, ["B", None, "A"]),
+        ({"battery_blocks": blocks[2:]}, ["A"]),
+    ):
+        mock_pypowerwall.system_status.return_value = system_status
+        await mock_gateway_manager._poll_gateway("gw")
+        assert mock_gateway_manager.get_battery_serials("gw") == expected
+
+
+@pytest.mark.asyncio
 async def test_polling_preserves_complete_multi_pw_snapshot_on_partial_tedapi_drop(
     mock_gateway_manager, mock_pypowerwall
 ):
