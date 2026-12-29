@@ -4,6 +4,11 @@
 
 ### [0.19.1] - Upcoming
 
+**Changed:**
+- **pypowerwall 0.28.5** - its changes are for TEDAPI bearer login, which the server
+  doesn't use yet, and for the library's FleetAPI setup scripts. Existing setups work as
+  before.
+
 **Fixed:**
 - **Powerwall 2 pod and inverter values in local mode** - `/pod` left the pod status
   flags, available charge and discharge power and energy to be charged empty, and

@@ -19,7 +19,8 @@ FROM base-${TARGETARCH}${TARGETVARIANT}
 
 WORKDIR /app
 
-# Install build dependencies, pip packages, then clean up.
+# Install build dependencies, pip packages, then clean up. pip gets a longer
+# timeout than its 15 s, because downloads are slow on emulated platforms.
 # wget and curl are kept as runtime dependencies for health checks — the
 # Dockerfile HEALTHCHECK uses wget, but Powerwall-Dashboard's docker-compose
 # overrides the healthcheck with curl. tini is kept as the PID 1 entrypoint
@@ -37,7 +38,7 @@ RUN apt-get update && \
         curl \
         wget \
         tini && \
-    pip install --no-cache-dir -r requirements.txt && \
+    pip install --no-cache-dir --timeout 120 -r requirements.txt && \
     apt-get purge -y gcc python3-dev make automake autoconf libtool libffi-dev && \
     apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*

@@ -34,8 +34,8 @@ RUN if command -v apk > /dev/null; then \
           linux-headers \
           libffi-dev && \
       apk add --no-cache wget && \
-      pip install --no-cache-dir -r requirements.txt && \
-      pip install --no-cache-dir \
+      pip install --no-cache-dir --timeout 120 -r requirements.txt && \
+      pip install --no-cache-dir --timeout 120 \
           "protobuf>=3.20.0" python-dotenv pyroute2 \
           python-dateutil requests-oauthlib websocket-client cryptography && \
       apk del .build-deps; \
@@ -49,8 +49,8 @@ RUN if command -v apk > /dev/null; then \
           automake \
           autoconf \
           libtool && \
-      pip install --no-cache-dir -r requirements.txt && \
-      pip install --no-cache-dir \
+      pip install --no-cache-dir --timeout 120 -r requirements.txt && \
+      pip install --no-cache-dir --timeout 120 \
           "protobuf>=3.20.0" python-dotenv pyroute2 \
           python-dateutil requests-oauthlib websocket-client cryptography && \
       apt-get purge -y gcc python3-dev libffi-dev make automake autoconf libtool && \
