@@ -26,7 +26,7 @@ python -m build
 pypowerwall-server should be easy and intuitive, both for someone installing it at home and for a developer calling its API. If a change makes it harder or more confusing to use, it has failed, however good the code is.
 
 - **Good defaults**: the common case needs no extra options or steps. Add an option only when there is no good default.
-- **Clear errors**: say what went wrong in plain words and, where possible, what to do next, in the console, the API and the log. Never show old or missing data as if it were current.
+- **Clear errors**: say what went wrong in plain words and, where possible, what to do next, in the console, the API and the log. Never show old data as if it were current.
 - **No surprises**: settings, routes, responses and console pages match the ones already there.
 - **Try it as a user**: before opening a PR, install, configure and use the change the way a user would. If the output changes, show it before and after in the PR.
 
@@ -463,7 +463,7 @@ Give the reviewer this prompt, plus one or two questions about the riskiest part
 > 4. **Access**: can any write or sensitive read happen without the token, including under `PROXY_BASE_URL`?
 > 5. **Tests**: break the new code on purpose. Does a test fail? Could any test fail just because the machine is slow?
 > 6. **Scope**: what could be removed without losing the feature or fix?
-> 7. **Ease of use**: use the change as a new user or developer would. Is anything confusing, surprising or harder than before? Does each error say what to do next?
+> 7. **Ease of use**: use the change as a new user or developer would, within the **Safe** rule above. Is anything confusing, surprising or harder than before? Does each error say what to do next?
 >
 > Report only findings you reproduced, each with file, line, severity and a fix. List anything you could not test, such as behavior on real Powerwalls. End with **Approve** or **Request changes**.
 
