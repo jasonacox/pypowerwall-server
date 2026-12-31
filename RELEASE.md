@@ -2,7 +2,10 @@
 
 ## Version History
 
-### [0.19.1] - Upcoming
+### [0.19.1] - 2026-12-29
+
+Brings back missing Powerwall 2 values on gateways with older firmware, and moves to
+pypowerwall 0.28.5.
 
 **Changed:**
 - **pypowerwall 0.28.5** - its changes are for TEDAPI bearer login, which the server
