@@ -14,6 +14,16 @@
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
 
+### [0.19.1] - 2026-12-29
+
+Brings back missing Powerwall 2 values on gateways with older firmware, and moves to
+pypowerwall 0.28.5.
+
+**Changed:**
+- **pypowerwall 0.28.5** - its changes are for TEDAPI bearer login, which the server
+  doesn't use yet, and for the library's FleetAPI setup scripts. Existing setups work as
+  before.
+
 **Fixed:**
 - **Powerwall 2 pod and inverter values in local mode** - `/pod` left the pod status
   flags, available charge and discharge power and energy to be charged empty, and
