@@ -1,4 +1,4 @@
-"""The console's Powerwall table labels each Powerwall's power correctly."""
+"""The console's Powerwall table shows each Powerwall's power in kW."""
 
 from pathlib import Path
 import shutil

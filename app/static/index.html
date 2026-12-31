@@ -3199,16 +3199,28 @@
             }, true);
         }
 
-        function powerwallRowHtml(pw, displayName, isExpansion, isPw3System, tempsBySerial = null, fansBySerial = null) {
+        // The API returns p_out in kW in the TEDAPI full and v1r modes and in watts
+        // in every other mode. Without the mode (undefined) the unit isn't known.
+        function powerwallPowerKw(pOut, tedapiMode) {
+            if (!pOut || tedapiMode === undefined) return 0;
+            return tedapiMode === 'full' || tedapiMode === 'v1r' ? pOut : pOut / 1000;
+        }
+
+        // tedapi_mode of the gateway /pod reads: "default", else the first one
+        function defaultGatewayTedapiMode(statuses) {
+            const status = statuses.default || Object.values(statuses)[0];
+            return status?.data ? status.data.tedapi_mode : undefined;
+        }
+
+        function powerwallRowHtml(pw, displayName, isExpansion, isPw3System, tedapiMode, tempsBySerial = null, fansBySerial = null) {
             const capacity = pw.POD_nom_full_pack_energy || pw.nominal_full_pack_energy;
             const capacityKwh = capacity ? (capacity / 1000).toFixed(2) : '--';
             const capacityNum = capacity ? capacity / 1000 : 0;
             const capacityPct = capacityNum > 0 ? ((capacityNum / 13.5) * 100).toFixed(1) : '--';
             const capacityClass = capacityNum >= 13.5 ? 'spec-good' : 'spec-warning';
             const voltage = pw.v_out ? pw.v_out.toFixed(1) : '--';
-            const powerNum = pw.p_out || 0;
-            // p_out is in watts in every connection mode
-            const power = powerNum !== 0 ? Math.abs(powerNum).toFixed(0) : '--';
+            const powerNum = powerwallPowerKw(pw.p_out, tedapiMode);
+            const power = powerNum !== 0 ? Math.abs(powerNum).toFixed(2) : '--';
             const powerArrow = powerNum > 0 ? ' ↓' : powerNum < 0 ? ' ↑' : '';
             const powerArrowClass = powerNum > 0 ? 'arrow-down' : powerNum < 0 ? 'arrow-up' : '';
             const frequency = pw.f_out ? pw.f_out.toFixed(2) : '--';
@@ -3225,7 +3237,7 @@
                 `<td class="powerwall-model">${model}</td>` +
                 `<td>${capacityKwh} kWh <span class="${capacityClass}">(${capacityPct}%)</span></td>` +
                 `<td>${voltage} V</td>` +
-                `<td>${power} W<span class="energy-arrow ${powerArrowClass}">${powerArrow}</span></td>` +
+                `<td>${power} kW<span class="energy-arrow ${powerArrowClass}">${powerArrow}</span></td>` +
                 `<td>${frequency} Hz</td>` +
                 (tempsBySerial ? powerwallTempCellHtml(tempsBySerial[deviceSerial(pw.PackageSerialNumber)]) : '') +
                 (fansBySerial ? powerwallFanCellHtml(fansBySerial[deviceSerial(pw.PackageSerialNumber)]) : '') +
@@ -3242,6 +3254,10 @@
                 const vitalsPromise = fetch('/vitals')
                     .then(r => (r.ok ? r.json() : {}))
                     .catch(() => ({}));
+                // A failed fetch only hides the power, whose unit depends on the mode
+                const modePromise = fetch('/api/gateways/')
+                    .then(async r => (r.ok ? defaultGatewayTedapiMode(await r.json()) : undefined))
+                    .catch(() => undefined);
                 const response = await fetch('/pod');
                 if (!response.ok) throw new Error('Failed to load pod data');
                 const pod = await response.json();
@@ -3272,6 +3288,7 @@
                 }
                 
                 const vitals = await vitalsPromise;
+                const tedapiMode = await modePromise;
                 const tempsBySerial = powerwallTempsBySerial(vitals);
                 const showTemps = anyPowerwallTemps(pwRows, tempsBySerial);
                 const fansBySerial = powerwallFansBySerial(vitals);
@@ -3297,6 +3314,7 @@
                         pw.name,
                         isExpansion,
                         gatewayMeta['default']?.pw3 || window._systemPw3 || false,
+                        tedapiMode,
                         showTemps ? tempsBySerial : null,
                         showFans ? fansBySerial : null
                     );
@@ -3508,6 +3526,7 @@
                             block.name,
                             isExpansion,
                             gatewayMeta[gwId]?.pw3 || false,
+                            status.data.tedapi_mode,
                             showTemps ? tempsBySerial : null,
                             showFans ? fansBySerial : null
                         );
