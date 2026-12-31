@@ -3207,7 +3207,7 @@
             const capacityClass = capacityNum >= 13.5 ? 'spec-good' : 'spec-warning';
             const voltage = pw.v_out ? pw.v_out.toFixed(1) : '--';
             const powerNum = pw.p_out || 0;
-            // p_out is in watts
+            // p_out is in watts in every connection mode
             const power = powerNum !== 0 ? Math.abs(powerNum).toFixed(0) : '--';
             const powerArrow = powerNum > 0 ? ' ↓' : powerNum < 0 ? ' ↑' : '';
             const powerArrowClass = powerNum > 0 ? 'arrow-down' : powerNum < 0 ? 'arrow-up' : '';

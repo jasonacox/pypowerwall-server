@@ -2,6 +2,20 @@
 
 ## Version History
 
+### [0.19.2] - Upcoming
+
+**Changed:**
+- **`PWn_p_out` is now in watts in TEDAPI mode** - `/pod`, `/freq` and the battery blocks
+  in `/api/system_status` had each Powerwall's power in kW in TEDAPI (full and v1r) mode
+  and in watts in local and hybrid mode. It is now in watts in every mode, like the
+  gateway's own API. If you use these values in TEDAPI mode, they are 1000 times larger
+  than before. `/vitals` still has `PINV_Pout` in kW.
+
+**Fixed:**
+- **Power unit in the console's Powerwall table** - in local mode each Powerwall's power
+  is in watts but was labelled kW, so a battery discharging at 930 W read as 930.00 kW.
+  The table now shows watts in every mode.
+
 ### [0.19.1] - 2026-12-29
 
 Brings back missing Powerwall 2 values on gateways with older firmware, and moves to
@@ -22,8 +36,6 @@ pypowerwall 0.28.5.
 - **`/pod` without a battery list** - when the gateway doesn't send one, `/pod` now
   returns the values that vitals have, as the proxy does, instead of none. Each
   Powerwall keeps the number it had in the last list.
-- **Power unit in the console's Powerwall table** - each Powerwall's power is in watts but was
-  labelled kW, so a battery discharging at 930 W read as 930.00 kW. It now shows as 930 W.
 
 ### [0.19.0] - 2026-12-27
 

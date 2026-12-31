@@ -173,6 +173,39 @@ def _grid_controls_supported(pw: Any) -> bool:
     return getattr(pw, "tedapi_mode", None) in _GRID_CONTROL_MODES
 
 
+# Library modes whose battery_blocks are built from the TEDAPI vitals, where
+# PINV_Pout is in kW. The hybrid and local clients pass the gateway's own
+# /api/system_status through, and there p_out is in watts.
+_KW_BLOCK_MODES = frozenset({"v1r", "full"})
+
+
+def _battery_blocks_in_watts(pw: Any, system_status: Any) -> Any:
+    """Return system_status with every battery block's p_out in watts.
+
+    Args:
+        pw: The pypowerwall connection that system_status was read from.
+        system_status: Result of ``pw.system_status()``.
+
+    Returns:
+        A converted copy for the TEDAPI v1r and full modes (the library may
+        serve the same object again), otherwise system_status itself.
+    """
+    if getattr(pw, "tedapi_mode", None) not in _KW_BLOCK_MODES:
+        return system_status
+    if not isinstance(system_status, dict):
+        return system_status
+    blocks = system_status.get("battery_blocks")
+    if not isinstance(blocks, list):
+        return system_status
+    converted = []
+    for block in blocks:
+        p_out = block.get("p_out") if isinstance(block, dict) else None
+        if isinstance(p_out, (int, float)):
+            block = {**block, "p_out": round(p_out * 1000, 3)}
+        converted.append(block)
+    return {**system_status, "battery_blocks": converted}
+
+
 def _is_pw3_hardware(tedapi_config: Any) -> Optional[bool]:
     """Classify the battery hardware from a TEDAPI config.
 
@@ -1830,9 +1863,10 @@ class GatewayManager:
 
             # Try to get system status for /pod endpoint (for caching)
             try:
-                data.system_status = await asyncio.wait_for(
+                system_status = await asyncio.wait_for(
                     loop.run_in_executor(executor, pw.system_status), timeout=step_timeout
                 )
+                data.system_status = _battery_blocks_in_watts(pw, system_status)
             except (asyncio.TimeoutError, Exception) as e:
                 logger.debug(f"System status not available for {gateway_id}: {e}")
 
