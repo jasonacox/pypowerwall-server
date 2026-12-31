@@ -71,9 +71,12 @@ from copy import deepcopy
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 
 import pypowerwall
 from pypowerwall.tedapi import GW_IP as TEDAPI_GW_IP
+from pypowerwall.tedapi.api_version import TEDAPIApiVersion
+from pypowerwall.tedapi.auth_mode import AuthMode
 from app.models.gateway import Gateway, GatewayStatus, PowerwallData, AggregateData
 from app.core.cloud_energy import apply_cloud_energy, fetch_cloud_energy
 from app.core.cloud_energy_state import (
@@ -285,6 +288,69 @@ def _expects_tedapi(config: GatewayConfig, default_password: Optional[str]) -> b
     return _effective_host(config) in (TEDAPI_GW_IP, f"{TEDAPI_GW_IP}:443")
 
 
+def _tedapi_transport(
+    config: GatewayConfig, settings
+) -> Tuple[Optional[str], Optional[str]]:
+    """The TEDAPI login ("basic"/"bearer") and query set a gateway will use, or
+    (None, None) when it doesn't use TEDAPI.
+
+    The gateway's own value wins over the PW_TEDAPI_* default. An unknown value
+    falls back with a warning from pypowerwall's coerce(); pypowerwall.Powerwall()
+    would raise on every connection attempt instead. pypowerwall takes the login
+    only in full TEDAPI mode, and the query set there and in v1r mode, so a
+    setting that has no effect is reported here and replaced by the default. A
+    cloud gateway is told only about its own settings: the PW_TEDAPI_* defaults
+    are meant for the local ones."""
+    auth_mode = AuthMode.coerce(
+        (config.tedapi_auth_mode or settings.tedapi_auth_mode or "basic").strip(),
+        default=AuthMode.BASIC,
+    )
+    api_version = TEDAPIApiVersion.coerce(
+        (config.tedapi_api_version or settings.tedapi_api_version or "V2024_06")
+        .strip()
+        .upper()
+    )
+    tedapi = _expects_tedapi(config, settings.pw_password)
+    v1r = tedapi and bool(config.rsa_key_path)
+    full = tedapi and not v1r and not (config.password or settings.pw_password)
+    local = bool(config.host) and not (config.cloud_mode or config.fleetapi)
+
+    if auth_mode == AuthMode.BEARER and not full:
+        if local or config.tedapi_auth_mode:
+            logger.warning(
+                "Gateway %s: TEDAPI auth mode 'bearer' is ignored. It needs host "
+                "and gw_pwd, without an RSA key or a customer password (its own "
+                "or PW_PASSWORD).",
+                config.id,
+            )
+        auth_mode = AuthMode.BASIC
+    if api_version != TEDAPIApiVersion.V2024_06 and not (full or v1r):
+        if local or config.tedapi_api_version:
+            logger.warning(
+                "Gateway %s: TEDAPI API version %s is ignored. It needs host and "
+                "gw_pwd, and either an RSA key or no customer password (its own "
+                "or PW_PASSWORD).",
+                config.id,
+                api_version,
+            )
+        api_version = TEDAPIApiVersion.V2024_06
+    if not tedapi:
+        return None, None
+    if api_version == TEDAPIApiVersion.V2026_06:
+        # pypowerwall loads these on the first query, where a too-old protobuf
+        # would only show as missing data
+        try:
+            import_module("pypowerwall.tedapi.protobuf.V2026_06.tedapi_v2_transport_pb2")
+        except Exception as exc:
+            logger.error(
+                "Gateway %s: TEDAPI API version V2026_06 can't be used: %s. It "
+                "needs protobuf 6.33.6 or newer (pip install -U protobuf).",
+                config.id,
+                exc,
+            )
+    return str(auth_mode), str(api_version)
+
+
 def _siteid_kwarg(siteid) -> Any:
     """PW_SITEID for pypowerwall: the cloud client compares it with integer
     site ids, so a numeric value is passed as an int."""
@@ -305,7 +371,8 @@ def _connection_mode_label(pw, basic_lan: bool) -> Optional[str]:
         if tedapi_mode == "v1r":
             return "TEDAPI v1r"
         if tedapi_mode in ("full", "hybrid"):
-            return "TEDAPI"
+            auth_mode = getattr(getattr(pw, "tedapi", None), "auth_mode", None)
+            return "TEDAPI (bearer)" if auth_mode == AuthMode.BEARER else "TEDAPI"
         return "Basic LAN" if basic_lan else "Local"
     return None
 
@@ -722,6 +789,10 @@ class GatewayManager:
                 if (config.email or config.fleetapi) and not config.host:
                     config.cloud_mode = True
 
+                tedapi_auth_mode, tedapi_api_version = _tedapi_transport(
+                    config, settings
+                )
+
                 gateway = Gateway(
                     id=config.id,
                     name=config.name,
@@ -735,6 +806,8 @@ class GatewayManager:
                     timezone=config.timezone,
                     basic_lan=basic_lan,
                     tedapi_expected=_expects_tedapi(config, settings.pw_password),
+                    tedapi_auth_mode=tedapi_auth_mode,
+                    tedapi_api_version=tedapi_api_version,
                     cloud_mode=config.cloud_mode,
                     fleetapi=config.fleetapi,
                     type=config.type,
@@ -763,6 +836,8 @@ class GatewayManager:
                     mode = "Cloud"
                 elif basic_lan:
                     mode = "Local or Basic LAN (detected on connect)"
+                elif tedapi_auth_mode == AuthMode.BEARER:
+                    mode = "TEDAPI (bearer)"
                 else:
                     mode = "TEDAPI"
 
@@ -2377,6 +2452,11 @@ class GatewayManager:
                                 self.gateways[gateway_id].basic_lan = basic_lan
                         if not connected:
                             mode_hint = "local API" if password_only else "TEDAPI mode"
+                            if self.gateways[gateway_id].tedapi_auth_mode == AuthMode.BEARER:
+                                mode_hint = (
+                                    "TEDAPI bearer mode, which works only on "
+                                    "solar-only gateways; a Powerwall needs an RSA key"
+                                )
                             raise Exception(
                                 f"pypowerwall failed to connect to gateway {gateway_id} ({mode_hint})"
                             )
@@ -2394,6 +2474,8 @@ class GatewayManager:
                         mode_label = "TEDAPI v1r + WiFi"
                     elif config.rsa_key_path:
                         mode_label = "TEDAPI v1r"
+                    elif gateway.tedapi_auth_mode == AuthMode.BEARER:
+                        mode_label = "TEDAPI (bearer)"
                     elif config.gw_pwd:
                         mode_label = "TEDAPI WiFi"
                     elif gateway.basic_lan:
@@ -2864,6 +2946,11 @@ class GatewayManager:
             tedapi_kwargs["wifi_host"] = config.wifi_host
         if settings.wifi_v1r_fallback:
             tedapi_kwargs["wifi_v1r_fallback"] = True
+        # Resolved at registration by _tedapi_transport(); None without TEDAPI
+        gateway = self.gateways.get(config.id)
+        if gateway and gateway.tedapi_auth_mode:
+            tedapi_kwargs["tedapi_auth_mode"] = gateway.tedapi_auth_mode
+            tedapi_kwargs["tedapi_api_version"] = gateway.tedapi_api_version
         return tedapi_kwargs
 
     async def _create_local_connection(

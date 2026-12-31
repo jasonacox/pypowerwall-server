@@ -15,6 +15,17 @@
 - **Power unit in the console's Powerwall table** - in local mode each Powerwall's power
   is in watts but was labelled kW, so a battery discharging at 930 W read as 930.00 kW.
   The table now shows watts in every mode.
+### [0.20.0] - Upcoming
+
+**Added:**
+- **TEDAPI bearer login for solar-only gateways** - a Tesla inverter without a
+  Powerwall can now be read over the wired LAN: set `PW_TEDAPI_AUTH_MODE=bearer` and
+  `PW_TEDAPI_API_VERSION=V2026_06`, or `tedapi_auth_mode` and `tedapi_api_version` for
+  one gateway. The proxy already had both variables; the server ignored them, so remove
+  `bearer` from your settings if you moved a Powerwall 2 or 3 over from the proxy with
+  it. `/stats` shows what each gateway uses, and the defaults are unchanged. Thanks
+  @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
+  server! (#109, #248)
 
 ### [0.19.1] - 2026-12-29
 

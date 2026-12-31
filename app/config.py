@@ -110,6 +110,10 @@ Environment Variables (Proxy Compatible):
         PW_NEG_SOLAR         - Allow negative solar values "yes"/"no" (default: "yes")
         PW_RSA_KEY_PATH      - Path to RSA-4096 private key PEM for TEDAPI v1r LAN access (default: none)
         PW_WIFI_HOST         - WiFi host IP for TEDAPI v1r WiFi fallback (default: none)
+        PW_TEDAPI_AUTH_MODE  - TEDAPI login: "basic" (default) or "bearer" (wired LAN
+                               on solar-only gateways; not Powerwall 2 or 3)
+        PW_TEDAPI_API_VERSION - TEDAPI query set: "V2024_06" (default) or "V2026_06"
+                               (use it with bearer)
         PW_FAILOVER          - Transport/mode failover "yes"/"no" (default: "yes")
         PW_FLEETAPI_HTTP     - "1.1" forces HTTP/1.1 for FleetAPI requests (default: HTTP/2)
         PROXY_BASE_URL       - Base URL for reverse proxy (default: "/")
@@ -336,6 +340,10 @@ class GatewayConfig(BaseModel):
         None  # Path to RSA-4096 private key PEM for v1r LAN TEDAPI access
     )
     wifi_host: Optional[str] = None  # WiFi host IP for TEDAPI v1r WiFi fallback
+    # None = use PW_TEDAPI_AUTH_MODE / PW_TEDAPI_API_VERSION. Checked at gateway
+    # registration, so a typo falls back with a warning instead of dropping the gateway.
+    tedapi_auth_mode: Optional[str] = None  # "basic" | "bearer"
+    tedapi_api_version: Optional[str] = None  # "V2024_06" | "V2026_06"
     email: Optional[str] = None
     authpath: Optional[str] = (
         None  # Path to .pypowerwall.auth and .pypowerwall.site files
@@ -464,6 +472,9 @@ class Settings(BaseSettings):
     pw_wifi_host: Optional[str] = Field(
         default=None, alias="PW_WIFI_HOST"
     )  # WiFi host IP for TEDAPI v1r WiFi fallback
+    # Defaults for gateways without their own tedapi_auth_mode / tedapi_api_version
+    tedapi_auth_mode: str = Field(default="basic", alias="PW_TEDAPI_AUTH_MODE")
+    tedapi_api_version: str = Field(default="V2024_06", alias="PW_TEDAPI_API_VERSION")
     failover: bool = Field(
         default=True, alias="PW_FAILOVER"
     )  # pypowerwall failover; false pins the configured transports
