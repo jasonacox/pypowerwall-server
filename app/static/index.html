@@ -3207,7 +3207,8 @@
             const capacityClass = capacityNum >= 13.5 ? 'spec-good' : 'spec-warning';
             const voltage = pw.v_out ? pw.v_out.toFixed(1) : '--';
             const powerNum = pw.p_out || 0;
-            const power = powerNum !== 0 ? Math.abs(powerNum).toFixed(2) : '--';
+            // p_out is in watts
+            const power = powerNum !== 0 ? Math.abs(powerNum).toFixed(0) : '--';
             const powerArrow = powerNum > 0 ? ' ↓' : powerNum < 0 ? ' ↑' : '';
             const powerArrowClass = powerNum > 0 ? 'arrow-down' : powerNum < 0 ? 'arrow-up' : '';
             const frequency = pw.f_out ? pw.f_out.toFixed(2) : '--';
@@ -3224,7 +3225,7 @@
                 `<td class="powerwall-model">${model}</td>` +
                 `<td>${capacityKwh} kWh <span class="${capacityClass}">(${capacityPct}%)</span></td>` +
                 `<td>${voltage} V</td>` +
-                `<td>${power} kW<span class="energy-arrow ${powerArrowClass}">${powerArrow}</span></td>` +
+                `<td>${power} W<span class="energy-arrow ${powerArrowClass}">${powerArrow}</span></td>` +
                 `<td>${frequency} Hz</td>` +
                 (tempsBySerial ? powerwallTempCellHtml(tempsBySerial[deviceSerial(pw.PackageSerialNumber)]) : '') +
                 (fansBySerial ? powerwallFanCellHtml(fansBySerial[deviceSerial(pw.PackageSerialNumber)]) : '') +

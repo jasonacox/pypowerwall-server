@@ -19,6 +19,8 @@
 - **`/pod` without a battery list** - when the gateway doesn't send one, `/pod` now
   returns the values that vitals have, as the proxy does, instead of none. Each
   Powerwall keeps the number it had in the last list.
+- **Power unit in the console's Powerwall table** - each Powerwall's power is in watts but was
+  labelled kW, so a battery discharging at 930 W read as 930.00 kW. It now shows as 930 W.
 
 ### [0.19.0] - 2026-12-27
 
