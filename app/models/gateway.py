@@ -64,6 +64,9 @@ class Gateway(BaseModel):
     # pypowerwall will run TEDAPI for this configuration (v1r, full, or hybrid
     # at the gateway's WiFi address): gates the TEDAPI probe and /stats tedapi
     tedapi_expected: bool = False
+    # TEDAPI login and query set this gateway uses; None when it doesn't use TEDAPI
+    tedapi_auth_mode: Optional[str] = None  # "basic" | "bearer"
+    tedapi_api_version: Optional[str] = None  # "V2024_06" | "V2026_06"
     cloud_mode: bool = False
     fleetapi: bool = False
     type: str = "powerwall"  # "powerwall" | "inverter" (solar-only, no batteries)

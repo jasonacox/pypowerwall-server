@@ -2868,6 +2868,10 @@ async def get_stats():
     pw3 = False
     pw3_unknown = False  # a v1r gateway whose hardware isn't known yet
     tedapi_mode = None
+    # The first TEDAPI gateway's login and query set, else the defaults (as the
+    # proxy reports without TEDAPI). gateway_statuses has them for each gateway.
+    tedapi_auth_mode = None
+    tedapi_api_version = None
     siteid = None
 
     for gateway_id, gw in gateway_manager.gateways.items():
@@ -2893,6 +2897,10 @@ async def get_stats():
                 tedapi = True
             if gw.basic_lan:
                 basiclan = True
+
+        if tedapi_auth_mode is None:
+            tedapi_auth_mode = gw.tedapi_auth_mode
+            tedapi_api_version = gw.tedapi_api_version
 
         # Get site ID if available
         if gw.site_id:
@@ -2930,6 +2938,8 @@ async def get_stats():
                 else None,
                 "consecutive_failures": failures,
                 "backoff_seconds": backoff_remaining if failures > 0 else 0,
+                "tedapi_auth_mode": gw.tedapi_auth_mode,
+                "tedapi_api_version": gw.tedapi_api_version,
             }
         )
 
@@ -2987,6 +2997,8 @@ async def get_stats():
         "PW_CACHE_TTL": settings.cache_ttl,
         "PW_TEDAPI_RECOVERY": settings.tedapi_recovery,
         "PW_TEDAPI_PROBE_INTERVAL": settings.tedapi_probe_interval,
+        "PW_TEDAPI_AUTH_MODE": settings.tedapi_auth_mode,
+        "PW_TEDAPI_API_VERSION": settings.tedapi_api_version,
         "PW_FAILOVER": settings.failover,
         "PW_FLEETAPI_HTTP": settings.fleetapi_http or None,
         "PW_BATTERY_DISPATCH": settings.battery_dispatch,
@@ -3046,6 +3058,8 @@ async def get_stats():
         "cloud_control": cloud_link,
         "pw3": True if pw3 else (None if pw3_unknown else False),
         "tedapi_mode": tedapi_mode,
+        "tedapi_auth_mode": tedapi_auth_mode or "basic",
+        "tedapi_api_version": tedapi_api_version or "V2024_06",
         # Kept for proxy compatibility but masked like PW_SITEID and
         # PW_CACHE_FILE in config: cf is a path under PW_AUTH_PATH.
         "siteid": "**********" if siteid else None,
