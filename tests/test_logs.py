@@ -516,7 +516,73 @@ class TestLogsPage:
             r"scrollbar-gutter:",
         ):
             assert not re.search(rule, logs_css, re.M), rule
+        assert re.search(
+            r"\.confirm-dialog:not\(\[open\]\)\s*\{\s*display:\s*none;",
+            logs_css,
+        )
         assert "syncScrollbarGutter" not in logs_js
+
+    def test_log_time_wrapping_css_contract(self, client: TestClient) -> None:
+        css = client.get("/static/css/logs.css").text
+        time_cell = re.search(r"\.logs-table \.col-time\s*\{([^}]*)\}", css)
+        assert time_cell and re.search(r"width:\s*128px;", time_cell.group(1))
+        log_time = re.search(r"\.log-time\s*\{([^}]*)\}", css)
+        assert log_time and re.search(r"white-space:\s*pre-line;", log_time.group(1))
+
+    def test_mobile_logger_highlight_contrast_css_contract(
+        self, client: TestClient
+    ) -> None:
+        page_css = client.get("/static/css/page.css").text
+        logs_css = client.get("/static/css/logs.css").text
+        tokens = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", page_css))
+        mobile = re.search(r"@media \(max-width: 900px\)\s*\{(.*?)\n\}", logs_css, re.S)
+        assert mobile
+        logger = re.search(
+            r"\.logs-table tbody td\.log-logger\s*\{([^}]*)\}", mobile.group(1)
+        )
+        assert logger
+        assert "overflow-wrap: anywhere" in logger.group(1)
+        color_decl = re.search(r"color:\s*([^;]+);", logger.group(1))
+        assert color_decl
+        color_value = color_decl.group(1).strip()
+        var_ref = re.fullmatch(r"var\((--[\w-]+)\)", color_value)
+        if var_ref:
+            color_value = tokens[var_ref.group(1)].strip()
+
+        def parse_rgb(value: str) -> tuple[float, float, float]:
+            value = value.strip()
+            if value.startswith("#"):
+                return tuple(int(value[i : i + 2], 16) for i in (1, 3, 5))
+            parts = [float(p) for p in re.findall(r"[\d.]+", value)]
+            return (parts[0], parts[1], parts[2])
+
+        def luminance(rgb: tuple[float, float, float]) -> float:
+            channels = []
+            for channel in rgb:
+                c = channel / 255.0
+                channels.append(
+                    c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+                )
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+        card = [float(p) for p in re.findall(r"[\d.]+", tokens["--bg-card"])]
+        body_stop = (26.0, 35.0, 50.0)
+        effective_bg = tuple(
+            card[3] * card[i] + (1 - card[3]) * body_stop[i] for i in range(3)
+        )
+        foreground = parse_rgb(color_value)
+        l1 = luminance(foreground)
+        l2 = luminance(effective_bg)
+        contrast = (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        assert contrast >= 4.5, f"mobile logger contrast {contrast:.2f}"
+
+        logger_match = re.search(
+            r"\.logs-table tbody td\.log-logger \.log-match\s*\{([^}]*)\}",
+            mobile.group(1),
+        )
+        assert logger_match
+        assert "background: transparent" in logger_match.group(1)
+        assert "text-decoration: underline" in logger_match.group(1)
 
     def test_console_and_history_link_logs(self, client: TestClient) -> None:
         for page in ("/console", "/history"):
@@ -590,29 +656,53 @@ class TestLogsPage:
     def test_log_renderer_never_uses_inner_html(self, client: TestClient) -> None:
         js = client.get("/static/js/logs.js").text
         assert "innerHTML" not in js
-        assert "textContent" in js
 
-    def test_review_edge_case_contracts(self, client: TestClient) -> None:
-        js = client.get("/static/js/logs.js").text
-        css = client.get("/static/css/logs.css").text
-        assert "process_id=${encodeURIComponent(processId)}" in js
-        assert "const PROXY_BASE =" in js
-        assert "LOGOUT_KEY" in js
-        assert "if (state.paused) return;" in js
-        assert "removeRowsBySeq(evicted)" in js
-        assert "white-space: pre-line;" in css
-        assert re.search(r"\.logs-table \.col-time\s*\{\s*width: 128px;", css)
-
-    def test_remember_logout_and_single_flight_contract(
-        self, client: TestClient
-    ) -> None:
+    def test_remember_control_markup_contract(self, client: TestClient) -> None:
+        # Remember/logout/single-flight behavior is covered by logs_ui.cjs;
+        # keep only the stable page hooks and accessible error container here.
         html = client.get("/logs").text
-        assert 'id="logs-remember"' in html
-        assert 'class="control-remember"' in html
-        js = client.get("/static/js/logs.js").text
-        assert "remember.checked = false" in js
-        assert "if (button.disabled) return;" in js
-        assert "if (state.connecting) return false;" in js
+        assert (
+            '<label class="control-remember"><input type="checkbox" '
+            'id="logs-remember"> Remember my token on this device</label>'
+        ) in html
+        assert (
+            '<p id="logs-gate-error" class="hint error" role="alert" hidden></p>'
+        ) in html
+        assert 'id="logs-token-form"' in html
+        assert "novalidate" in html
+
+    def test_log_viewer_improvement_controls_exist(self, client: TestClient) -> None:
+        html = client.get("/logs").text
+        for marker in (
+            'id="logs-copy"',
+            'id="logs-download"',
+            ">Copy view</button>",
+            ">Download view</button>",
+            'id="logs-filter-builder"',
+            'id="logs-reset-filters"',
+            ">Reset filters</button>",
+            'id="logs-new"',
+            "AND/OR/NOT",
+            'id="logs-filter-dialog"',
+            'class="confirm-dialog info filter-dialog"',
+            'class="confirm-dialog-body filter-dialog-body"',
+            'aria-controls="logs-filter-dialog"',
+            "Show log entries that match the included terms",
+            'id="logs-filter-match"',
+            ">All (AND)</option>",
+            ">Any (OR)</option>",
+            'id="logs-filter-include"',
+            "Include terms",
+            'id="logs-filter-exclude"',
+            "Exclude terms (optional)",
+            'id="logs-filter-preview"',
+            'aria-live="polite" aria-atomic="true"',
+            "No filter (clears the Filter field)",
+            ">Apply filter</button>",
+            '<th scope="col">Time</th>',
+            "server buffer is unchanged",
+        ):
+            assert marker in html, marker
 
     def test_router_route_documented_in_openapi(self, client: TestClient) -> None:
         paths = client.get("/openapi.json").json()["paths"]

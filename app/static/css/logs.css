@@ -36,6 +36,16 @@ main {
     white-space: nowrap;
 }
 
+.logs-toolbar .btn:hover:not(:disabled) {
+    color: var(--text-primary);
+}
+
+.logs-toolbar .btn:disabled {
+    color: var(--text-secondary);
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
 input::placeholder {
     color: var(--text-muted);
 }
@@ -123,13 +133,11 @@ input::placeholder {
     flex: 1;
     min-width: 0;
     width: 100%;
-    min-height: 35px;
     background: var(--bg-card);
     border: 1px solid var(--border-color);
     border-radius: 6px;
     color: var(--text-primary);
     padding: 8px 10px;
-    font-family: Arial, sans-serif;
     font-size: 0.95em;
     font-weight: 400;
 }
@@ -139,15 +147,21 @@ input::placeholder {
     border-color: var(--accent-blue);
 }
 
-/* page.css supplies the control button base; the token gate and info dialog
-   use the slightly taller inline-flex controls shared with the Console. */
-.logs-gate .control-btn,
-.confirm-dialog .control-btn {
+/* page.css supplies the control button base; keep the token gate form buttons
+   at the taller inline-flex size while dialogs match the Console's confirm/info
+   dialog button metrics exactly. */
+.logs-gate-form .control-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-height: 35px;
     font-family: Arial, sans-serif;
+}
+
+.confirm-dialog .control-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 
 .logs-gate .control-label-row .control-icon-btn {
@@ -346,14 +360,36 @@ input::placeholder {
 }
 
 .toolbar-search {
-    flex: 1 1 240px;
+    flex: 1 1 280px;
     max-width: none;
+    flex-wrap: wrap;
 }
 
 .toolbar-search input[type="search"] {
-    flex: 1;
-    min-width: 0;
-    width: 100%;
+    flex: 1 1 140px;
+    min-width: 140px;
+    width: auto;
+}
+
+.toolbar-search input[aria-invalid="true"] {
+    border-color: var(--accent-red);
+    box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.3);
+}
+
+.toolbar-search .btn {
+    padding: 5px 10px;
+}
+
+#logs-new {
+    border-color: var(--accent-green);
+    background: rgba(63, 185, 80, 0.15);
+    color: var(--accent-green);
+}
+
+#logs-new:hover {
+    background: rgba(63, 185, 80, 0.25);
+    border-color: var(--accent-green);
+    color: var(--accent-green);
 }
 
 .toolbar-actions {
@@ -394,10 +430,37 @@ input::placeholder {
     margin: 0 2px 8px;
     color: var(--text-muted);
     font-size: 0.8em;
+    overflow-wrap: anywhere;
+}
+
+.logs-meta > span {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
 }
 
 .logs-meta .meta-warning {
     color: var(--accent-yellow);
+}
+
+.logs-meta .meta-filter {
+    color: var(--accent-blue);
+}
+
+.logs-meta .meta-filter-error {
+    color: var(--accent-red);
+}
+
+.logs-meta .meta-action.success {
+    color: var(--accent-green);
+}
+
+.logs-meta .meta-action.warning {
+    color: var(--accent-yellow);
+}
+
+.logs-meta .meta-action.error {
+    color: var(--accent-red);
 }
 
 .logs-error {
@@ -562,6 +625,23 @@ input::placeholder {
     overflow-wrap: anywhere;
 }
 
+.log-match {
+    padding: 0 1px;
+    border-radius: 2px;
+    background: rgba(210, 153, 34, 0.38);
+    color: inherit;
+}
+
+/* Colored level text keeps its original contrast; underline the match
+   instead of putting the yellow message-highlight fill behind it. */
+.log-level .log-match {
+    padding: 0;
+    background: transparent;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 2px;
+}
+
 .log-exc {
     display: block;
     margin: 5px 0 2px;
@@ -588,6 +668,133 @@ input::placeholder {
 .logs-error[hidden],
 .logs-gate-form .hint[hidden] {
     display: none;
+}
+
+/* ---- Filter builder dialog ------------------------------------------ */
+/* Uses the same confirm-dialog/info shell as the Console's "Backup reserve"
+   popup (440px max width, 24px padding, blue 30px info icon, 0.92em body).
+   The body layout below only adds the form controls inside that shell. */
+
+.confirm-dialog:not([open]) {
+    display: none;
+}
+
+.filter-dialog {
+    max-width: 440px;
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    /* The high-contrast logs table sits directly behind this dialog; the shared
+       0.8 card surface lets lines bleed through too visibly there. A denser fill
+       plus the same 10px blur as the log cards keeps the glass look while
+       matching the calm, solid appearance of the Console info popup. */
+    background: rgba(22, 27, 34, 0.92);
+    backdrop-filter: blur(10px);
+}
+
+.filter-dialog-body {
+    display: grid;
+    gap: 12px;
+    white-space: normal;
+}
+
+.filter-dialog-body p {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.filter-dialog-body .filter-dialog-note {
+    color: var(--accent-yellow);
+}
+
+.filter-dialog-body .filter-dialog-error {
+    color: var(--accent-red);
+}
+
+.filter-dialog-body [hidden] {
+    display: none;
+}
+
+.filter-field {
+    display: grid;
+    gap: 5px;
+}
+
+.filter-field > label {
+    color: var(--text-secondary);
+    font-size: 0.82em;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.filter-field input,
+.filter-field select {
+    width: 100%;
+    min-height: 35px;
+    padding: 8px 10px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 0.95em;
+    color-scheme: dark;
+}
+
+.filter-field input:focus:not(:focus-visible),
+.filter-field select:focus:not(:focus-visible) {
+    outline: none;
+}
+
+.filter-field input[aria-invalid="true"] {
+    border-color: var(--accent-red);
+    box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.3);
+}
+
+.filter-preview {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+}
+
+.filter-preview-label {
+    color: var(--text-secondary);
+    font-size: 0.82em;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.filter-preview code {
+    color: var(--text-primary);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.filter-actions {
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.filter-actions-spacer {
+    flex: 1;
+}
+
+.filter-dialog .control-btn.confirm-proceed:disabled:hover {
+    background: rgba(63, 185, 80, 0.15);
+}
+
+@media (max-width: 399px) {
+    .filter-actions {
+        justify-content: flex-start;
+    }
+
+    .filter-actions-spacer {
+        display: none;
+    }
 }
 
 @media (max-width: 900px) {
@@ -652,20 +859,13 @@ input::placeholder {
 
     .logs-table tbody tr.level-warning {
         background: rgba(210, 153, 34, 0.045);
-    }
-
-    .logs-table tbody tr.level-error,
-    .logs-table tbody tr.level-critical {
-        background: rgba(248, 81, 73, 0.06);
-    }
-
-    .logs-table tbody tr.level-warning {
         border-left: 3px solid var(--accent-yellow);
         padding-left: 7px;
     }
 
     .logs-table tbody tr.level-error,
     .logs-table tbody tr.level-critical {
+        background: rgba(248, 81, 73, 0.06);
         border-left: 3px solid var(--accent-red);
         padding-left: 7px;
     }
@@ -693,10 +893,19 @@ input::placeholder {
     .logs-table tbody td.log-logger {
         display: block;
         margin-top: 2px;
-        color: var(--text-muted);
+        color: var(--text-secondary);
         white-space: normal;
         overflow: visible;
+        overflow-wrap: anywhere;
         text-overflow: clip;
+    }
+
+    .logs-table tbody td.log-logger .log-match {
+        padding: 0;
+        background: transparent;
+        text-decoration: underline;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 2px;
     }
 
     .logs-table tbody td.log-message {

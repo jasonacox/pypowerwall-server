@@ -4,6 +4,16 @@
 
 ### [0.19.1] - Upcoming
 
+**Added:**
+- **Log viewer search, filtering and export improvements** - boolean text
+  search with highlighted matches (implicit AND plus uppercase AND/OR/NOT,
+  parentheses and quoted phrases; invalid filters keep the previous view and
+  show an error; reset button), a Filter builder dialog (All/Any include terms,
+  optional excludes, live preview, prefill for simple filters), copy/download of
+  the filtered view and a new-entry jump button when autoscroll is off. Filters
+  reset on logout; clearing the view remains local only (the server buffer is
+  unchanged).
+
 **Changed:**
 - **pypowerwall 0.28.5** - its changes are for TEDAPI bearer login, which the server
   doesn't use yet, and for the library's FleetAPI setup scripts. Existing setups work as

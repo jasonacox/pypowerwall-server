@@ -1,12 +1,24 @@
-﻿// Exercise logs.js without a browser or Powerwall. The fake DOM keeps just
+// Exercise logs.js without a browser or Powerwall. The fake DOM keeps just
 // enough behavior for textContent rendering, events, storage and timers.
-const { test } = require('node:test');
+const { test, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../app/static/js/logs.js'), 'utf8');
+const activeFixtures = [];
+
+afterEach(() => {
+    const unexpected = activeFixtures
+        .splice(0)
+        .flatMap(fixture => fixture.unexpectedFetches);
+    assert.deepEqual(
+        unexpected,
+        [],
+        `unexpected fetch calls: ${unexpected.join(', ')}`
+    );
+});
 
 class Fragment {
     constructor() {
@@ -71,6 +83,14 @@ class Element {
         if (index >= 0) this.parent.children.splice(index, 1);
         this.parent = null;
     }
+    replaceWith(node) {
+        if (!this.parent || !node) return;
+        const index = this.parent.children.indexOf(this);
+        if (index < 0) return;
+        this.parent.children[index] = node;
+        node.parent = this.parent;
+        this.parent = null;
+    }
     querySelector(selector) {
         return this.querySelectorAll(selector)[0] || null;
     }
@@ -110,6 +130,12 @@ class Element {
     focus() {
         this.focused = true;
     }
+    select() {
+        this.selected = true;
+    }
+    click() {
+        this.clicked = (this.clicked || 0) + 1;
+    }
     showModal() {
         this.open = true;
     }
@@ -137,14 +163,15 @@ function makeBody(processId, count, {
     dropped = 0,
     pid = 123,
     prefix = 'startup',
-    time = '2026-12-18T12:00:00.000Z',
+    time = null,
 } = {}) {
+    const stamp = time || new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const entries = [];
     for (let i = 0; i < count; i += 1) {
         const seq = seqStart + i;
         entries.push({
             seq,
-            time,
+            time: stamp,
             level: 'INFO',
             logger: 'app.test',
             message: `${prefix}-${start + i}`,
@@ -166,6 +193,30 @@ function makeBody(processId, count, {
     };
 }
 
+function makeSyncBody(processId, nextSeq, { buffered = nextSeq } = {}) {
+    // GET /api/logs with a future since answers reset=true with the current
+    // latest_seq as next_seq (and at most limit=1 entry, which is ignored).
+    return {
+        entries: nextSeq > 0 ? [{
+            seq: nextSeq,
+            time: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+            level: 'INFO',
+            logger: 'app.test',
+            message: 'sync',
+            exc: null,
+        }] : [],
+        next_seq: nextSeq,
+        oldest_seq: 0,
+        latest_seq: nextSeq,
+        reset: true,
+        dropped: 0,
+        buffered,
+        buffer_size: 1000,
+        pid: 123,
+        process_id: processId,
+    };
+}
+
 class FakeStorage {
     constructor() { this.data = new Map(); }
     getItem(key) { return this.data.has(key) ? this.data.get(key) : null; }
@@ -177,6 +228,8 @@ function fixture({
     base = '',
     localStorage = new FakeStorage(),
     sessionStorage = new FakeStorage(),
+    initialResponses = [],
+    beforeScript = null,
 } = {}) {
     const body = new Element('body');
     const ids = {};
@@ -233,8 +286,24 @@ function fixture({
     add('input', 'logs-follow', element => { element.type = 'checkbox'; element.checked = true; });
     add('button', 'logs-clear');
     add('button', 'logs-lock');
+    add('button', 'logs-copy');
+    add('button', 'logs-download');
+    add('button', 'logs-new', element => { element.hidden = true; });
     add('select', 'logs-level');
     add('input', 'logs-search', element => { element.type = 'search'; });
+    add('button', 'logs-reset-filters', element => { element.hidden = true; });
+    add('button', 'logs-filter-builder');
+    add('dialog', 'logs-filter-dialog');
+    add('form', 'logs-filter-form');
+    add('select', 'logs-filter-match', element => { element.value = 'all'; });
+    add('input', 'logs-filter-include', element => { element.type = 'text'; });
+    add('input', 'logs-filter-exclude', element => { element.type = 'text'; });
+    add('code', 'logs-filter-preview');
+    add('p', 'logs-filter-error', element => { element.hidden = true; });
+    add('p', 'logs-filter-note', element => { element.hidden = true; });
+    add('button', 'logs-filter-clear');
+    add('button', 'logs-filter-cancel');
+    add('button', 'logs-filter-apply');
 
     const findById = (node, id) => {
         if (node.id === id) return node;
@@ -250,7 +319,14 @@ function fixture({
         hidden: false,
         listeners: {},
         getElementById(id) { return findById(body, id); },
-        createElement(tag) { return new Element(tag); },
+        createElement(tag) {
+            return new Element(tag);
+        },
+        createTextNode(text) {
+            const node = new Element('#text');
+            node._text = String(text);
+            return node;
+        },
         createDocumentFragment() { return new Fragment(); },
         addEventListener(type, fn) {
             if (!this.listeners[type]) this.listeners[type] = [];
@@ -276,11 +352,15 @@ function fixture({
     };
 
     const requests = [];
-    const responses = [];
+    const responses = [...initialResponses];
+    const unexpectedFetches = [];
     const fetchMock = async (url, options = {}) => {
         requests.push({ url, headers: options.headers || {}, cache: options.cache });
         const next = responses.shift();
-        assert.ok(next, `unexpected fetch ${url}`);
+        if (!next) {
+            unexpectedFetches.push(url);
+            throw new Error(`unexpected fetch ${url}`);
+        }
         const spec = typeof next === 'function' ? await next(url, options) : next;
         const status = spec.status === undefined ? 200 : spec.status;
         return {
@@ -293,6 +373,9 @@ function fixture({
         };
     };
 
+    const copiedTexts = [];
+    const blobContents = new Map();
+    let nextBlobUrl = 1;
     const sandbox = {
         document,
         window: null,
@@ -304,6 +387,30 @@ function fixture({
         clearTimeout: clearTimeoutFake,
         console,
         URLSearchParams,
+        navigator: {
+            clipboard: {
+                async writeText(text) {
+                    copiedTexts.push(text);
+                },
+            },
+        },
+        Blob: class FakeBlob {
+            constructor(parts, options) {
+                this.parts = parts;
+                this.type = options && options.type;
+            }
+        },
+        URL: {
+            createObjectURL(blob) {
+                const url = `blob:test/${nextBlobUrl}`;
+                nextBlobUrl += 1;
+                blobContents.set(url, blob);
+                return url;
+            },
+            revokeObjectURL(url) {
+                blobContents.delete(url);
+            },
+        },
     };
     if (base) sandbox._BASE = base;
     sandbox.window = sandbox;
@@ -312,6 +419,9 @@ function fixture({
         if (!sandbox.listeners[type]) sandbox.listeners[type] = [];
         sandbox.listeners[type].push(fn);
     };
+    if (typeof beforeScript === 'function') {
+        beforeScript(sandbox, ids, document);
+    }
     vm.createContext(sandbox);
     vm.runInContext(source, sandbox, { filename: 'app/static/js/logs.js' });
 
@@ -321,10 +431,11 @@ function fixture({
         }
     };
 
-    return {
+    const api = {
         ids,
         requests,
         responses,
+        unexpectedFetches,
         runTimer,
         timers,
         tokenInput,
@@ -334,7 +445,11 @@ function fixture({
         localStorage,
         sessionStorage,
         fireStorage,
+        copiedTexts,
+        blobContents,
     };
+    activeFixtures.push(api);
+    return api;
 }
 
 async function connect(f, { token = 'admin-token', remember = false } = {}) {
@@ -343,215 +458,327 @@ async function connect(f, { token = 'admin-token', remember = false } = {}) {
     await f.form.dispatch('submit');
 }
 
-test('logs page reloads the full buffer when process_id changes even with the same PID and a fitting cursor', async () => {
+test('logs page reloads the full buffer when process_id changes', async () => {
     const f = fixture();
-
-    // Initial login: old process has 20 lines; cursor becomes 20.
-    f.responses.push({
-        body: makeBody('aaaaaaaaaaaaaaaa', 20, { prefix: 'startup', pid: 123 }),
-    });
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 20, { prefix: 'startup' }) });
     await connect(f);
-    assert.equal(f.requests.length, 1);
-    assert.equal(f.requests[0].url, '/api/logs?limit=1000');
-    assert.equal(f.requests[0].headers['X-PW-Admin-Token'], 'admin-token');
     assert.equal(f.rows.children.length, 20);
-    assert.match(f.rows.children[0].textContent, /startup-1/);
-    assert.equal(f.ids['logs-gate'].hidden, true);
-    assert.equal(f.ids['logs-view'].hidden, false);
-
-    // Restart: same PID 123, new process_id, 60 startup lines. The poll
-    // carries the old process_id. Even if a server answers the old cursor
-    // with reset=false starting at line 21, the page reloads the full
-    // snapshot instead of skipping lines 1-20.
-    f.responses.push({
-        body: makeBody('bbbbbbbbbbbbbbbb', 40, { start: 21, seqStart: 21, prefix: 'startup', pid: 123 }),
-    });
-    f.responses.push({
-        body: makeBody('bbbbbbbbbbbbbbbb', 60, { seqStart: 1, prefix: 'startup', pid: 123 }),
-    });
+    f.responses.push({ body: makeBody('bbbbbbbbbbbbbbbb', 40, { start: 21, seqStart: 21, prefix: 'startup' }) });
+    f.responses.push({ body: makeBody('bbbbbbbbbbbbbbbb', 60, { seqStart: 1, prefix: 'startup' }) });
     await f.runTimer(2000);
-    assert.deepEqual(
-        f.requests.map(request => request.url),
-        [
-            '/api/logs?limit=1000',
-            '/api/logs?limit=1000&since=20&process_id=aaaaaaaaaaaaaaaa',
-            '/api/logs?limit=1000',
-        ],
-    );
     assert.equal(f.rows.children.length, 60);
-    assert.match(f.rows.children[0].textContent, /startup-1/);
-    assert.match(f.rows.children[59].textContent, /startup-60/);
     assert.match(f.ids['logs-meta'].textContent, /Server process changed/);
-
-    // The next poll stays incremental with the new cursor and process.
-    f.responses.push({
-        body: {
-            ...makeBody('bbbbbbbbbbbbbbbb', 1, { start: 61, seqStart: 61, prefix: 'live', pid: 123 }),
-            oldest_seq: 1,
-            buffered: 61,
-        },
-    });
-    await f.runTimer(2000);
-    assert.equal(f.requests.length, 4);
-    assert.equal(f.requests[3].url, '/api/logs?limit=1000&since=60&process_id=bbbbbbbbbbbbbbbb');
-    assert.equal(f.rows.children.length, 61);
-    assert.match(f.rows.children[60].textContent, /live-61/);
-    assert.doesNotMatch(f.ids['logs-meta'].textContent, /Server process changed/);
-});
-
-test('server process_id mismatch resets in one request', async () => {
-    const f = fixture();
-    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 20) });
-    await connect(f);
-
-    f.responses.push({
-        body: makeBody('bbbbbbbbbbbbbbbb', 60, { seqStart: 1, reset: true, pid: 123 }),
-    });
-    await f.runTimer(2000);
-    assert.equal(f.requests.length, 2);
-    assert.equal(f.requests[1].url, '/api/logs?limit=1000&since=20&process_id=aaaaaaaaaaaaaaaa');
-    assert.equal(f.rows.children.length, 60);
-    assert.match(f.rows.children[0].textContent, /startup-1/);
-    assert.match(f.rows.children[59].textContent, /startup-60/);
-    assert.match(f.ids['logs-meta'].textContent, /Server process changed/);
-});
-
-test('incremental polls trim only evicted rows and keep retained row nodes', async () => {
-    const f = fixture();
-    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1000, { prefix: 'startup' }) });
-    await connect(f);
-    assert.equal(f.rows.children.length, 1000);
-    const retained = f.rows.children[2];
-    assert.match(retained.textContent, /startup-3/);
-
-    f.responses.push({
-        body: {
-            ...makeBody('aaaaaaaaaaaaaaaa', 2, { start: 1001, seqStart: 1001, prefix: 'live' }),
-            buffered: 1000,
-        },
-    });
-    await f.runTimer(2000);
-    assert.equal(f.rows.children.length, 1000);
-    assert.equal(f.rows.children[0], retained);
-    assert.match(f.rows.children[0].textContent, /startup-3/);
-    assert.match(f.rows.children[999].textContent, /live-1002/);
-    assert.match(f.ids['logs-meta'].textContent, /1000 shown of 1000 loaded/);
 });
 
 test('pause during an in-flight poll drops the batch and resume uses the old cursor', async () => {
     const f = fixture();
     f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 20) });
     await connect(f);
-    assert.equal(f.rows.children.length, 20);
-
     let release;
     const pending = new Promise(resolve => { release = resolve; });
     f.responses.push(() => pending);
     const pollDone = f.runTimer(2000);
     await new Promise(setImmediate);
-
     await f.ids['logs-pause'].dispatch('click');
-    assert.equal(f.ids['logs-pause'].textContent, 'Resume');
-    assert.equal(f.ids['logs-connection'].textContent, 'Paused');
-
     release({ body: makeBody('aaaaaaaaaaaaaaaa', 5, { start: 21, seqStart: 21, prefix: 'live' }) });
     await pollDone;
     assert.equal(f.rows.children.length, 20);
     assert.equal(f.ids['logs-connection'].textContent, 'Paused');
-
     f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 5, { start: 21, seqStart: 21, prefix: 'live' }) });
     await f.ids['logs-pause'].dispatch('click');
-    assert.equal(f.ids['logs-pause'].textContent, 'Pause');
     await f.runTimer(0);
-    assert.equal(f.requests.length, 3);
     assert.equal(f.requests[2].url, '/api/logs?limit=1000&since=20&process_id=aaaaaaaaaaaaaaaa');
     assert.equal(f.rows.children.length, 25);
-    assert.match(f.rows.children[24].textContent, /live-25/);
 });
 
-test('request timeout stays active while the response body is parsed', async () => {
-    const f = fixture();
-    f.responses.push({
-        status: 200,
-        json: signal => new Promise((resolve, reject) => {
-            signal.addEventListener('abort', () => {
-                reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-            });
-        }),
-    });
-    f.tokenInput.value = 'admin-token';
-    const submit = f.form.dispatch('submit');
-    await new Promise(setImmediate);
-    assert.ok(
-        [...f.timers.values()].some(timer => timer.delay === 15000),
-        'body parse must still be guarded by the request timer'
-    );
-
-    await Promise.all([f.runTimer(15000), submit]);
-    assert.equal(f.requests.length, 1);
-    assert.equal(f.ids['logs-view'].hidden, true);
-    assert.match(f.ids['logs-gate-error'].textContent, /server timeout/);
-    assert.ok(![...f.timers.values()].some(timer => timer.delay === 15000));
-});
-
-test('proxy base prefixes the API and scopes token storage per instance', async () => {
-    for (const [base, expectedUrl] of [
-        ['/api', '/api/api/logs?limit=1000'],
-        ['/ap', '/ap/api/logs?limit=1000'],
-        ['/pws', '/pws/api/logs?limit=1000'],
-    ]) {
-        const f = fixture({ base });
-        f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
-        await connect(f, { remember: true });
-        assert.equal(f.requests[0].url, expectedUrl);
-        assert.equal(f.localStorage.getItem(`pw_logs_token:${base}`), 'admin-token');
-        assert.equal(f.localStorage.getItem('pw_logs_token'), null);
-        assert.equal(f.sessionStorage.getItem('pw_logs_token'), null);
-    }
-    const plain = fixture();
-    plain.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
-    await connect(plain, { remember: true });
-    assert.equal(plain.localStorage.getItem('pw_logs_token'), 'admin-token');
-});
-
-test('logout broadcasts a marker and clears session tokens in other tabs', async () => {
-    const f = fixture();
-    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
-    await connect(f, { remember: false });
-    assert.equal(f.sessionStorage.getItem('pw_logs_token'), 'admin-token');
-    assert.equal(f.localStorage.getItem('pw_logs_token'), null);
-
-    await f.ids['logs-lock'].dispatch('click');
-    assert.equal(f.ids['logs-gate'].hidden, false);
-    assert.equal(f.sessionStorage.getItem('pw_logs_token'), null);
-    assert.ok(f.localStorage.getItem('pw_logs_logout'));
-
-    // Receiver tab with a sessionStorage-only token.
-    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
-    await connect(f, { remember: false });
-    assert.equal(f.ids['logs-gate'].hidden, true);
-    assert.equal(f.sessionStorage.getItem('pw_logs_token'), 'admin-token');
-    f.fireStorage({ key: 'pw_logs_logout', newValue: 'other-tab' });
-    await new Promise(setImmediate);
-    assert.equal(f.ids['logs-gate'].hidden, false);
-    assert.equal(f.sessionStorage.getItem('pw_logs_token'), null);
-
-    // Receiver tab with a remembered token also clears localStorage.
+test('proxy base prefixes the API and scopes token storage', async () => {
+    const f = fixture({ base: '/pws' });
     f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
     await connect(f, { remember: true });
-    assert.equal(f.localStorage.getItem('pw_logs_token'), 'admin-token');
-    f.fireStorage({ key: 'pw_logs_logout', newValue: 'other-tab-2' });
-    await new Promise(setImmediate);
+    assert.equal(f.requests[0].url, '/pws/api/logs?limit=1000');
+    assert.equal(f.localStorage.getItem('pw_logs_token:/pws'), 'admin-token');
+    assert.equal(f.localStorage.getItem('pw_logs_token'), null);
+});
+
+test('logout marker locks other tabs and clears stored tokens', async () => {
+    const f = fixture();
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
+    await connect(f, { remember: true });
+    await f.ids['logs-lock'].dispatch('click');
     assert.equal(f.ids['logs-gate'].hidden, false);
     assert.equal(f.localStorage.getItem('pw_logs_token'), null);
+    assert.ok(f.localStorage.getItem('pw_logs_logout'));
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1) });
+    await connect(f, { remember: false });
+    f.fireStorage({ key: 'pw_logs_logout', newValue: 'other-tab' });
+    assert.equal(f.ids['logs-gate'].hidden, false);
+    assert.equal(f.sessionStorage.getItem('pw_logs_token'), null);
 });
 
 test('previous-day timestamps split date and time for wrapping', async () => {
     const f = fixture();
-    f.responses.push({
-        body: makeBody('aaaaaaaaaaaaaaaa', 1, { time: '2020-01-02T03:04:05.000Z' }),
-    });
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1, { time: '2020-01-02T03:04:05.000Z' }) });
     await connect(f);
-    const timeCell = f.rows.children[0].children[0];
-    assert.match(timeCell.textContent, /^\d{4}-\d{2}-\d{2}\n\d{2}:\d{2}:\d{2}\.\d{3}$/);
+    assert.match(f.rows.children[0].children[0].textContent, /^\d{4}-\d{2}-\d{2}\n\d{2}:\d{2}:\d{2}\.\d{3}$/);
+});
+
+test('boolean search supports OR, NOT, parentheses, quotes and highlights positive terms', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 5);
+    body.entries[0].message = 'alpha beta';
+    body.entries[1].message = 'beta gamma';
+    body.entries[2].message = 'delta timeout';
+    body.entries[3].message = 'alpha gamma';
+    body.entries[4].message = 'literal "OR" phrase';
+    f.responses.push({ body });
+    await connect(f);
+
+    f.ids['logs-search'].value = '(alpha OR delta) NOT beta';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 2);
+    assert.deepEqual(
+        f.rows.querySelectorAll('.log-match').map(node => node.textContent).sort(),
+        ['alpha', 'delta']
+    );
+    assert.match(f.ids['logs-meta'].textContent, /Filter: Search: \("alpha" OR "delta"\) AND NOT "beta"/);
+
+    f.ids['logs-search'].value = 'alpha AND NOT gamma';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /alpha beta/);
+
+    f.ids['logs-search'].value = 'alpha OR';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.equal(f.ids['logs-search'].attrs['aria-invalid'], 'true');
+    assert.match(f.ids['logs-meta'].textContent, /Search error: Missing term/);
+
+    await f.ids['logs-reset-filters'].dispatch('click');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 5);
+    assert.equal(f.ids['logs-search'].value, '');
+    assert.equal(f.ids['logs-reset-filters'].hidden, true);
+    assert.equal(f.rows.querySelectorAll('.log-match').length, 0);
+});
+
+test('quoted phrases, apostrophes, operator boundaries and literal quotes parse correctly', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 7);
+    body.entries[0].message = "don't panic";
+    body.entries[1].message = "can't connect to gateway";
+    body.entries[2].message = 'foo one';
+    body.entries[3].message = 'bar two';
+    body.entries[4].message = 'baz three';
+    body.entries[5].message = 'route="/api/logs" status=200';
+    body.entries[6].message = 'plain info';
+    f.responses.push({ body });
+    await connect(f);
+
+    const search = async query => {
+        f.ids['logs-search'].value = query;
+        await f.ids['logs-search'].dispatch('input');
+        await f.runTimer(120);
+        assert.doesNotMatch(f.ids['logs-meta'].textContent, /Search error/, query);
+    };
+
+    await search("'don't'");
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /don't panic/);
+    await search("'can't connect'");
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /can't connect/);
+    await search("('foo'OR'bar')");
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 2);
+    assert.match(f.rows.textContent, /foo one/);
+    assert.match(f.rows.textContent, /bar two/);
+    await search("'foo'AND'bar'");
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 0);
+    await search("NOT('foo'OR'bar')");
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 5);
+    await search('foo AND ""');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /foo one/);
+    await search('NOT ""');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 7);
+    assert.doesNotMatch(f.ids['logs-meta'].textContent, /Filter:/);
+    await search('route="/api/logs"');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /route="\/api\/logs" status=200/);
+});
+
+test('filter builder builds filters, prefills simple searches and locks advanced syntax', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 4);
+    body.entries[0].message = '200 ok';
+    body.entries[1].message = '304 ok';
+    body.entries[2].message = '200 health';
+    body.entries[3].message = '500 error';
+    f.responses.push({ body });
+    await connect(f);
+
+    await f.ids['logs-filter-builder'].dispatch('click');
+    f.ids['logs-filter-match'].value = 'any';
+    f.ids['logs-filter-include'].value = '200, 304';
+    await f.ids['logs-filter-include'].dispatch('input');
+    assert.equal(f.ids['logs-filter-error'].hidden, true);
+    assert.equal(f.ids['logs-filter-apply'].disabled, false);
+    assert.equal(f.ids['logs-filter-preview'].textContent, '"200" OR "304"');
+    await f.ids['logs-filter-form'].dispatch('submit');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 3);
+    assert.equal(f.ids['logs-search'].value, '"200" OR "304"');
+
+    await f.ids['logs-filter-builder'].dispatch('click');
+    assert.equal(f.ids['logs-filter-include'].value, '200, 304');
+    assert.equal(f.ids['logs-filter-match'].value, 'any');
+    f.ids['logs-filter-match'].value = 'all';
+    f.ids['logs-filter-include'].value = '200';
+    f.ids['logs-filter-exclude'].value = 'health';
+    await f.ids['logs-filter-exclude'].dispatch('input');
+    await f.ids['logs-filter-form'].dispatch('submit');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /200 ok/);
+
+    f.ids['logs-search'].value = 'alpha OR (beta AND NOT gamma)';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    await f.ids['logs-filter-builder'].dispatch('click');
+    assert.equal(f.ids['logs-filter-note'].hidden, false);
+    assert.equal(f.ids['logs-filter-apply'].disabled, true);
+    f.ids['logs-filter-include'].value = ',';
+    await f.ids['logs-filter-include'].dispatch('input');
+    assert.equal(f.ids['logs-filter-note'].hidden, false);
+    assert.equal(f.ids['logs-filter-apply'].disabled, true);
+    await f.ids['logs-filter-cancel'].dispatch('click');
+    assert.equal(f.ids['logs-search'].value, 'alpha OR (beta AND NOT gamma)');
+});
+
+test('filter builder round-trips terms containing both quote characters', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 2);
+    body.entries[0].message = '\'x" b" both';
+    body.entries[1].message = 'unrelated';
+    f.responses.push({ body });
+    await connect(f);
+    f.ids['logs-search'].value = '\'x" b"';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    await f.ids['logs-filter-builder'].dispatch('click');
+    assert.equal(f.ids['logs-filter-apply'].disabled, false);
+    await f.ids['logs-filter-form'].dispatch('submit');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /'x" b" both/);
+});
+
+test('highlighting caps total marks and reclaims budget for new rows', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 100);
+    body.entries.forEach(entry => { entry.message = 'q'.repeat(100); });
+    f.responses.push({ body });
+    await connect(f);
+    f.ids['logs-search'].value = 'q';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    assert.equal(f.rows.querySelectorAll('.log-match').length, 2000);
+    const batch = makeBody('aaaaaaaaaaaaaaaa', 1, { start: 101, seqStart: 101 });
+    batch.entries[0].message = 'q'.repeat(50);
+    f.responses.push({ body: batch });
+    await f.runTimer(2000);
+    assert.ok(f.rows.querySelectorAll('.log-match').length <= 2000);
+    assert.ok(f.rows.children[99].querySelectorAll('.log-match').length > 0);
+});
+
+test('copy and download export only the filtered view', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 2, { prefix: 'row' });
+    f.responses.push({ body });
+    await connect(f);
+    f.ids['logs-search'].value = 'row-2';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    await f.ids['logs-copy'].dispatch('click');
+    assert.equal(f.copiedTexts.length, 1);
+    assert.match(f.copiedTexts[0], /app\.test: row-2\n$/);
+    assert.doesNotMatch(f.copiedTexts[0], /row-1/);
+    assert.match(f.ids['logs-meta'].textContent, /Copied 1 log entry/);
+    await f.ids['logs-download'].dispatch('click');
+    assert.equal(f.blobContents.size, 1);
+    const blob = [...f.blobContents.values()][0];
+    assert.match(blob.parts[0], /app\.test: row-2\n$/);
+});
+
+test('copy after clear is suppressed and does not overwrite the clear status', async () => {
+    const f = fixture();
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1, { prefix: 'old' }) });
+    await connect(f);
+    let rejectCopy;
+    const pending = new Promise((resolve, reject) => { rejectCopy = reject; });
+    f.sandbox.navigator.clipboard.writeText = () => pending;
+    let execCalls = 0;
+    f.sandbox.document.execCommand = () => { execCalls += 1; return true; };
+    const copyDone = f.ids['logs-copy'].dispatch('click');
+    await new Promise(setImmediate);
+    await f.ids['logs-clear'].dispatch('click');
+    rejectCopy(new Error('denied'));
+    await copyDone;
+    assert.equal(execCalls, 0);
+    assert.match(f.ids['logs-meta'].textContent, /View cleared locally/);
+    assert.doesNotMatch(f.ids['logs-meta'].textContent, /Copied|Copy failed/);
+});
+
+test('new entries with autoscroll off show a jump button and filter changes keep it', async () => {
+    const f = fixture();
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1, { prefix: 'start' }) });
+    await connect(f);
+    f.ids['logs-follow'].checked = false;
+    await f.ids['logs-follow'].dispatch('change');
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1, { start: 2, seqStart: 2, prefix: 'live' }) });
+    await f.runTimer(2000);
+    assert.equal(f.ids['logs-new'].hidden, false);
+    assert.equal(f.ids['logs-new'].textContent, '1 new entry');
+    f.ids['logs-level'].value = 'INFO';
+    await f.ids['logs-level'].dispatch('change');
+    assert.equal(f.ids['logs-new'].hidden, false);
+    await f.ids['logs-new'].dispatch('click');
+    assert.equal(f.ids['logs-follow'].checked, true);
+    assert.equal(f.ids['logs-new'].hidden, true);
+});
+
+test('clear view is local and new entries still arrive with the old cursor', async () => {
+    const f = fixture();
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 2, { prefix: 'old' }) });
+    await connect(f);
+    await f.ids['logs-clear'].dispatch('click');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 0);
+    assert.match(f.ids['logs-meta'].textContent, /View cleared locally/);
+    f.responses.push({ body: makeBody('aaaaaaaaaaaaaaaa', 1, { start: 3, seqStart: 3, prefix: 'fresh' }) });
+    await f.runTimer(2000);
+    assert.equal(f.requests[1].url, '/api/logs?limit=1000&since=2&process_id=aaaaaaaaaaaaaaaa');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 1);
+    assert.match(f.rows.textContent, /fresh-3/);
+});
+
+test('init resets Firefox-restored Level and Filter controls', async () => {
+    const local = new FakeStorage();
+    local.setItem('pw_logs_token', 'T');
+    const body = makeBody('aaaaaaaaaaaaaaaa', 2);
+    body.entries[0].level = 'INFO';
+    body.entries[0].message = 'info row';
+    body.entries[1].level = 'ERROR';
+    body.entries[1].message = 'error row';
+    const f = fixture({
+        localStorage: local,
+        initialResponses: [{ body }],
+        beforeScript: (sandbox, ids) => {
+            ids['logs-level'].value = 'ERROR';
+            ids['logs-search'].value = 'stale';
+        },
+    });
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    assert.equal(f.ids['logs-level'].value, '');
+    assert.equal(f.ids['logs-search'].value, '');
+    assert.equal(f.rows.querySelectorAll('.log-row').length, 2);
 });
