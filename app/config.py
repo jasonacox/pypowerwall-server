@@ -109,7 +109,8 @@ Environment Variables (Proxy Compatible):
                                history request (default: 15, minimum: 1)
         PW_NEG_SOLAR         - Allow negative solar values "yes"/"no" (default: "yes")
         PW_RSA_KEY_PATH      - Path to RSA-4096 private key PEM for TEDAPI v1r LAN access (default: none)
-        PW_WIFI_HOST         - WiFi host IP for TEDAPI v1r WiFi fallback (default: none)
+        PW_WIFI_HOST         - WiFi TEDAPI host (gateway WiFi AP or transparent bridge LAN address)
+                               for v1r follower/LAN fallback and hybrid TEDAPI (default: none)
         PW_TEDAPI_AUTH_MODE  - TEDAPI login: "basic" (default) or "bearer" (wired LAN
                                on solar-only gateways; not Powerwall 2 or 3)
         PW_TEDAPI_API_VERSION - TEDAPI query set: "V2024_06" (default) or "V2026_06"
@@ -339,7 +340,7 @@ class GatewayConfig(BaseModel):
     rsa_key_path: Optional[str] = (
         None  # Path to RSA-4096 private key PEM for v1r LAN TEDAPI access
     )
-    wifi_host: Optional[str] = None  # WiFi host IP for TEDAPI v1r WiFi fallback
+    wifi_host: Optional[str] = None  # WiFi TEDAPI host for v1r follower/LAN fallback and hybrid TEDAPI
     # None = use PW_TEDAPI_AUTH_MODE / PW_TEDAPI_API_VERSION. Checked at gateway
     # registration, so a typo falls back with a warning instead of dropping the gateway.
     tedapi_auth_mode: Optional[str] = None  # "basic" | "bearer"

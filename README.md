@@ -57,7 +57,7 @@ Not sure which mode to run? Pick the row that matches your setup — then follow
 
 | Mode | Use when | Required settings | Data | Control |
 |------|----------|-------------------|------|---------|
-| **TEDAPI** *(default)* | You can reach the gateway from your local network (`192.168.91.1`) | `PW_HOST` + `PW_GW_PWD` | Full local metrics — power flows, vitals, strings, per-Powerwall detail | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control |
+| **TEDAPI** *(default)* | You can reach the gateway from your local network (`192.168.91.1`, or via a bridge with `PW_WIFI_HOST`) | `PW_HOST` + `PW_GW_PWD` (hybrid: add `PW_PASSWORD` + `PW_WIFI_HOST`) | Full local metrics — power flows, vitals, strings, per-Powerwall detail | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control |
 | **TEDAPI v1r** | Same, but connecting over wired LAN with a registered RSA key | `PW_HOST` + `PW_GW_PWD` + `PW_RSA_KEY_PATH` (add `PW_WIFI_HOST` for follower Powerwall data) | Full local metrics | Authenticated local islanding with `PW_CONTROL_SECRET`; add `PW_EMAIL` + `PW_AUTH_PATH` for other hybrid cloud control |
 | **Basic LAN** *(Powerwall 3)* | PW3 reachable on its wired vendor subnet — no gateway password or RSA key needed | `PW_HOST` + `PW_PASSWORD` (customer password = last 5 chars of the gateway password) | Core metrics only — power flows, battery SoC, grid status | Add `PW_EMAIL` + `PW_AUTH_PATH` + `PW_CONTROL_SECRET` for hybrid cloud control (local reads + cloud writes) |
 | **Cloud** | No local network access to the system | `PW_EMAIL` + `PW_AUTH_PATH` (one-time `python -m pypowerwall setup`) | Standard cloud metrics | Yes |
@@ -80,6 +80,8 @@ docker run -d \
   -v pws-data:/data \
   jasonacox/pypowerwall-server
 ```
+
+> **Note:** For **hybrid TEDAPI over a WiFi bridge** (Powerwall 2/+), set `PW_HOST` to the gateway's LAN/local-API address, `PW_PASSWORD` (customer password) and `PW_GW_PWD` without an RSA key, and `PW_WIFI_HOST` to the gateway's WiFi address or the LAN address of a transparent bridge forwarding to `192.168.91.1:443`.
 
 #### TEDAPI v1r Mode (RSA Key Auth)
 ```bash
@@ -518,16 +520,17 @@ gateways:
 
 **TEDAPI connection modes:**
 - `host` + `gw_pwd` → TEDAPI (standard, uses gateway Wi-Fi password)
+- `host` + `gw_pwd` + `password` (no `rsa_key_path`) → hybrid TEDAPI (customer API + TEDAPI); TEDAPI uses `192.168.91.1` when `host` is that address, or `wifi_host` when set (e.g. a transparent bridge forwarding to `192.168.91.1:443`)
 - `host` + `gw_pwd` + `rsa_key_path` → TEDAPI v1r (RSA-4096 encrypted channel + customer password from gw_pwd; shown as "TEDAPI v1r" in console)
 - `host` + `gw_pwd` + `tedapi_auth_mode: bearer` + `tedapi_api_version: V2026_06` → TEDAPI over the wired LAN on a solar-only gateway, not a Powerwall 2 or 3 (shown as "TEDAPI (bearer)" in console)
-- `wifi_host` → the gateway's WiFi access point for v1r mode (normally `192.168.91.1`; not set by default). Needed to see follower Powerwalls, and used as the fallback if the wired LAN goes down
+- `wifi_host` → the gateway's WiFi access point for v1r mode (normally `192.168.91.1`; not set by default). Needed to see follower Powerwalls, and used as the fallback if the wired LAN goes down. For hybrid TEDAPI, it supplies the TEDAPI address when `host` is the gateway LAN/local-API address (e.g. a transparent bridge forwarding to `192.168.91.1:443`)
 
 **Optional fields:**
 - `port`: Non-standard HTTPS port (e.g. `8443`) — use when the gateway is behind a travel router that forwards a custom port to `192.168.91.1:443`
 - `type`: Gateway device type — `powerwall` (default, has batteries) or `inverter` (solar-only; suppresses battery panels in the console)
 - `rsa_key_path`: RSA-4096 private key PEM path for TEDAPI v1r LAN authentication (requires `gw_pwd` — see above)
 - `tedapi_auth_mode` / `tedapi_api_version`: override `PW_TEDAPI_AUTH_MODE` / `PW_TEDAPI_API_VERSION` for this gateway, so a Powerwall on v1r and an inverter on bearer can share one server. If the Powerwall gateway already measures that inverter, the all-gateway totals (Console and `/api/aggregate`) count its solar twice
-- `wifi_host`: the gateway's WiFi access point for TEDAPI v1r (normally `192.168.91.1`, or the address that forwards to it, e.g. behind a travel router; not set by default). Follower Powerwalls are queried over it
+- `wifi_host`: the gateway's WiFi access point for TEDAPI v1r (normally `192.168.91.1`, or the address that forwards to it, e.g. behind a travel router; not set by default). Follower Powerwalls are queried over it. Also used as the TEDAPI address for hybrid mode when `host` is the gateway LAN/local-API address (e.g. a transparent bridge forwarding to `192.168.91.1:443`)
 
 ### HTTPS (optional)
 
