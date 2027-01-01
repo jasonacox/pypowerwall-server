@@ -2,9 +2,17 @@
 
 ## Version History
 
-### [0.19.1] - Upcoming
+### [0.20.0] - Upcoming
 
 **Added:**
+- **TEDAPI bearer login for solar-only gateways** - a Tesla inverter without a
+  Powerwall can now be read over the wired LAN: set `PW_TEDAPI_AUTH_MODE=bearer` and
+  `PW_TEDAPI_API_VERSION=V2026_06`, or `tedapi_auth_mode` and `tedapi_api_version` for
+  one gateway. The proxy already had both variables; the server ignored them, so remove
+  `bearer` from your settings if you moved a Powerwall 2 or 3 over from the proxy with
+  it. `/stats` shows what each gateway uses, and the defaults are unchanged. Thanks
+  @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
+  server! (#109, #248)
 - **Log viewer search, filtering and export improvements** - boolean text
   search with highlighted matches (implicit AND plus uppercase AND/OR/NOT,
   parentheses and quoted phrases; invalid filters keep the previous view and
@@ -13,6 +21,11 @@
   the filtered view and a new-entry jump button when autoscroll is off. Filters
   reset on logout; clearing the view remains local only (the server buffer is
   unchanged).
+
+### [0.19.1] - 2026-12-29
+
+Brings back missing Powerwall 2 values on gateways with older firmware, and moves to
+pypowerwall 0.28.5.
 
 **Changed:**
 - **pypowerwall 0.28.5** - its changes are for TEDAPI bearer login, which the server

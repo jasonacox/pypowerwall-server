@@ -250,6 +250,15 @@ PW_FAILOVER=yes                                   # "no" pins the configured tra
 PW_TIMEZONE=America/Los_Angeles
 ```
 
+**Single Gateway Mode (TEDAPI bearer — solar-only gateway on the wired LAN):**
+```bash
+PW_HOST=192.168.1.60                 # Tesla inverter's wired LAN IP
+PW_GW_PWD=your_gateway_password
+PW_TEDAPI_AUTH_MODE=bearer           # solar-only gateways; a Powerwall 2 or 3 needs v1r (above)
+PW_TEDAPI_API_VERSION=V2026_06
+PW_TIMEZONE=America/Los_Angeles
+```
+
 **Single Gateway Mode (With Cloud Control):**
 ```bash
 PW_HOST=192.168.91.1
@@ -522,12 +531,14 @@ gateways:
 **TEDAPI connection modes:**
 - `host` + `gw_pwd` → TEDAPI (standard, uses gateway Wi-Fi password)
 - `host` + `gw_pwd` + `rsa_key_path` → TEDAPI v1r (RSA-4096 encrypted channel + customer password from gw_pwd; shown as "TEDAPI v1r" in console)
+- `host` + `gw_pwd` + `tedapi_auth_mode: bearer` + `tedapi_api_version: V2026_06` → TEDAPI over the wired LAN on a solar-only gateway, not a Powerwall 2 or 3 (shown as "TEDAPI (bearer)" in console)
 - `wifi_host` → the gateway's WiFi access point for v1r mode (normally `192.168.91.1`; not set by default). Needed to see follower Powerwalls, and used as the fallback if the wired LAN goes down
 
 **Optional fields:**
 - `port`: Non-standard HTTPS port (e.g. `8443`) — use when the gateway is behind a travel router that forwards a custom port to `192.168.91.1:443`
 - `type`: Gateway device type — `powerwall` (default, has batteries) or `inverter` (solar-only; suppresses battery panels in the console)
 - `rsa_key_path`: RSA-4096 private key PEM path for TEDAPI v1r LAN authentication (requires `gw_pwd` — see above)
+- `tedapi_auth_mode` / `tedapi_api_version`: override `PW_TEDAPI_AUTH_MODE` / `PW_TEDAPI_API_VERSION` for this gateway, so a Powerwall on v1r and an inverter on bearer can share one server. If the Powerwall gateway already measures that inverter, the all-gateway totals (Console and `/api/aggregate`) count its solar twice
 - `wifi_host`: the gateway's WiFi access point for TEDAPI v1r (normally `192.168.91.1`, or the address that forwards to it, e.g. behind a travel router; not set by default). Follower Powerwalls are queried over it
 
 ### HTTPS (optional)
