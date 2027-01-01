@@ -27,9 +27,8 @@
     const MAX_FILTER_TOKENS = 300;
     const MAX_FILTER_DEPTH = 32;
     const MAX_BUILDER_TERMS = 100;
-    const MAX_HIGHLIGHT_MARKS = 50;
-    const MAX_HIGHLIGHT_ROW_MARKS = MAX_HIGHLIGHT_MARKS * 4;
-    const MAX_HIGHLIGHT_MARKS_TOTAL = 2000;
+    // 10 marks per row bounds the 1,000-entry view at 10,000 marks.
+    const MAX_HIGHLIGHT_MARKS_PER_ROW = 10;
     const LEVEL_RANK = {
         DEBUG: 10,
         INFO: 20,
@@ -61,9 +60,6 @@
         searchTimer: null,
         highlightPattern: null,
         highlightLowerTerms: [],
-        highlightBudget: MAX_HIGHLIGHT_MARKS_TOTAL,
-        markedRows: [],
-        reclaimedRows: [],
         builderAdvancedLocked: false,
         builderStartedAdvanced: false,
         builderLockNote: '',
@@ -894,9 +890,6 @@
 
     function collectHighlightRanges(value, cellLimit) {
         const ranges = [];
-        if (!state.highlightPattern || !value || cellLimit <= 0) {
-            return ranges;
-        }
         if (!textHasHighlightTerm(value)) return ranges;
         if (/[^\x00-\x7F]/.test(value)) {
             const lower = foldCase(value);
@@ -957,42 +950,29 @@
         return ranges;
     }
 
-    function collectEntryHighlightRanges(entry, totalLimit) {
-        const limit = totalLimit === undefined
-            ? MAX_HIGHLIGHT_ROW_MARKS
-            : totalLimit;
+    function collectEntryHighlightRanges(entry) {
         const byField = [[], [], [], []];
-        if (!state.highlightPattern || limit <= 0) return byField;
+        if (!state.highlightPattern) return byField;
         const fields = [entry.level, entry.logger, entry.message, entry.exc];
-        let used = 0;
-        for (let i = 0; i < fields.length; i += 1) {
-            const remaining = Math.min(MAX_HIGHLIGHT_MARKS, limit - used);
-            if (remaining <= 0) break;
+        let remaining = MAX_HIGHLIGHT_MARKS_PER_ROW;
+        for (let i = 0; i < fields.length && remaining > 0; i += 1) {
             const value = String(fields[i] || '');
             if (!value) continue;
             const ranges = collectHighlightRanges(value, remaining);
             byField[i] = ranges;
-            used += ranges.length;
+            remaining -= ranges.length;
         }
         return byField;
     }
 
-    function countEntryHighlights(byField) {
-        let total = 0;
-        for (const ranges of byField) total += ranges.length;
-        return total;
-    }
-
     function appendHighlightedRanges(parent, text, ranges) {
         const value = String(text || '');
-        if (!ranges || !ranges.length || state.highlightBudget <= 0) {
+        if (!ranges.length) {
             parent.textContent = value;
             return;
         }
-        const limit = Math.min(ranges.length, state.highlightBudget);
         let last = 0;
-        for (let i = 0; i < limit; i += 1) {
-            const range = ranges[i];
+        for (const range of ranges) {
             if (range.start > last) {
                 parent.appendChild(
                     document.createTextNode(value.slice(last, range.start))
@@ -1002,7 +982,6 @@
             mark.className = 'log-match';
             mark.textContent = value.slice(range.start, range.end);
             parent.appendChild(mark);
-            state.highlightBudget -= 1;
             last = range.end;
         }
         if (last < value.length) {
@@ -1384,18 +1363,11 @@
         list.scrollTop = list.scrollHeight;
     }
 
-    function makeRow(entry, allowHighlight = true, preparedRanges = null) {
+    function makeRow(entry) {
         const row = document.createElement('tr');
         row.className = `log-row level-${String(entry.level || '').toLowerCase()}`;
         row.dataset.seq = String(entry.seq);
-        row._logEntry = entry;
-        const highlight = Boolean(allowHighlight && state.highlightPattern);
-        const rangesByField = highlight
-            ? (preparedRanges || collectEntryHighlightRanges(
-                entry,
-                Math.min(MAX_HIGHLIGHT_ROW_MARKS, state.highlightBudget)
-            ))
-            : null;
+        const rangesByField = collectEntryHighlightRanges(entry);
 
         const time = document.createElement('td');
         time.className = 'log-time';
@@ -1404,79 +1376,25 @@
 
         const level = document.createElement('td');
         level.className = 'log-level';
-        appendHighlightedRanges(
-            level, entry.level || '', rangesByField ? rangesByField[0] : null
-        );
+        appendHighlightedRanges(level, entry.level || '', rangesByField[0]);
 
         const logger = document.createElement('td');
         logger.className = 'log-logger';
-        appendHighlightedRanges(
-            logger, entry.logger || '', rangesByField ? rangesByField[1] : null
-        );
+        appendHighlightedRanges(logger, entry.logger || '', rangesByField[1]);
         logger.title = entry.logger || '';
 
         const message = document.createElement('td');
         message.className = 'log-message';
-        appendHighlightedRanges(
-            message, entry.message || '', rangesByField ? rangesByField[2] : null
-        );
+        appendHighlightedRanges(message, entry.message || '', rangesByField[2]);
         if (entry.exc) {
             const exc = document.createElement('pre');
             exc.className = 'log-exc';
-            appendHighlightedRanges(
-                exc, entry.exc, rangesByField ? rangesByField[3] : null
-            );
+            appendHighlightedRanges(exc, entry.exc, rangesByField[3]);
             message.appendChild(exc);
         }
 
         row.append(time, level, logger, message);
         return row;
-    }
-
-    function rowHasMarks(row) {
-        return Boolean(
-            row && row.querySelectorAll
-            && row.querySelectorAll('.log-match').length > 0
-        );
-    }
-
-    function rowInDom(row) {
-        return Boolean(row && (row.parentNode || row.parent));
-    }
-
-    function reclaimHighlights(target) {
-        if (state.highlightBudget >= target) return;
-        while (state.highlightBudget < target && state.markedRows.length) {
-            const row = state.markedRows.shift();
-            if (!rowInDom(row) || !row.querySelectorAll
-                || typeof row.replaceWith !== 'function') {
-                continue;
-            }
-            const markCount = row.querySelectorAll('.log-match').length;
-            const replacement = makeRow(row._logEntry, false);
-            row.replaceWith(replacement);
-            state.reclaimedRows.push(replacement);
-            state.highlightBudget = Math.min(
-                MAX_HIGHLIGHT_MARKS_TOTAL,
-                state.highlightBudget + markCount
-            );
-        }
-    }
-
-    function refillReclaimedRows() {
-        if (!state.highlightPattern) {
-            state.reclaimedRows = [];
-            return;
-        }
-        while (state.highlightBudget > 0 && state.reclaimedRows.length) {
-            const row = state.reclaimedRows.pop();
-            if (!rowInDom(row)) continue;
-            const replacement = makeRow(row._logEntry);
-            row.replaceWith(replacement);
-            if (rowHasMarks(replacement)) {
-                state.markedRows.unshift(replacement);
-            }
-        }
     }
 
     function emptyMessage() {
@@ -1487,19 +1405,11 @@
     function renderAll() {
         const rows = $('logs-rows');
         rows.textContent = '';
-        state.highlightBudget = MAX_HIGHLIGHT_MARKS_TOTAL;
-        state.markedRows = [];
-        state.reclaimedRows = [];
         const fragment = document.createDocumentFragment();
         const visibleEntries = state.entries.filter(entryMatches);
-        const rowNodes = [];
-        for (let i = visibleEntries.length - 1; i >= 0; i -= 1) {
-            rowNodes.push(makeRow(visibleEntries[i]));
+        for (const entry of visibleEntries) {
+            fragment.appendChild(makeRow(entry));
         }
-        for (let i = rowNodes.length - 1; i >= 0; i -= 1) {
-            fragment.appendChild(rowNodes[i]);
-        }
-        state.markedRows = rowNodes.filter(rowHasMarks).reverse();
         const visible = visibleEntries.length;
         if (!visible) {
             const emptyRow = document.createElement('tr');
@@ -1534,29 +1444,8 @@
         const empty = $('logs-empty');
         const fragment = document.createDocumentFragment();
         const matching = entries.filter(entryMatches);
-        const rowNodes = [];
-        const newMarkedRows = [];
-        for (let i = matching.length - 1; i >= 0; i -= 1) {
-            let prepared = null;
-            const canHighlight = Boolean(
-                state.highlightPattern
-                && (state.highlightBudget > 0 || state.markedRows.length > 0)
-            );
-            if (canHighlight) {
-                prepared = collectEntryHighlightRanges(matching[i]);
-                const needed = countEntryHighlights(prepared);
-                if (needed > state.highlightBudget && state.markedRows.length) {
-                    reclaimHighlights(needed);
-                }
-            }
-            const row = makeRow(matching[i], true, prepared);
-            if (state.highlightPattern && rowHasMarks(row)) {
-                newMarkedRows.push(row);
-            }
-            rowNodes.push(row);
-        }
-        for (let i = rowNodes.length - 1; i >= 0; i -= 1) {
-            fragment.appendChild(rowNodes[i]);
+        for (const entry of matching) {
+            fragment.appendChild(makeRow(entry));
         }
         const added = matching.length;
         if (!added) {
@@ -1570,10 +1459,6 @@
         }
         if (empty) empty.remove();
         rows.appendChild(fragment);
-        for (let i = newMarkedRows.length - 1; i >= 0; i -= 1) {
-            state.markedRows.push(newMarkedRows[i]);
-        }
-        refillReclaimedRows();
         state.visibleCount += added;
         if (state.follow) {
             state.unseenCount = 0;
@@ -1594,37 +1479,17 @@
     }
 
     function removeRowsBySeq(entries) {
-        if (!entries.length) return;
         const rows = $('logs-rows');
         const seqs = new Set(entries.map(entry => String(entry.seq)));
         for (const entry of entries) {
             state.unseenSeqs.delete(String(entry.seq));
         }
-        const removedRows = [];
         for (const row of Array.from(rows.children)) {
             const seq = row.dataset && row.dataset.seq;
             if (seq && seqs.has(seq)) {
-                const removedMarks = row.querySelectorAll
-                    ? row.querySelectorAll('.log-match').length
-                    : 0;
-                state.highlightBudget = Math.min(
-                    MAX_HIGHLIGHT_MARKS_TOTAL,
-                    state.highlightBudget + removedMarks
-                );
-                removedRows.push(row);
                 row.remove();
                 state.visibleCount -= 1;
                 state.unseenSeqs.delete(seq);
-            }
-        }
-        if (removedRows.length) {
-            const removed = new Set(removedRows);
-            if (state.markedRows.length) {
-                state.markedRows = state.markedRows.filter(row => !removed.has(row));
-            }
-            if (state.reclaimedRows.length) {
-                state.reclaimedRows = state.reclaimedRows
-                    .filter(row => !removed.has(row));
             }
         }
     }

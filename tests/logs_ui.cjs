@@ -83,14 +83,6 @@ class Element {
         if (index >= 0) this.parent.children.splice(index, 1);
         this.parent = null;
     }
-    replaceWith(node) {
-        if (!this.parent || !node) return;
-        const index = this.parent.children.indexOf(this);
-        if (index < 0) return;
-        this.parent.children[index] = node;
-        node.parent = this.parent;
-        this.parent = null;
-    }
     querySelector(selector) {
         return this.querySelectorAll(selector)[0] || null;
     }
@@ -189,30 +181,6 @@ function makeBody(processId, count, {
         buffered: count,
         buffer_size: 1000,
         pid,
-        process_id: processId,
-    };
-}
-
-function makeSyncBody(processId, nextSeq, { buffered = nextSeq } = {}) {
-    // GET /api/logs with a future since answers reset=true with the current
-    // latest_seq as next_seq (and at most limit=1 entry, which is ignored).
-    return {
-        entries: nextSeq > 0 ? [{
-            seq: nextSeq,
-            time: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
-            level: 'INFO',
-            logger: 'app.test',
-            message: 'sync',
-            exc: null,
-        }] : [],
-        next_seq: nextSeq,
-        oldest_seq: 0,
-        latest_seq: nextSeq,
-        reset: true,
-        dropped: 0,
-        buffered,
-        buffer_size: 1000,
-        pid: 123,
         process_id: processId,
     };
 }
@@ -672,22 +640,63 @@ test('filter builder round-trips terms containing both quote characters', async 
     assert.match(f.rows.textContent, /'x" b" both/);
 });
 
-test('highlighting caps total marks and reclaims budget for new rows', async () => {
+test('highlighting caps marks per row at 10 (10,000 max for 1,000 entries)', async () => {
     const f = fixture();
-    const body = makeBody('aaaaaaaaaaaaaaaa', 100);
+    const body = makeBody('aaaaaaaaaaaaaaaa', 1000);
     body.entries.forEach(entry => { entry.message = 'q'.repeat(100); });
     f.responses.push({ body });
     await connect(f);
     f.ids['logs-search'].value = 'q';
     await f.ids['logs-search'].dispatch('input');
     await f.runTimer(120);
-    assert.equal(f.rows.querySelectorAll('.log-match').length, 2000);
-    const batch = makeBody('aaaaaaaaaaaaaaaa', 1, { start: 101, seqStart: 101 });
+    const assertAllRowsCapped = () => {
+        const rows = f.rows.querySelectorAll('.log-row');
+        assert.equal(rows.length, 1000);
+        let total = 0;
+        for (const row of rows) {
+            const marks = row.querySelectorAll('.log-match').length;
+            assert.equal(marks, 10);
+            total += marks;
+        }
+        assert.equal(total, 10000);
+        return rows;
+    };
+    let rows = assertAllRowsCapped();
+    assert.equal(rows[0].children[3].textContent, 'q'.repeat(100));
+
+    const batch = makeBody('aaaaaaaaaaaaaaaa', 1, { start: 1001, seqStart: 1001 });
     batch.entries[0].message = 'q'.repeat(50);
     f.responses.push({ body: batch });
     await f.runTimer(2000);
-    assert.ok(f.rows.querySelectorAll('.log-match').length <= 2000);
-    assert.ok(f.rows.children[99].querySelectorAll('.log-match').length > 0);
+    rows = assertAllRowsCapped();
+    assert.equal(rows[0].dataset.seq, '2');
+    assert.equal(rows[999].dataset.seq, '1001');
+    assert.equal(rows[999].children[3].textContent, 'q'.repeat(50));
+});
+
+test('highlighting row cap is shared across level, logger, message and exception', async () => {
+    const f = fixture();
+    const body = makeBody('aaaaaaaaaaaaaaaa', 1);
+    body.entries[0].level = 'x x';
+    body.entries[0].logger = 'x x x';
+    body.entries[0].message = 'x x x x x x';
+    body.entries[0].exc = 'x '.repeat(10);
+    f.responses.push({ body });
+    await connect(f);
+    f.ids['logs-search'].value = 'x';
+    await f.ids['logs-search'].dispatch('input');
+    await f.runTimer(120);
+    const row = f.rows.children[0];
+    assert.equal(row.querySelectorAll('.log-match').length, 10);
+    assert.equal(row.children[1].querySelectorAll('.log-match').length, 2);
+    assert.equal(row.children[2].querySelectorAll('.log-match').length, 3);
+    assert.equal(row.children[3].querySelectorAll('.log-match').length, 5);
+    const exc = row.querySelector('.log-exc');
+    assert.equal(exc.querySelectorAll('.log-match').length, 0);
+    assert.equal(row.children[1].textContent, 'x x');
+    assert.equal(row.children[2].textContent, 'x x x');
+    assert.equal(row.children[3].textContent, 'x x x x x x' + 'x '.repeat(10));
+    assert.equal(exc.textContent, 'x '.repeat(10));
 });
 
 test('copy and download export only the filtered view', async () => {
