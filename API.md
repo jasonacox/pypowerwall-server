@@ -370,8 +370,8 @@ dashboards, Telegraf and Home Assistant configurations keep working.
 | GET | `/alerts/pw` | | Active alerts as `{"<alert>": 1}`. |
 | GET | `/fans` | | Fan data keyed by device. |
 | GET | `/fans/pw` | | `FANn_actual` / `FANn_target` RPM; Powerwall 3 fans add `FANn_duty` (%) and have a null target. |
-| GET | `/freq` | | Per-Powerwall frequency, voltage and power, island/meter readings and `grid_status` (1 up, 0 down, -1 syncing, `null` unknown). |
-| GET | `/pod` | | Per-Powerwall battery data (`PWn_*`), pack energy, time remaining and reserve. |
+| GET | `/freq` | | Per-Powerwall frequency, voltage and power (`PWn_p_out`, in kW in TEDAPI `full` and `v1r` mode and in watts otherwise), island/meter readings and `grid_status` (1 up, 0 down, -1 syncing, `null` unknown). |
+| GET | `/pod` | | Per-Powerwall battery data (`PWn_*`; `PWn_p_out` is in kW in TEDAPI `full` and `v1r` mode and in watts otherwise), pack energy, time remaining and reserve. |
 | GET | `/json` | | Power flows, battery level, grid status, reserve, time remaining, pack energy and strings in one object. `soe`/`soe_raw` are the gateway's raw level; `soe_scaled` is the Tesla App scale, as in `/api/system_status/soe`. |
 | GET | `/battery` | | `{"power"}`: battery power (W). |
 | GET | `/csv` | | Text: `Grid,Home,Solar,Battery,BatteryLevel`. Missing readings are 0. Add `?headers` for a header row. |
@@ -389,7 +389,7 @@ dashboards, Telegraf and Home Assistant configurations keep working.
 | GET | `/api/meters/solar` | | Solar meter data (array). |
 | GET | `/api/meters` | | Meter list; `[]` where the mode doesn't provide it. |
 | GET | `/api/meters/readings` | | Always `{}`. |
-| GET | `/api/system_status` | | Full system status (battery blocks, capacity). |
+| GET | `/api/system_status` | | Full system status (battery blocks, capacity). `battery_blocks[].p_out` is in kW in TEDAPI `full` and `v1r` mode and in watts otherwise. |
 | GET | `/api/system_status/soe` | | `{"percentage", "raw_percentage"}`: the Tesla app scaled battery level in `percentage`, as in the proxy (the Power Flow animation reads it), and the raw level in `raw_percentage`. `/soe` is the raw level. |
 | GET | `/api/system_status/grid_status` | | `{"grid_status", "grid_services_active"}`. |
 | GET | `/api/system_status/grid_faults` | | Always `[]`. |

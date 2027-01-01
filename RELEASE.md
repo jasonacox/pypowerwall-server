@@ -14,6 +14,12 @@
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
 
+**Fixed:**
+- **Power in the Console's Powerwall table** - outside the TEDAPI full and v1r modes, each
+  Powerwall's power comes in watts but was labelled kW, so a battery discharging at 930 W
+  read as 930.00 kW. The table now converts it and shows kW in every mode. The API values
+  are unchanged. (#253)
+
 ### [0.19.1] - 2026-12-29
 
 Brings back missing Powerwall 2 values on gateways with older firmware, and moves to
