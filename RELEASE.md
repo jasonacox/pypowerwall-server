@@ -13,6 +13,14 @@
   it. `/stats` shows what each gateway uses, and the defaults are unchanged. Thanks
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
+- **Log viewer search, filtering and export improvements** - boolean text
+  search with highlighted matches (implicit AND plus uppercase AND/OR/NOT,
+  parentheses and quoted phrases; invalid filters keep the previous view and
+  show an error; reset button), a Filter builder dialog (All/Any include terms,
+  optional excludes, live preview, prefill for simple filters), copy/download of
+  the filtered view and a new-entry jump button when autoscroll is off. Filters
+  reset on logout; clearing the view remains local only (the server buffer is
+  unchanged).
 
 ### [0.19.1] - 2026-12-29
 

@@ -34,7 +34,7 @@ The **MQTT** panel shows the live MQTT settings if the `MQTT_HOST` environment v
 - **Complete API** - Full backward compatibility with pypowerwall proxy plus new multi-gateway and aggregate endpoints
 - **Console Web UI** - Tesla Power Flow animation, management console, and auto-generated API documentation at /docs
 - **History** - Daily energy totals for any date range plus Powerwall temperature and fan history at `/history`, stored locally in SQLite
-- **Server logs** - Admin-token-protected `/logs` page showing recent app, uvicorn and pypowerwall logs from a bounded in-memory buffer, with level filter, multi-term search, pause and autoscroll
+- **Server logs** - Admin-token-protected `/logs` page showing recent app, uvicorn and pypowerwall logs from a bounded in-memory buffer, with level filter, boolean search and Filter builder, match highlighting, copy/download, pause, autoscroll with new-entry jump, and local clear-view controls
 - **Optional Control Mode** - Token-protected `/control/*` API to set backup reserve and operating mode, plus a Powerwall Control card in the web Console (enabled by `PW_CONTROL_SECRET`; read-only by default)
 - **MQTT Integration** - Publish live Powerwall metrics to any MQTT broker; built-in Home Assistant auto-discovery; optional Home Assistant controls (opt-in with `MQTT_CONTROLS`, use at your own risk); see [mqtt-tools/README.md](mqtt-tools/README.md)
 
@@ -425,11 +425,23 @@ shared by both pages in `app/static/js/page.js` and `app/static/css/page.css`.
 **Logs page (`/logs`).** The **Logs** link in the Console/History header opens
 the server log viewer. It shows recent Python log records from the app,
 uvicorn and pypowerwall captured in a bounded in-memory ring buffer (latest
-1000 records), with minimum-level filter, multi-term text search (terms are
-ANDed; quote phrases), pause, autoscroll and clear-view controls. The same log
-output still goes to stderr/stdout for `docker logs`; the page adds a browser
-view without reading the Docker socket
-or writing a log file.
+1000 records), with minimum-level filter, boolean text search and highlighted
+matches: terms are ANDed by default, uppercase `AND`, `OR`, `NOT` and parentheses
+are supported, and quoted phrases can contain spaces or operator words (for
+example `(error OR warning) NOT timeout`); lowercase `and`/`or`/`not`,
+apostrophes inside words, embedded double quotes and parentheses inside
+unquoted terms are literal text, quoted phrases trim surrounding spaces and
+empty quoted phrases are ignored. Invalid expressions show a search error
+without replacing the previous view. A **Filter builder** dialog lets you
+enter include/exclude terms and choose All (AND) or Any (OR) without typing
+operators, shows a live preview, prefills simple searches, and leaves the search
+field directly editable for advanced expressions. A reset button clears level and
+search; pause, autoscroll with a new-entry jump button when autoscroll is off,
+copy/download of the filtered view as plain text and local clear-view controls
+are included. Filters and search reset on logout; clearing the view only affects
+the browser (the server buffer is unchanged). The same log output still goes to
+stderr/stdout for `docker logs`; the page adds a browser view without reading
+the Docker socket or writing a log file.
 
 The page and `/api/logs` require the admin token: `PW_CONTROL_SECRET` when set,
 otherwise a per-process **Logs page access token** printed once in the startup

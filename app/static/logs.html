@@ -37,7 +37,7 @@
             <section class="logs-gate" id="logs-gate" aria-labelledby="logs-gate-title">
                 <h2 id="logs-gate-title">Logs API access</h2>
                 <p>Enter the <code>PW_CONTROL_SECRET</code> value. If no control secret is configured, use the temporary logs token from the server startup log.</p>
-                <form id="logs-token-form" class="logs-gate-form" autocomplete="off">
+                <form id="logs-token-form" class="logs-gate-form" autocomplete="off" novalidate>
                     <div class="control-label-row">
                         <label for="logs-token">Control or logs token</label>
                         <button type="button" class="control-btn control-icon-btn control-info-btn" id="logs-token-info" title="About Control or logs token" aria-label="About Control or logs token" aria-haspopup="dialog" aria-controls="logs-token-info-dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></button>
@@ -79,14 +79,19 @@
                     </div>
                     <div class="toolbar-group toolbar-search">
                         <label for="logs-search">Filter</label>
-                        <input id="logs-search" type="search" placeholder="Filter logs" title="All filter terms must match; quote phrases for an exact phrase" autocomplete="off" spellcheck="false">
+                        <input id="logs-search" type="search" placeholder="Filter logs (AND/OR/NOT)" title='Terms are ANDed by default. Uppercase operators AND, OR, NOT and parentheses are supported; quote phrases, e.g. (error OR warning) NOT timeout' autocomplete="off" spellcheck="false">
+                        <button type="button" class="btn" id="logs-filter-builder" title="Build a filter without typing operators" aria-haspopup="dialog" aria-controls="logs-filter-dialog">Filter builder</button>
+                        <button type="button" class="btn" id="logs-reset-filters" hidden title="Clear level and search filters">Reset filters</button>
                     </div>
                     <span class="status-pill" id="logs-connection" data-state="connecting" role="status" aria-live="polite">Connecting…</span>
                     <div class="toolbar-actions">
                         <button type="button" class="btn" id="logs-pause" aria-pressed="false">Pause</button>
                         <label class="toolbar-check" title="Automatically scroll to the newest log entries"><input type="checkbox" id="logs-follow" checked> Autoscroll</label>
+                        <button type="button" class="btn" id="logs-new" hidden title="Jump to the newest log entries and enable autoscroll">0 new entries</button>
                         <span class="toolbar-divider" aria-hidden="true"></span>
-                        <button type="button" class="btn" id="logs-clear">Clear view</button>
+                        <button type="button" class="btn" id="logs-copy" title="Copy the filtered log entries as plain text">Copy view</button>
+                        <button type="button" class="btn" id="logs-download" title="Download the filtered view as a plain-text .txt file">Download view</button>
+                        <button type="button" class="btn" id="logs-clear" title="Clear the entries shown in this browser (server buffer is unchanged)">Clear view</button>
                         <button type="button" class="btn" id="logs-lock" title="Forget the stored logs token and return to the token gate">Logout</button>
                     </div>
                 </div>
@@ -118,6 +123,45 @@
             </section>
         </main>
     </div>
+
+    <dialog class="confirm-dialog info filter-dialog" id="logs-filter-dialog" aria-labelledby="logs-filter-title" aria-describedby="logs-filter-hint logs-filter-note">
+        <form id="logs-filter-form">
+            <div class="confirm-dialog-header">
+                <span class="confirm-dialog-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>
+                <div class="confirm-dialog-title" id="logs-filter-title">Filter builder</div>
+            </div>
+            <div class="confirm-dialog-body filter-dialog-body">
+                <p id="logs-filter-hint">Show log entries that match the included terms, if any, and hide entries that match an excluded term. Choose whether included terms must match All (AND) or Any (OR). Separate terms with commas or spaces, and use quotes to keep phrases together. Operators are added automatically.</p>
+                <p class="filter-dialog-note" id="logs-filter-note" hidden></p>
+                <div class="filter-field">
+                    <label for="logs-filter-match">Match</label>
+                    <select id="logs-filter-match">
+                        <option value="all">All (AND)</option>
+                        <option value="any">Any (OR)</option>
+                    </select>
+                </div>
+                <div class="filter-field">
+                    <label for="logs-filter-include">Include terms</label>
+                    <input id="logs-filter-include" type="text" placeholder='200, 304, "gateway offline"' autocomplete="off" spellcheck="false">
+                </div>
+                <div class="filter-field">
+                    <label for="logs-filter-exclude">Exclude terms (optional)</label>
+                    <input id="logs-filter-exclude" type="text" placeholder="health, timeout" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="filter-preview">
+                    <span class="filter-preview-label">Preview</span>
+                    <code id="logs-filter-preview" aria-live="polite" aria-atomic="true">No filter (clears the Filter field)</code>
+                </div>
+                <p class="filter-dialog-error" id="logs-filter-error" role="alert" hidden></p>
+            </div>
+            <div class="confirm-dialog-actions filter-actions">
+                <button type="button" class="control-btn" id="logs-filter-clear">Clear fields</button>
+                <span class="filter-actions-spacer"></span>
+                <button type="button" class="control-btn" id="logs-filter-cancel">Cancel</button>
+                <button type="submit" class="control-btn confirm-proceed" id="logs-filter-apply">Apply filter</button>
+            </div>
+        </form>
+    </dialog>
 
     <footer>
         <p>
