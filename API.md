@@ -49,6 +49,8 @@ The mode is chosen per gateway from the settings it has:
 
 In the tables, **Local** means TEDAPI, TEDAPI v1r, the Powerwall 2 local API and Basic LAN.
 
+TEDAPI with both a customer password and `gw_pwd` (no RSA key) runs **hybrid TEDAPI**. When `host` is not `192.168.91.1` (or `:443`), set `wifi_host` / `PW_WIFI_HOST` to the gateway's WiFi address or the LAN address of a transparent bridge forwarding to `192.168.91.1:443`.
+
 ### Gateway configuration sources
 
 The server uses the first of these that is set:
@@ -79,10 +81,10 @@ file:
 | `name` | str | `id` | Display name. |
 | `host` | str | none | Gateway or Powerwall IP for local modes. |
 | `port` | int | none | Non-standard HTTPS port (1-65535), e.g. a travel router forwarding to `192.168.91.1:443`. |
-| `gw_pwd` | str | none | Gateway WiFi password (TEDAPI, v1r). |
-| `password` | str | none | Customer password for Basic LAN or PW2 local mode. Falls back to `PW_PASSWORD`. |
+| `gw_pwd` | str | none | Gateway WiFi password (TEDAPI incl. hybrid, v1r). |
+| `password` | str | none | Customer password for Basic LAN, PW2 local mode, or hybrid TEDAPI. Falls back to `PW_PASSWORD`. |
 | `rsa_key_path` | str | none | RSA-4096 private key PEM for TEDAPI v1r. |
-| `wifi_host` | str | none | Gateway WiFi address for v1r follower Powerwalls and LAN fallback. |
+| `wifi_host` | str | none | Gateway WiFi address (or transparent bridge LAN address forwarding to `192.168.91.1:443`) for v1r follower Powerwalls and LAN fallback, and for hybrid TEDAPI when `host` is not `192.168.91.1` / `:443`. |
 | `tedapi_auth_mode` | str | `PW_TEDAPI_AUTH_MODE` | `basic` or `bearer` (solar-only gateways). |
 | `tedapi_api_version` | str | `PW_TEDAPI_API_VERSION` | `V2024_06` or `V2026_06`. |
 | `email` | str | none | Tesla account email (Cloud, FleetAPI, Hybrid). |
@@ -126,9 +128,9 @@ PW_GATEWAYS='[
 |----------|---------|------------|:-----:|-------------|
 | `PW_HOST` | none | Local | ✓ | Gateway or Powerwall IP (single-gateway form). |
 | `PW_GW_PWD` | none | TEDAPI, v1r | ✓ | Gateway WiFi password (single-gateway form). |
-| `PW_PASSWORD` | none | Basic LAN | ✓ | Customer password for the local API (Powerwall 3 Basic LAN or PW2 local mode), usually the last 5 characters of the gateway password. Also the default `password` for every gateway. |
+| `PW_PASSWORD` | none | Basic LAN, Local, hybrid TEDAPI | ✓ | Customer password for the local API (Powerwall 3 Basic LAN, PW2 local mode, or hybrid TEDAPI), usually the last 5 characters of the gateway password. Also the default `password` for every gateway. |
 | `PW_RSA_KEY_PATH` | none | v1r | ✓ | RSA-4096 private key PEM; selects TEDAPI v1r (single-gateway form). |
-| `PW_WIFI_HOST` | none | v1r | ✓ | Gateway WiFi address used for follower Powerwalls and as the fallback when the wired LAN fails (single-gateway form). |
+| `PW_WIFI_HOST` | none | v1r, hybrid TEDAPI | ✓ | Gateway WiFi address (or transparent bridge LAN address forwarding to `192.168.91.1:443`) used for v1r follower Powerwalls and wired-LAN fallback, and for hybrid TEDAPI when `PW_HOST` is not `192.168.91.1` / `:443` (single-gateway form). |
 | `PW_TEDAPI_AUTH_MODE` | `basic` | TEDAPI | ✓ | `basic` works at the gateway's WiFi address. `bearer` also works at the wired LAN address, but only on solar-only gateways, **not** a Powerwall 2 or 3 (use v1r there). Use it with `PW_TEDAPI_API_VERSION=V2026_06`. Ignored for gateways that use a customer password, an RSA key or the cloud. `PW_PASSWORD` counts as a customer password for every local gateway, so with a mixed setup, set `password` on the gateway that needs it instead. |
 | `PW_TEDAPI_API_VERSION` | `V2024_06` | TEDAPI, v1r | ✓ | TEDAPI query set: `V2024_06` or `V2026_06`. Keep the default unless you use `bearer`: Powerwall 3 temperatures, fans and battery health, and the gateway uptime in `/api/status`, need `V2024_06`. `V2026_06` needs protobuf 6.33.6 or newer (included in the Docker image). |
 | `PW_EMAIL` | none | Cloud, Hybrid | ✓ | Tesla account email (single-gateway form). |

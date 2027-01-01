@@ -96,6 +96,8 @@ def test_pw_gateways_fields(monkeypatch):
         ({"tedapi_auth_mode": " Bearer "}, {"tedapi_api_version": " v2026_06 "}, ("bearer", "V2026_06")),
         ({}, {"tedapi_auth_mode": "", "tedapi_api_version": ""}, DEFAULTS),
         ({"rsa_key_path": "/k.pem", "tedapi_api_version": "V2026_06"}, {}, ("basic", "V2026_06")),
+        # Hybrid via wifi_host (e.g. a bridge) is TEDAPI with the defaults
+        ({"host": "10.0.1.2", "password": "p", "wifi_host": "192.168.180.32"}, {}, DEFAULTS),
         # No TEDAPI: nothing to report
         ({"gw_pwd": None, "password": "p"}, {}, (None, None)),
         ({"host": None, "gw_pwd": None, "email": "e", "cloud_mode": True}, {}, (None, None)),
@@ -112,13 +114,19 @@ def test_transport_without_warnings(config, settings, expected, caplog):
     [
         # v1r has its own login, but takes the query set
         ({"rsa_key_path": "/k.pem"}, {}, ("basic", "V2026_06"), ["bearer"]),
-        # Hybrid (both passwords, at the gateway's WiFi address) takes neither
+        # Hybrid (both passwords, at the gateway's WiFi address or via wifi_host) takes neither
         ({"host": "192.168.91.1", "password": "p"}, {}, DEFAULTS, ["bearer", "V2026_06"]),
         ({"host": "192.168.91.1"}, {"pw_password": "p"}, DEFAULTS, ["bearer", "V2026_06"]),
+        (
+            {"host": "10.0.1.2", "password": "p", "wifi_host": "192.168.180.32"},
+            {},
+            DEFAULTS,
+            ["bearer", "V2026_06"],
+        ),
         ({"gw_pwd": None, "password": "p"}, {}, (None, None), ["bearer", "V2026_06"]),
         ({"host": None, "gw_pwd": None, "email": "e", "cloud_mode": True}, {}, (None, None), ["bearer", "V2026_06"]),
     ],
-    ids=["v1r", "hybrid", "hybrid-default-password", "basic-lan", "cloud"],
+    ids=["v1r", "hybrid", "hybrid-default-password", "hybrid-wifi-host", "basic-lan", "cloud"],
 )
 def test_ignored_settings_are_reported(config, settings, expected, ignored, caplog):
     with caplog.at_level(logging.WARNING):
@@ -194,6 +202,27 @@ async def test_non_tedapi_gateway_connects_as_before(register):
     await register(config)
     kwargs = gateway_manager._local_connection_kwargs(config)
     assert not [key for key in kwargs if key.startswith("tedapi")]
+
+
+@pytest.mark.asyncio
+async def test_hybrid_with_wifi_host_is_tedapi_and_passes_wifi_host(register):
+    """Hybrid over a bridge is TEDAPI, gets transport defaults, and passes
+    wifi_host to pypowerwall."""
+    config = _config(
+        id="bridge",
+        host="192.168.180.2",
+        password="p",
+        wifi_host="192.168.180.32",
+    )
+    await register(config)
+    gateway = gateway_manager.gateways["bridge"]
+    assert gateway.tedapi_expected is True
+    kwargs = gateway_manager._local_connection_kwargs(config)
+    assert kwargs["wifi_host"] == "192.168.180.32"
+    assert kwargs["password"] == "p"
+    assert kwargs["gw_pwd"] == "pw"
+    assert (kwargs["tedapi_auth_mode"], kwargs["tedapi_api_version"]) == DEFAULTS
+    assert gateway_manager.cache["bridge"].gateway.tedapi_expected is True
 
 
 def test_pypowerwall_accepts_the_arguments(monkeypatch):

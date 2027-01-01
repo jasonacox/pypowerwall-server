@@ -14,6 +14,14 @@
   @Nexarian, and @kentsimon50 for testing it with a Powerwall 2 and an inverter on one
   server! (#109, #248)
 
+**Fixed:**
+- **Hybrid TEDAPI over a WiFi bridge** - a gateway with both a customer
+  password and a gateway password (no RSA key) and a `PW_WIFI_HOST` address now
+  counts as TEDAPI for the probe/recovery task and the legacy status fallback.
+  Documented `PW_WIFI_HOST` / `wifi_host` for hybrid mode (`PW_HOST` = gateway
+  LAN/local-API address, `PW_WIFI_HOST` = gateway WiFi or transparent bridge
+  LAN address).
+
 ### [0.19.1] - 2026-12-29
 
 Brings back missing Powerwall 2 values on gateways with older firmware, and moves to

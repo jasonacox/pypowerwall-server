@@ -62,7 +62,7 @@ class Gateway(BaseModel):
     timezone: str = "America/Los_Angeles"
     basic_lan: bool = False  # PW3 Basic LAN mode (host + password, no gw_pwd/RSA)
     # pypowerwall will run TEDAPI for this configuration (v1r, full, or hybrid
-    # at the gateway's WiFi address): gates the TEDAPI probe and /stats tedapi
+    # at the gateway's WiFi address or with wifi_host): gates the TEDAPI probe and /stats tedapi
     tedapi_expected: bool = False
     # TEDAPI login and query set this gateway uses; None when it doesn't use TEDAPI
     tedapi_auth_mode: Optional[str] = None  # "basic" | "bearer"

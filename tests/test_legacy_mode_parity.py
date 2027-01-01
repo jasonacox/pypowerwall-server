@@ -142,9 +142,10 @@ async def test_password_only_local_detects_basic_lan_on_connect(
 @pytest.mark.asyncio
 async def test_tedapi_probe_only_for_gateways_that_get_tedapi(monkeypatch):
     """The probe runs only where pypowerwall starts TEDAPI. A Powerwall 2 with
-    both passwords on its LAN address never gets TEDAPI (the local client only
-    starts it at 192.168.91.1), so probing it meant permanent SolarOnly
-    fallback and a recovery loop."""
+    both passwords on its LAN address and no wifi_host never gets TEDAPI (the
+    local client returns without trying), so probing it meant permanent
+    SolarOnly fallback and a recovery loop. With a wifi_host (e.g. a bridge)
+    or at 192.168.91.1, hybrid does start TEDAPI and must be probed."""
     import pypowerwall
     from tests.test_gateway_manager import _make_realistic_pw_mock
 
@@ -173,6 +174,14 @@ async def test_tedapi_probe_only_for_gateways_that_get_tedapi(monkeypatch):
             password="pw",
             gw_pwd="g",
         ),
+        GatewayConfig(
+            id="hyb_wifi",
+            name="hybrid via wifi_host bridge",
+            host="10.0.1.4",
+            password="pw",
+            gw_pwd="g",
+            wifi_host="10.0.1.50",
+        ),
         GatewayConfig(id="full", name="TEDAPI full", host="192.168.91.1", gw_pwd="g"),
         GatewayConfig(
             id="v1r", name="v1r", host="10.42.1.40", gw_pwd="g", rsa_key_path="/k.pem"
@@ -180,9 +189,10 @@ async def test_tedapi_probe_only_for_gateways_that_get_tedapi(monkeypatch):
     ]
     await gm.initialize(configs, poll_interval=5)
     try:
-        assert set(gm._probe_tasks) == {"hyb", "full", "v1r"}
+        assert set(gm._probe_tasks) == {"hyb", "hyb_wifi", "full", "v1r"}
         assert {gid for gid, gw in gm.gateways.items() if gw.tedapi_expected} == {
             "hyb",
+            "hyb_wifi",
             "full",
             "v1r",
         }
@@ -394,18 +404,40 @@ async def test_connect_log_names_the_live_connection_after_failover(
 
 
 @pytest.mark.parametrize(
-    "host, port, expected",
+    "host, port, wifi_host, expected",
     [
-        ("192.168.91.1", None, True),
-        ("192.168.91.1", 443, True),
-        ("192.168.91.1", 8443, False),  # local client starts TEDAPI only on 443
-        ("10.0.1.2", None, False),
+        ("192.168.91.1", None, None, True),
+        ("192.168.91.1", 443, None, True),
+        ("192.168.91.1", 8443, None, False),  # local client starts TEDAPI only on 443
+        ("10.0.1.2", None, None, False),
+        ("10.0.1.2", None, "192.168.180.32", True),
+        ("10.0.1.2", 8443, "192.168.180.32", True),
+        ("192.168.91.1", 8443, "192.168.180.32", True),
+        ("10.0.1.2", None, "", False),
     ],
 )
-def test_hybrid_tedapi_expectation_uses_the_effective_host(host, port, expected):
+def test_hybrid_tedapi_expectation_uses_the_effective_host(
+    host, port, wifi_host, expected
+):
     from app.core.gateway_manager import _expects_tedapi
 
     config = GatewayConfig(
-        id="h", name="H", host=host, port=port, password="pw", gw_pwd="g"
+        id="h",
+        name="H",
+        host=host,
+        port=port,
+        password="pw",
+        gw_pwd="g",
+        wifi_host=wifi_host,
     )
     assert _expects_tedapi(config, None) is expected
+
+
+def test_hybrid_tedapi_expectation_with_default_password_and_wifi_host():
+    from app.core.gateway_manager import _expects_tedapi
+
+    config = GatewayConfig(
+        id="h", name="H", host="10.0.1.2", gw_pwd="g", wifi_host="192.168.180.32"
+    )
+    assert _expects_tedapi(config, "pw") is True
+    assert _expects_tedapi(config, None) is True

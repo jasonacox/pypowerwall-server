@@ -242,8 +242,9 @@ def _effective_host(config: GatewayConfig) -> Optional[str]:
 def _expects_tedapi(config: GatewayConfig, default_password: Optional[str]) -> bool:
     """Whether pypowerwall will run TEDAPI for a local configuration: an RSA key
     (v1r) or a gateway password without a customer password (full TEDAPI) at
-    any host; with both passwords (hybrid) only at the gateway's WiFi address,
-    the one place pypowerwall's local client starts TEDAPI."""
+    any host; with both passwords (hybrid) at the gateway's WiFi address or
+    when a wifi_host is set (pypowerwall's local client starts hybrid TEDAPI
+    for host == GW_IP/:443 or when wifi_host is configured, e.g. a bridge)."""
     if not config.host or config.cloud_mode or config.fleetapi:
         return False
     if config.rsa_key_path:
@@ -252,7 +253,10 @@ def _expects_tedapi(config: GatewayConfig, default_password: Optional[str]) -> b
         return False
     if not (config.password or default_password):
         return True
-    return _effective_host(config) in (TEDAPI_GW_IP, f"{TEDAPI_GW_IP}:443")
+    return bool(config.wifi_host) or _effective_host(config) in (
+        TEDAPI_GW_IP,
+        f"{TEDAPI_GW_IP}:443",
+    )
 
 
 def _tedapi_transport(
