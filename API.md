@@ -389,7 +389,7 @@ dashboards, Telegraf and Home Assistant configurations keep working.
 | GET | `/api/meters/solar` | | Solar meter data (array). |
 | GET | `/api/meters` | | Meter list; `[]` where the mode doesn't provide it. |
 | GET | `/api/meters/readings` | | Always `{}`. |
-| GET | `/api/system_status` | | Full system status (battery blocks, capacity). |
+| GET | `/api/system_status` | | Full system status (battery blocks, capacity). `battery_blocks[].p_out` is in kW in TEDAPI `full` and `v1r` mode and in watts otherwise. |
 | GET | `/api/system_status/soe` | | `{"percentage", "raw_percentage"}`: the Tesla app scaled battery level in `percentage`, as in the proxy (the Power Flow animation reads it), and the raw level in `raw_percentage`. `/soe` is the raw level. |
 | GET | `/api/system_status/grid_status` | | `{"grid_status", "grid_services_active"}`. |
 | GET | `/api/system_status/grid_faults` | | Always `[]`. |
